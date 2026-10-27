@@ -73,3 +73,16 @@ export JAVA_HOME="C:\\Program Files\\Java\\jdk-17"                # 默认指 jd
 2. 书源端有配套改动的，在对应条目写明联动键/函数名，两边一起发
 3. 出包后 dex 断言必跑（R8 可能删/改符号）
 4. 改 `setConfig`/`Config` 时对照上游原始行为：本文件记录的差异即全部已知 deviating 点，无记录 = 与上游一致
+
+## 评估记录（无补丁）
+
+### 2026-10-28 自动上报进度 —— 结论：引擎零改动
+
+需求「进度自动上传番茄」最终**没有产生引擎补丁**，留档防重复调研：
+
+- 引擎原生 `SourceCallBack`（SAVE_READ/START_READ 等事件 → 书源 `contentRule.callBackJs`，
+  需 `eventListener:true`）可用但未采用——书源正文管线自身已具备每章静默推送
+  （`build_source.py` 正文 JS 的 fqProgressPush 段：每章一次 + 首推防回退保护），
+  引擎回调反而多一套生命周期要管。
+- 若未来需要「不取正文也能感知换章」（如听书/纯跳转场景），再启用 SourceCallBack 方案。
+- 书源侧新开关 `push_off`（只关推送，保留拉取/书架卡），与 `sync_off`（整体关闭）并存。
