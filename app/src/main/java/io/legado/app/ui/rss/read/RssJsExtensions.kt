@@ -58,17 +58,21 @@ open class RssJsExtensions(
     }
 
     /**
-     * 章末进度跳章（书源 JS 调用）：复刻 sureNewProgress 的确认弹窗交互。
+     * 跳章（书源 JS 调用）：复刻 sureNewProgress 的确认弹窗交互。
      * 🔴 脚本经 RhinoClassShutter 封死了 Intent/Context/ActivityThread，JS 侧无法
      * 自行 startActivity，跳章必须走引擎内部 ReadBook.openChapter。
      * 脚本运行在 IO 协程，UI 操作（弹窗/跳章）必须回主线程。
      *
+     * @param index  目标章节下标（0-based）
+     * @param message 确认弹窗正文，null 时用默认文案
      * @return false = 当前无 Activity 引用（不在阅读页内），JS 侧据此提示
      */
-    fun fqJumpChapter(index: Int, message: String?): Boolean {
+    // 🔴 只用两个参数：Rhino 反射按签名精确匹配，Kotlin 默认参数不生成重载，
+    // 多一个可选参数就会让 JS 的 two-arg 调用 NoSuchMethod。
+    fun jumpChapter(index: Int, message: String?): Boolean {
         val activity = activityRef.get() ?: return false
         activity.runOnUiThread {
-            activity.alert("番茄进度", message ?: "跳转到第 ${index + 1} 章？") {
+            activity.alert("跳转确认", message ?: "跳转到第 ${index + 1} 章？") {
                 okButton { ReadBook.openChapter(index, 0) }
                 noButton()
             }
