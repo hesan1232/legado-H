@@ -1196,4 +1196,112 @@ interface JsExtensions : JsEncodeUtils {
         return ThemeConfig.getDurConfig(appCtx).toMap()
     }
 
+    /**
+     * single-flight 并发合并:同一 name 并发时只有一个线程执行 action,其余等其完成后跳过,
+     * 自行读取结果。要不要发起执行由调用方外层判断;action 失败不算完成,下个线程会重试;
+     * 等待超过 timeoutMs(默认 15000)抛异常。
+     *
+     * action 以其自身 parentScope 作为执行作用域运行。定义在 jsLib 里的函数,其
+     * parentScope 是共享 jsLib 作用域,不含每次执行新建的 book/source/java(这些只在执行
+     * 期 bindings 里,是 jsLib 作用域的子节点,原型链取不到);故这类函数需在 JS 侧用
+     * fn.bind(this) / function(){return fn.call(this)} 把 this 绑到书源执行环境,并通过
+     * this 取 book/source/java。内联在书源里的函数 parentScope 即执行环境,无此问题。
+     *
+     * 自 legadoT（阅读T）移植，patch:B2。Rhino 侧 this 取顶层作用域
+     * （legadoT 的 htmlunit-core-js 是 globalThis 属性，标准 Rhino 用 getTopLevelScope）。
+     */
+    fun singleFlight(
+        name: String,
+        action: org.mozilla.javascript.Function,
+        timeoutMs: Long
+    ) {
+        val key = "${getSource()?.getKey()}@$name"
+        SourceLock.singleFlight(key, timeoutMs) {
+            val cx = rhinoContext
+            action.call(
+                cx, action.parentScope,
+                functionThisObj(action), emptyArray()
+            )
+        }
+    }
+
+    fun singleFlight(
+        name: String,
+        action: org.mozilla.javascript.Function
+    ) = singleFlight(name, action, 15000L)
+
+    /**
+     * 互斥锁(串行化):同一 name 并发时逐个排队执行 action,每个调用都会执行——与
+     * [singleFlight] 的"领跑者跑一次、其余跳过"相反。适合 read-modify-write 这类每次都要
+     * 记账、谁都不能被跳过的写操作(如账号额度扣减),把整段读-改-写包进 action 避免丢失更新。
+     * 等待超过 timeoutMs(默认 15000)抛异常。action 的 this/作用域绑定规则同 [singleFlight]。
+     */
+    fun lock(
+        name: String,
+        action: org.mozilla.javascript.Function,
+        timeoutMs: Long
+    ) {
+        val key = "${getSource()?.getKey()}@$name"
+        SourceLock.lock(key, timeoutMs) {
+            val cx = rhinoContext
+            action.call(
+                cx, action.parentScope,
+                functionThisObj(action), emptyArray()
+            )
+        }
+    }
+
+    fun lock(
+        name: String,
+        action: org.mozilla.javascript.Function
+    ) = lock(name, action, 15000L)
+
+    /**
+     * 原子轮询计数器:返回自增前的非负序号(到 Int.MAX 后回绕到 0,可直接 % length 取模)。
+     * 同 name 跨线程、跨执行共享,用于多账号轮流分配等场景,替代书源自己写
+     * new Packages.java.util.concurrent.atomic.AtomicInteger + System.getProperties()。
+     */
+    fun tick(name: String): Int {
+        val key = "${getSource()?.getKey()}@$name"
+        return SourceLock.tick(key)
+    }
+
+    /** 未 bind 函数的 this 取所属顶层作用域(内联函数即书源执行环境) */
+    private fun functionThisObj(action: org.mozilla.javascript.Function): org.mozilla.javascript.Scriptable {
+        val top = action.parentScope?.let {
+            org.mozilla.javascript.ScriptableObject.getTopLevelScope(it)
+        }
+        return top ?: org.mozilla.javascript.Undefined.SCRIPTABLE_UNDEFINED
+    }
+
+    /**
+     * 书源一键同步书架（patch:B5，评估见《legadoE-书架操作权限评估.md》）。
+     * 分组名 = 信任单元：只动 groupName 分组内、且 bookUrl host 与书源同源的书。
+     *
+     * booksJson: [{name, author, bookUrl, coverUrl?, intro?, kind?, durChapterIndex?, durChapterPos?}]
+     *   （name+bookUrl 必填；durChapterIndex/Pos 是云端进度，新书带进度入架）
+     * 返回 diffJson: {added:n, exists:n, behind:[{bookUrl,name,local,cloud}], ahead:[...],
+     *   removed:[{bookUrl,name}], groupId}
+     *   本地落后进 behind（不静默跳转，书源报告面板逐本问询）；本地领先保护不动；
+     *   云端移除进 removed（书源确认后调 removeBooksFromShelf，不静默删除）。
+     * 须在后台线程调用（主线程抛错）。WebView 桥路径暂不支持。
+     */
+    fun syncBookshelf(booksJson: String, groupName: String): String {
+        return BookshelfSync.sync(booksJson, groupName, getSourceOrError())
+    }
+
+    /**
+     * 从书架删除（patch:B5）：booksJson 列出要删的 {bookUrl}。只删「在 groupName 分组内
+     * 且 host 校验通过」的书；书同时属于其他分组则仅移出本分组，否则整本下架。
+     * 返回 {removed:n, detached:n, groupId}。须在后台线程调用。
+     */
+    fun removeBooksFromShelf(booksJson: String, groupName: String): String {
+        return BookshelfSync.remove(booksJson, groupName, getSourceOrError())
+    }
+
+    private fun getSourceOrError(): BaseSource {
+        return getSource()
+            ?: error("当前上下文没有书源（syncBookshelf/removeBooksFromShelf 须在书源作用域内调用）")
+    }
+
 }

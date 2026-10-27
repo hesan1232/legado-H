@@ -1,0 +1,217 @@
+package io.legado.app.help
+
+import io.legado.app.constant.AppLog
+import io.legado.app.data.appDb
+import io.legado.app.data.entities.BaseSource
+import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookGroup
+import io.legado.app.help.book.isLocal
+import io.legado.app.model.SourceCallBack
+import io.legado.app.model.localBook.LocalBook
+import io.legado.app.utils.GSON
+import io.legado.app.utils.NetworkUtils
+import io.legado.app.utils.fromJsonArray
+import io.legado.app.utils.isMainThread
+import com.google.gson.annotations.SerializedName
+
+/**
+ * 书源一键同步书架（B5，2026-10-28 用户定稿：分组内完全 CRUD + 进度同步）。
+ *
+ * 权限模型：分组名 = 信任单元。书源只能操作 groupName 对应分组的成员，且只动
+ * bookUrl host 与书源同源的书（host 校验）；分组外零权限。用户不应手动往书源
+ * 分组里混其他书。
+ *
+ * syncBookshelf 语义（webdav 同步问询制，进度三分类）：
+ * - 云端有本地无 → 带进度入架（新书无本地进度可保护，无冲突）
+ * - 本地落后 → 不静默跳转，进 behind 数组由书源报告面板逐本问询（跳转走
+ *   Intent 契约，fqTapPull 同款），静默覆盖有翻页丢失风险
+ * - 本地领先 → 保护不动（与 webdav、首开 BOOKINFO_INIT_JS 判据一致）
+ * - 云端移除 → 进 removed 数组，书源确认后调 removeBooksFromShelf（不静默删除）
+ *
+ * 线程约定：调用方在 Rhino 执行（IO 线程），Room 同步调用合法；
+ * 主线程调用直接抛错（与 BaseSource.refreshExplore 同款守卫）。
+ */
+object BookshelfSync {
+
+    /** booksJson 条目（name+bookUrl 必填，其余可空）。
+     *  🔴 必须逐字段 @SerializedName：本类不在 data.entities 包（无 keep 规则覆盖），
+     *  R8 混淆字段名会让 Gson 静默丢键。 */
+    data class ShelfBookItem(
+        @SerializedName("name") val name: String? = null,
+        @SerializedName("author") val author: String? = null,
+        @SerializedName("bookUrl") val bookUrl: String? = null,
+        @SerializedName("coverUrl") val coverUrl: String? = null,
+        @SerializedName("intro") val intro: String? = null,
+        @SerializedName("kind") val kind: String? = null,
+        @SerializedName("durChapterIndex") val durChapterIndex: Int? = null,
+        @SerializedName("durChapterPos") val durChapterPos: Int? = null,
+    )
+
+    data class ProgressDiff(
+        @SerializedName("bookUrl") val bookUrl: String,
+        @SerializedName("name") val name: String,
+        @SerializedName("local") val local: Int,
+        @SerializedName("cloud") val cloud: Int,
+    )
+
+    /**
+     * 同步书架：增 + 进度差分 + 云端移除检测。
+     * 返回 `{added:n, exists:n, behind:[{bookUrl,name,local,cloud}], ahead:[...],
+     * removed:[{bookUrl,name}], groupId}`。
+     */
+    fun sync(booksJson: String, groupName: String, source: BaseSource): String {
+        if (isMainThread) {
+            error("syncBookshelf must be called on a background thread")
+        }
+        val items = parseItems(booksJson)
+        val groupId = findOrCreateGroup(groupName)
+
+        val behind = ArrayList<ProgressDiff>()
+        val ahead = ArrayList<ProgressDiff>()
+        var added = 0
+        var exists = 0
+        val seenUrls = HashSet<String>()
+
+        for (item in items) {
+            val bookUrl = item.bookUrl?.trim().orEmpty()
+            val name = item.name?.trim().orEmpty()
+            if (bookUrl.isEmpty() || name.isEmpty()) continue
+            if (!hostAllowed(source, bookUrl)) continue   // host 校验：拦书源域名外的书
+            if (!seenUrls.add(bookUrl)) continue          // 输入内查重
+
+            val old = appDb.bookDao.getBook(bookUrl)
+                ?: item.author?.let { appDb.bookDao.getBook(name, it) }
+            if (old != null) {
+                exists++
+                // 已入架：只做进度差分，不动分组、不改基本信息
+                diffProgress(old, item, behind, ahead)
+                continue
+            }
+
+            // 云端有本地无 → 带进度入架（无本地进度可保护，直接落）
+            val book = Book()
+            book.name = name
+            book.author = item.author?.trim() ?: ""
+            book.bookUrl = bookUrl
+            book.coverUrl = item.coverUrl
+            book.intro = item.intro
+            book.kind = item.kind
+            book.origin = source.getKey()
+            book.originName = source.getTag()
+            book.group = groupId
+            item.durChapterIndex?.let {
+                book.durChapterIndex = it
+                book.durChapterPos = item.durChapterPos ?: 0
+                book.durChapterTime = System.currentTimeMillis()
+            }
+            appDb.bookDao.insert(book)
+            added++
+        }
+
+        // 云端移除检测：组内（host 校验通过）但本次清单没有的书
+        val removed = ArrayList<ProgressDiff>()
+        if (items.isNotEmpty()) {
+            appDb.bookDao.all.forEach { book ->
+                if (book.group and groupId == 0L) return@forEach
+                if (book.bookUrl in seenUrls) return@forEach
+                if (!hostAllowed(source, book.bookUrl)) return@forEach
+                removed.add(ProgressDiff(book.bookUrl, book.name, 0, 0))
+            }
+        }
+
+        return GSON.toJson(
+            mapOf(
+                "added" to added,
+                "exists" to exists,
+                "behind" to behind,
+                "ahead" to ahead,
+                "removed" to removed,
+                "groupId" to groupId,
+            )
+        )
+    }
+
+    /**
+     * 删除：booksJson 列出要删的 bookUrl。只删「在该分组内 且 host 校验通过」的书；
+     * 书若同时属于其他分组则仅移出本分组，否则整本下架（走引擎现有删除路径，
+     * 含 DEL_BOOK_SHELF 回调与本地书文件删除）。
+     */
+    fun remove(booksJson: String, groupName: String, source: BaseSource): String {
+        if (isMainThread) {
+            error("removeBooksFromShelf must be called on a background thread")
+        }
+        val items = parseItems(booksJson)
+        val group = appDb.bookGroupDao.getByName(groupName.trim())
+            ?: return GSON.toJson(mapOf("removed" to 0, "detached" to 0, "groupId" to 0))
+        var removed = 0
+        var detached = 0
+
+        for (item in items) {
+            val bookUrl = item.bookUrl?.trim().orEmpty()
+            if (bookUrl.isEmpty()) continue
+            if (!hostAllowed(source, bookUrl)) continue
+            val book = appDb.bookDao.getBook(bookUrl) ?: continue
+            if (book.group and group.groupId == 0L) continue
+
+            if (book.group and group.groupId.inv() != 0L) {
+                // 还属于其他分组 → 仅移出本分组（BookshelfManageActivity 同款位运算）
+                appDb.bookDao.update(book.copy(group = book.group and group.groupId.inv()))
+                detached++
+            } else {
+                // 只在本分组 → 整本下架（与 BookshelfManageViewModel.deleteBook 同路径）
+                appDb.bookDao.delete(book)
+                if (book.isLocal) {
+                    LocalBook.deleteBook(book, false)
+                } else {
+                    val bs = appDb.bookSourceDao.getBookSource(book.origin)
+                    SourceCallBack.callBackBook(SourceCallBack.DEL_BOOK_SHELF, bs, book)
+                }
+                removed++
+            }
+        }
+        return GSON.toJson(mapOf("removed" to removed, "detached" to detached, "groupId" to group.groupId))
+    }
+
+    /* ---------------- 内部 ---------------- */
+
+    private fun parseItems(booksJson: String): List<ShelfBookItem> {
+        if (booksJson.isBlank()) return emptyList()
+        return try {
+            GSON.fromJsonArray<ShelfBookItem>(booksJson).getOrDefault(emptyList())
+        } catch (e: Exception) {
+            AppLog.put("书架同步 booksJson 解析失败\n${e.localizedMessage}", e)
+            emptyList()
+        }
+    }
+
+    /** 分组 find-or-create：同名复用（重复同步不炸组），否则取空闲位建组 */
+    private fun findOrCreateGroup(groupName: String): Long {
+        appDb.bookGroupDao.getByName(groupName.trim())?.let { return it.groupId }
+        val group = BookGroup(groupId = appDb.bookGroupDao.getUnusedId(), groupName = groupName.trim())
+        appDb.bookGroupDao.insert(group)
+        return group.groupId
+    }
+
+    /** host 校验：bookUrl 的子域名必须与书源 bookSourceUrl 同域 */
+    private fun hostAllowed(source: BaseSource, bookUrl: String): Boolean {
+        val srcHost = NetworkUtils.getSubDomain(source.getKey())
+        val bookHost = NetworkUtils.getSubDomain(bookUrl)
+        if (srcHost.isEmpty() || bookHost.isEmpty()) return false
+        return srcHost == bookHost
+    }
+
+    /** 进度三分类：落后进 behind（不静默跳转）、领先保护进 ahead、相等不计 */
+    private fun diffProgress(
+        book: Book,
+        item: ShelfBookItem,
+        behind: ArrayList<ProgressDiff>,
+        ahead: ArrayList<ProgressDiff>,
+    ) {
+        val cloud = item.durChapterIndex ?: return
+        val local = book.durChapterIndex
+        when {
+            cloud > local -> behind.add(ProgressDiff(book.bookUrl, book.name, local, cloud))
+            local > cloud -> ahead.add(ProgressDiff(book.bookUrl, book.name, local, cloud))
+        }
+    }
+}
