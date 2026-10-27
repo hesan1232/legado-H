@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.text.Layout
 import android.text.TextPaint
+import io.legado.app.utils.letterSpacingPx
 import java.util.WeakHashMap
 import kotlin.math.max
 
@@ -222,7 +223,8 @@ class ZhLayout(
     fun getDesiredWidth(string: String, paint: TextPaint): Float {
         var width = paint.measureText(string)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            width += paint.letterSpacing * paint.textSize
+            // P0-1: 换算收编到 PaintExtensions.letterSpacingPx，不留第二份真值来源
+            width += paint.letterSpacingPx
         }
         return width
     }
