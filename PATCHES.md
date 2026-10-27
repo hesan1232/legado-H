@@ -74,6 +74,48 @@
 - 现状已自带保护：`TextChapterLayout.kt:344` 全量 `content.replace('袮','祢')` 先于 img 哨兵替换 ⇒ 正文真实"袮"显示为"祢"（文字，非图片），A1 验收达成
 - **原子化（IMAGE/REVIEW_PLACEHOLDER 跳过精排规则）落点在 A3 新断行器**；U+E000 私有区换哨兵推迟（要动旧缓存兼容与复制/TTS 消费面，收益不成比例），除非 A3 验收时暴露冲突
 
+### 6. `972e580`+`109f0f7` — B2 singleFlight/lock/tick（自 legadoT 移植）
+
+- **文件**：
+  - `help/SourceLock.kt`（新增，legadoT 原样）— 进程内并发原语：singleFlight（代次并发合并）/lock（互斥串行）/tick（原子轮询计数）
+  - `help/JsExtensions.kt` — 挂 `java.singleFlight(name, fn[, timeoutMs=15000])` / `java.lock(name, fn[, timeoutMs])` / `java.tick(name)`
+- **目的**：书源侧段评去重、read-modify-write、多账号轮询，替代书源自拼 AtomicInteger
+- **🔴 关键约束**：
+  - legadoT 用 htmlunit-core-js（`org.htmlunit.corejs.javascript`），legado-E 是标准 Rhino —— Function/Scriptable/Undefined 全部换成 `org.mozilla.javascript.*`；this 取 `ScriptableObject.getTopLevelScope(parentScope)`（legadoT 是 `.globalThis` 属性）
+  - jsLib 里的函数 parentScope 是 jsLib 作用域，**取不到 java/source/book** —— js 侧须 `fn.bind(this)` 或 `function(){return fn.call(this)}` 绑定（内联函数无此问题）
+- **验证**：assembleAppDebug EXIT=0；dex 字节断言 `singleFlight`/`SourceLock` 在位
+- **书源联动**：番茄/微读书源可直接 `java.singleFlight("key", fn.bind(this))`
+
+### 7. `d755847` — B1 HTTP 请求日志
+
+- **文件**：
+  - `model/HttpRecord.kt` + `model/HttpLogger.kt`（新增，legadoT 原样）— 环形 50 条 + summary/fullDetail
+  - `help/http/HttpLogInterceptor.kt`（新增）— `AppConfig.recordHttpLog` 开启时摘录请求/响应（peek 不消费，4 KB 封顶），挂在 DecompressInterceptor 之前
+  - `constant/PreferKey.kt` + `help/config/AppConfig.kt` — `recordHttpLog` 开关（含变更监听回填）
+  - `api/controller/HttpLogController.kt`（新增）+ `web/HttpServer.kt` — `/getHttpLogs` `/getHttpLog` `/setHttpLogRecording`（Web 端可远程开/查）
+  - `res/menu/app_log.xml` + `ui/about/AppLogDialog.kt` — 日志面板加「HTTP 日志」查看 + 「记录 HTTP 请求」开关
+- **目的**：调试刚需——请求/响应详情面板
+- **🔴 关键约束**：legado-E 的 AppLog 仍是上游 Triple 结构（legadoT 重写为 Entry 带 httpId/category）——**只落 summary**，完整详情走 HttpLogger.getById / Web 端点 / 面板；不要把 legadoT 的 AppLog 重写搬进来（牵动 SourceCallBack 等全部 put 调用点，属大改）
+- **验证**：assembleAppDebug EXIT=0；dex 字节断言 `HttpLogger`/`HttpLogInterceptor`/`recordHttpLog`/`getHttpLogs`/`setHttpLogRecording` 在位
+- **书源联动**：无（书源 java.log 与此独立）
+
+### 8. `109f0f7` — B5 书源书架同步 API（分组内 CRUD + 进度同步）
+
+- **文件**：
+  - `help/BookshelfSync.kt`（新增）— sync/remove 全部数据面逻辑
+  - `help/JsExtensions.kt` — `java.syncBookshelf(booksJson, groupName) -> diffJson` / `java.removeBooksFromShelf(booksJson, groupName) -> summaryJson`（固定 2 参，无默认参数）
+- **语义（2026-10-28 用户定稿，webdav 问询制）**：
+  - 分组名 = 信任单元（「番茄书架」「微信读书」find-or-create，同名复用）；host 校验拦书源域名外的书
+  - 云端有本地无 → **带进度入架**（durChapterIndex/Pos 直落，解决「书城 100 章点进去从第 1 章开始」）
+  - 本地落后 → 进 `behind` 数组**不静默跳转**（书源报告面板逐本问询，跳转走 Intent 契约 fqTapPull 同款）；本地领先 → 保护不动；云端移除 → 进 `removed` **不静默删除**（确认后调 removeBooksFromShelf）
+  - 删除双重限定：只删组内 + host 同源；跨组书仅移出本组（`group and groupId.inv()`），独占组书整本下架（与 BookshelfManageViewModel.deleteBook 同路径，含 DEL_BOOK_SHELF 回调）
+- **🔴 关键约束**：
+  - 主线程调用抛错（Rhino 回调都在 IO 线程，合法）
+  - `ShelfBookItem`/`ProgressDiff` 不在 data.entities 包（无 keep 规则），**逐字段 @SerializedName** 防 R8 混淆丢键（GSON 静默事故判据同补丁 2）
+  - WebView 桥路径首版不支持（无 @JavascriptInterface），需要时按补丁 3 同款加注解
+- **验证**：assembleAppDebug EXIT=0（6m15s）；dex 字节断言 `syncBookshelf`/`removeBooksFromShelf` 在位；真机验收（番茄 141 本一键同步+带进度+二次零重复）待装机
+- **书源联动**：番茄 fq_syncShelf 升级走 `java.syncBookshelf`（先探方法存在，旧包走原剪贴板降级链），diffJson 渲染 showBrowser 报告卡；分组名沿用「番茄书架」。微读书源同款（分组「微信读书」），排 C 线后
+
 ## 构建与签名
 
 ```bash
