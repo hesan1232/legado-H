@@ -48,6 +48,32 @@
 - **验证**：dexdump 断言 `jumpChapter` 带 `VISIBILITY_RUNTIME Landroid/webkit/JavascriptInterface;`
 - **书源联动**：`fq_web.js` fqPull 先探 `typeof java.jumpChapter` → 确认跳章 + `window.fqClose()`；旧包自动降级
 
+### 4. `39b870c` — P0-1 letterSpacing 度量一致性（精排迁移 A1）
+
+- **文件**：
+  - `utils/PaintExtensions.kt` — `getTextWidthsCompat` 补齐 API<35 的首尾 letterSpacing 补偿（原只 35+ 有）；新增 `TextPaint.letterSpacingPx` 统一换算
+  - `ZhLayout.kt` — `getDesiredWidth` 重复的 spacing 换算收编到 `letterSpacingPx`（不留第二份真值来源）
+- **目的**：drawText 在所有 API 都插 letterSpacing，此前 API<35 测量不含 → 行宽低估 n×spacing → justify 超排 → exceed 全行等缩（老设备"有的行莫名其妙偏紧"）。35+ 路径逐字节不变
+- **关键约束**：API<35 + lastReview 分支仍走 `widths[last]=reviewCharWidth`（不改为 35+ 的 `+=spacing` 语义，两分支行为不同是历史约定）
+- **验证**：assembleAppDebug 通过；A0 基建就位后老设备（API<35）截图对比（35+ 设备应零差异）
+- **书源联动**：无
+
+### 5. `5b6cb1b` — P0-2 簇切分提为顶层 + P0-4 守恒自检（精排迁移 A1）
+
+- **文件**：`ui/book/read/page/provider/TextChapterLayout.kt`
+- **改动**：
+  - `measureTextSplit` / `isZeroWidthChar` 从类私有成员提为**文件级 internal 顶层函数**（调用点语法不变）
+  - 新增 `checkChapterConservation`（debug-only）：页内 pagePosition tiling + 跨页 chapterPosition 连续性；gap==1 允许（纯图行尾占位空格既有行为）；重叠（gap<0）记 AppLog
+- **🔴 硬约束（写给 A3）**：新断行器**必须复用顶层 `measureTextSplit`**，禁止自写按码点切分的 tokenizer——簇语义分叉会让 emoji ZWJ/旗标/组合字符拆开，选择/搜索高亮/chapterPosition 全部静默错位
+- **关键约束**：`stringBuilder` 分页时 clear()（pagePosition 页内局部）；跨页只看 chapterPosition；图行 calc 后追加 1 空格（既有 quirk，断言放行）
+- **验证**：assembleAppDebug 通过（6m55s EXIT=0）；真机开书 debug 包 AppLog 无"守恒自检"记录；A2+ 每步保持零记录
+- **书源联动**：无
+
+### A1-P0-3 占位符（评估结论，无补丁）
+
+- 现状已自带保护：`TextChapterLayout.kt:344` 全量 `content.replace('袮','祢')` 先于 img 哨兵替换 ⇒ 正文真实"袮"显示为"祢"（文字，非图片），A1 验收达成
+- **原子化（IMAGE/REVIEW_PLACEHOLDER 跳过精排规则）落点在 A3 新断行器**；U+E000 私有区换哨兵推迟（要动旧缓存兼容与复制/TTS 消费面，收益不成比例），除非 A3 验收时暴露冲突
+
 ## 构建与签名
 
 ```bash
