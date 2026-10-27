@@ -111,6 +111,7 @@ val okHttpClient: OkHttpClient by lazy {
             }
         }
     }
+    builder.addInterceptor(HttpLogInterceptor)
     builder.addInterceptor(DecompressInterceptor)
     builder.build().apply {
         val okHttpName =

@@ -1236,4 +1236,8 @@
     <string name="auto_check_new_backup_t">自动检查新备份</string>
     <string name="auto_check_new_backup_s">打开软件时检查是否有新备份，有新备份时提示是否更新</string>
     <string name="sys_image_picker">系统图片选择器</string>
+    <string name="http_log">HTTP 日志</string>
+    <string name="record_http_log">记录 HTTP 请求</string>
+    <string name="http_log_disabled">HTTP 记录未开启——请先在本面板菜单勾选「记录 HTTP 请求」</string>
+    <string name="no_log">暂无日志</string>
 </resources>

@@ -9,4 +9,15 @@
         android:title="@string/clear"
         app:showAsAction="always" />
 
+    <item
+        android:id="@+id/menu_http_log"
+        android:title="@string/http_log"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_record_http_log"
+        android:checkable="true"
+        android:title="@string/record_http_log"
+        app:showAsAction="never" />
+
 </menu>
