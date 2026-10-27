@@ -266,6 +266,16 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         }
 
         currentWebView.let { webView ->
+            config.transparentBackground?.let { transparent ->
+                // 🔴 WebView 默认是不透明白底，会铺满整个 BottomSheet；页面写
+                // background:transparent 也压不住（引擎原先没有任何 setBackgroundColor 调用）。
+                // 开这个开关后 sheet 才能真透明 ⇒ 页面里的圆角卡片才是「屏幕上的悬浮卡」。
+                // 释放回池时 WebViewPool.release 会复位成白色，避免污染下一个弹窗。
+                webView.setBackgroundColor(
+                    if (transparent) android.graphics.Color.TRANSPARENT
+                    else android.graphics.Color.WHITE
+                )
+            }
             config.webViewInitialScale?.let { scale ->
                 webView.settings.apply {
                     loadWithOverviewMode = true
@@ -687,6 +697,7 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         // 背景相关配置
         var backgroundDimAmount: Float? = null, // 背景遮罩透明度（0.0-1.0）
         var shouldDimBackground: Boolean? = null, // 是否显示背景遮罩
+        var transparentBackground: Boolean? = null, // WebView 自身底色透明（默认不透明白底；居中悬浮卡必须开）
 
         // WebView特定配置
         var webViewInitialScale: Int? = null, // WebView初始缩放比例 默认100

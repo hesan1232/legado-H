@@ -84,6 +84,9 @@ object WebViewPool {
             setDownloadListener(null)
             outlineProvider = null
             clipToOutline = false
+            // 🔴 复位透明白底：BottomWebViewDialog 的 transparentBackground 会把它设成
+            // Color.TRANSPARENT，池子复用给下一个（可能要求不透明的）弹窗时必须还原。
+            setBackgroundColor(android.graphics.Color.WHITE)
             webChromeClient = null
             clearFormData() //清除表单数据
             clearMatches() //清除查找匹配项
