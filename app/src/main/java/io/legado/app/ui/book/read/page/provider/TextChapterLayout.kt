@@ -10,6 +10,7 @@ import android.text.style.ImageSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.ReplacementSpan
 import android.text.style.URLSpan
+import io.legado.app.BuildConfig
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.PageAnim
@@ -505,6 +506,7 @@ class TextChapterLayout(
         }
         textPage.text = stringBuilder.toString()
         currentCoroutineContext().ensureActive()
+        checkChapterConservation(textPages + pendingTextPage)
         onPageCompleted()
         onCompleted()
     }
@@ -1301,33 +1303,108 @@ class TextChapterLayout(
         return floatArray
     }
 
-    private fun measureTextSplit(
-        text: String,
-        widthsArray: FloatArray,
-        start: Int = 0
-    ): Pair<ArrayList<String>, ArrayList<Float>> {
-        val length = text.length
-        var clusterCount = 0
-        for (i in start..<start + length) {
-            if (widthsArray[i] > 0) clusterCount++
+}
+
+/**
+ * P0-2（2026-10-28）：簇切分提为文件级顶层函数（原 TextChapterLayout 私有成员）。
+ *
+ * 🔴 硬约束：字素簇语义的唯一真值。新断行器（A3）**必须复用本函数**，
+ * 禁止自己写按码点切分的 tokenizer —— TextColumn ↔ 字符的一一对应被
+ * 选择（ContentTextView 逐列遍历）、搜索高亮（searchResultColumnCount）、
+ * chapterPosition 累积依赖，切分语义一旦分叉（如复刻已死的 TextMeasure 按
+ * 码点切）会让 emoji ZWJ 序列/旗标/组合字符被拆开，以上全部静默错位。
+ *
+ * 切分规则：widthsArray[i]==0 的后继字符归并进前一簇（getTextWidths 语义：
+ * 第二代理元宽度为 0 → 归入前一簇）；isZeroWidthChar 四个零宽字符显式豁免自成簇。
+ */
+internal fun measureTextSplit(
+    text: String,
+    widthsArray: FloatArray,
+    start: Int = 0
+): Pair<ArrayList<String>, ArrayList<Float>> {
+    val length = text.length
+    var clusterCount = 0
+    for (i in start..<start + length) {
+        if (widthsArray[i] > 0) clusterCount++
+    }
+    val widths = ArrayList<Float>(clusterCount)
+    val stringList = ArrayList<String>(clusterCount)
+    var i = 0
+    while (i < length) {
+        val clusterBaseIndex = i++
+        widths.add(widthsArray[start + clusterBaseIndex])
+        while (i < length && widthsArray[start + i] == 0f && !isZeroWidthChar(text[i])) {
+            i++
         }
-        val widths = ArrayList<Float>(clusterCount)
-        val stringList = ArrayList<String>(clusterCount)
-        var i = 0
-        while (i < length) {
-            val clusterBaseIndex = i++
-            widths.add(widthsArray[start + clusterBaseIndex])
-            while (i < length && widthsArray[start + i] == 0f && !isZeroWidthChar(text[i])) {
-                i++
+        stringList.add(text.substring(clusterBaseIndex, i))
+    }
+    return stringList to widths
+}
+
+/**
+ * 零宽字符豁免表（U+200B ZWSP / U+200C ZWNJ / U+200D ZWJ / U+2060 WJ）：
+ * 它们宽度为 0 但语义独立，不归并进前一簇。
+ */
+internal fun isZeroWidthChar(char: Char): Boolean {
+    val code = char.code
+    return code == 8203 || code == 8204 || code == 8205 || code == 8288
+}
+
+/**
+ * P0-4（2026-10-28）：行文本 ↔ 章节偏移守恒自检。仅 debug 包生效，零行为变更。
+ *
+ * 守恒三不变式（精排改造 A2+ 每步必须保持，违规 = 进度漂移/搜索错位/笔记锚点错/TTS 跳字）：
+ *  1. 每个字符恰好出现在一行（行间不重叠）；
+ *  2. 行文本拼接 + 段末 \n == 章节逻辑字符串（禁止插入字符；对齐只能改列坐标）；
+ *  3. TextPage.text / getNeedReadAloud 随之自动正确。
+ *
+ * 自检口径（按 calcTextLinePosition 的真实记账模型）：
+ *  - 页内：next.pagePosition == prev.pagePosition + prev.charSize + (isParagraphEnd?1:0)，
+ *    允许 gap==1（纯图行尾补的占位空格，"确保翻页时索引计算正确"的既有行为）；
+ *  - 跨页：nextPage 首行 chapterPosition == prevPage 末行 chapterPosition + charSize +
+ *    (isParagraphEnd?1:0)，同样允许 gap==1（图行空格落在页尾时）；
+ *  - 重叠（gap<0）在任何位置都是错误（字符重复绘制/重复计数）。
+ *
+ * 违规只记 AppLog 不抛异常——A2+ 改造期间它是回归 tripwire，不是运行时防护。
+ */
+private fun checkChapterConservation(pages: List<TextPage>) {
+    if (!BuildConfig.DEBUG) return
+    var prev: TextLine? = null
+    var prevPage: TextPage? = null
+    for (page in pages) {
+        for (line in page.lines) {
+            val p = prev
+            val pp = prevPage
+            if (p != null && pp === page) {
+                // 页内 tiling
+                val expected = p.pagePosition + p.charSize + if (p.isParagraphEnd) 1 else 0
+                val gap = line.pagePosition - expected
+                if (gap < 0) {
+                    AppLog.putDebug(
+                        "守恒自检-页内重叠: para=${line.paragraphNum} " +
+                            "prev[pagePos=${p.pagePosition},size=${p.charSize},end=${p.isParagraphEnd}] " +
+                            "cur[pagePos=${line.pagePosition},cp=${line.chapterPosition}] gap=$gap"
+                    )
+                } else if (gap > 1) {
+                    AppLog.putDebug(
+                        "守恒自检-页内断档: para=${line.paragraphNum} " +
+                            "prev[pagePos=${p.pagePosition},size=${p.charSize},end=${p.isParagraphEnd}] " +
+                            "cur[pagePos=${line.pagePosition},cp=${line.chapterPosition}] gap=$gap"
+                    )
+                }
+            } else if (p != null && pp != null) {
+                // 跨页 chapterPosition 连续性（pagePosition 每页清零，跨页只看 chapterPosition）
+                val expected = p.chapterPosition + p.charSize + if (p.isParagraphEnd) 1 else 0
+                val gap = line.chapterPosition - expected
+                if (gap < 0 || gap > 1) {
+                    AppLog.putDebug(
+                        "守恒自检-跨页错位: prev[cp=${p.chapterPosition},size=${p.charSize},end=${p.isParagraphEnd}] " +
+                            "cur[cp=${line.chapterPosition},pagePos=${line.pagePosition}] gap=$gap"
+                    )
+                }
             }
-            stringList.add(text.substring(clusterBaseIndex, i))
+            prev = line
+            prevPage = page
         }
-        return stringList to widths
     }
-
-    private fun isZeroWidthChar(char: Char): Boolean {
-        val code = char.code
-        return code == 8203 || code == 8204 || code == 8205 || code == 8288
-    }
-
 }
