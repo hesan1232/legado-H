@@ -171,6 +171,44 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
         if (!isAdded || context == null) {
             return
         }
+        // 🔴 顺序敏感：sheet 的宽/高必须先落到 layoutParams，再设 behavior.state。
+        // 反过来（先 EXPANDED 后改高）时展开偏移按旧尺寸算，个别机型不再重新定位
+        // ⇒ 居中悬浮卡「有时候不居中」（2026-10-27）。
+        bottomSheet?.let { sheet ->
+            val params = sheet.layoutParams
+            var hasChanged = false
+            config.widthPercentage?.let { percentage ->
+                if (percentage in 0.0..1.0) {
+                    val width = (displayMetrics.widthPixels * percentage).toInt()
+                    params.width = width
+                    hasChanged = true
+                }
+            }
+
+            val dialogHeight = config.dialogHeight ?: if (first) -1 else null
+            dialogHeight?.let { height ->
+                params.height = height
+                hasChanged = true
+            }
+            config.heightPercentage?.let { percentage ->
+                if (percentage in 0.0..1.0) {
+                    val height = (displayMetrics.heightPixels * percentage).toInt()
+                    params.height = height
+                    // 同时更新peekHeight和最大高度
+                    if (config.peekHeight == null) {
+                        behavior?.peekHeight = height
+                    }
+                    if (config.maxHeight == null) {
+                        behavior?.maxHeight = height
+                    }
+                    hasChanged = true
+                }
+            }
+            if (hasChanged) {
+                sheet.layoutParams = params
+            }
+        }
+
         behavior?.let { behavior ->
             config.state?.let { behavior.state = it }
             config.peekHeight?.let { behavior.peekHeight = it }
@@ -288,41 +326,6 @@ class BottomWebViewDialog() : BottomSheetDialogFragment(R.layout.dialog_web_view
             }
             config.isNestedScrollingEnabled?.let { enabled ->
                 webView.isNestedScrollingEnabled = enabled
-            }
-        }
-
-        bottomSheet?.let { sheet ->
-            val params = sheet.layoutParams
-            var hasChanged = false
-            config.widthPercentage?.let { percentage ->
-                if (percentage in 0.0..1.0) {
-                    val width = (displayMetrics.widthPixels * percentage).toInt()
-                    params.width = width
-                    hasChanged = true
-                }
-            }
-
-            val dialogHeight = config.dialogHeight ?: if (first) -1 else null
-            dialogHeight?.let { height ->
-                params.height = height
-                hasChanged = true
-            }
-            config.heightPercentage?.let { percentage ->
-                if (percentage in 0.0..1.0) {
-                    val height = (displayMetrics.heightPixels * percentage).toInt()
-                    params.height = height
-                    // 同时更新peekHeight和最大高度
-                    if (config.peekHeight == null) {
-                        behavior?.peekHeight = height
-                    }
-                    if (config.maxHeight == null) {
-                        behavior?.maxHeight = height
-                    }
-                    hasChanged = true
-                }
-            }
-            if (hasChanged) {
-                sheet.layoutParams = params
             }
         }
 

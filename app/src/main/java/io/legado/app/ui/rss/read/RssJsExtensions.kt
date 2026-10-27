@@ -69,6 +69,11 @@ open class RssJsExtensions(
      */
     // 🔴 只用两个参数：Rhino 反射按签名精确匹配，Kotlin 默认参数不生成重载，
     // 多一个可选参数就会让 JS 的 two-arg 调用 NoSuchMethod。
+    // 🔴 必须带 @JavascriptInterface：WebView 桥（BottomWebViewDialog 的 java=WebJsExtensions，
+    // 继承本类）只暴露带注解的方法——正文点击端走 Rhino 反射不受影响，但番茄工具弹窗
+    // （showBrowser → WebJsExtensions）里 java.jumpChapter 之前是 undefined ⇒ 拉取进度
+    // 只能降级复制章名。加注解后弹窗内可直接确认跳章（2026-10-27）。
+    @JavascriptInterface
     fun jumpChapter(index: Int, message: String?): Boolean {
         val activity = activityRef.get() ?: return false
         activity.runOnUiThread {
