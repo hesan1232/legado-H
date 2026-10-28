@@ -116,6 +116,25 @@
 - **验证**：assembleAppDebug EXIT=0（6m15s）；dex 字节断言 `syncBookshelf`/`removeBooksFromShelf` 在位；真机验收（番茄 141 本一键同步+带进度+二次零重复）待装机
 - **书源联动**：番茄 fq_syncShelf 升级走 `java.syncBookshelf`（先探方法存在，旧包走原剪贴板降级链），diffJson 渲染 showBrowser 报告卡；分组名沿用「番茄书架」。微读书源同款（分组「微信读书」），排 C 线后
 
+### 9. `A2` — 标点 bearing 度量层 + 行尾收进真压缩（精排迁移 A2）
+
+- **文件**：
+  - `ui/book/read/page/provider/PunctMetrics.kt`（新增）— 标点墨迹度量：`tailReclaim`（行尾收进，≤0.25em）/`headReclaim`（行首，A4 用）/`tailHang`（悬挂量，A6 用）/`gapBetween`（相邻标点间隙，折叠用）；缓存键 `(typeface, textSize, fakeBold, fontFeatureSettings)`
+  - `ui/book/read/page/provider/ZhLayout.kt` — `lineCompress` 按行算压缩量（`getLineCompress` / `getLineCompressSum`），`lineWidth` 记**有效宽度**；回扫下限从 `getLineStart(line)`（字符偏移）改为行首**簇**下标（§8.1.1 真 bug）
+  - `ui/book/read/page/provider/TextChapterLayout.kt` — `addCharsToLineFirst/Middle/Natural` 消费压缩量（`cw = width - compress[i]`，后继簇起点左移）；justify 余量按有效宽度算；`exceed()` 降级为兜底路径 + DEBUG 探针
+- **语义（Reeden §4.2 同构，三档吸收，都只改"声明宽度"，不搬墨迹位置）**：
+  1. **相邻标点折叠**：行尾连续禁首标点两两之间折掉一半间隙（每对 ≤0.5em，全行 ≤1.5em）——**只在真的溢出时启用**，全量折叠是 A4
+  2. **行尾收进**：行尾 `PUNCT_CLOSE` 的右侧空白压掉（≤0.25em − gap）→ 墨迹贴齐版心右缘（每一行都生效，这就是 A2 的观感改动）
+  3. **余量**：还差一点时再让 ≤0.25em（声明性出血）
+- **🔴 关键约束**：
+  - 断行决策**一行没动**：CPS_1/2/3 仍把标点硬塞进本行。改成"退回到安全断点"会让下一行以标点开头（禁首），属净回退 —— 真解要么 A4 全量折叠、要么 A6 悬挂 clamp
+  - 出血上限 0.25em 是硬约束：`ContentTextView.onDraw` 按 `ChapterProvider.visibleRect` 裁剪，而 visibleRect 只比版心宽 **10px**（"留余，让溢出时也显示"）。超过就被切成半个字
+  - 单簇压缩量护栏 = 该簇 advance 的 3/4（半角 `,` `.` 的 advance 只有十几 px，否则算出负列宽）
+  - 压缩量数组**只在簇数与绘制层一致时消费**（`takeIf { it.size == words.size }`），错位宁可不用
+  - `getTextBounds` 量墨迹、与 letterSpacing 无关 ⇒ 压缩层与 P0-1 的度量修复解耦（§8.2 判据）
+- **验证**：assembleAppDebug EXIT=0；DEBUG 包 `A2 exceed:` / `A2 行尾悬挂超 0.5em` 两条探针应接近 0 条（剩余几条来自 3 个以上连续标点，A4 折叠归零）；A0 截图待真机（预期：行尾标点墨迹贴齐右缘、CPS 行的"整行均缩"消失、页码分布变化）
+- **书源联动**：无（纯排版层）
+
 ## 构建与签名
 
 ```bash
