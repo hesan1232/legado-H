@@ -130,7 +130,7 @@
   - 断行决策**一行没动**：CPS_1/2/3 仍把标点硬塞进本行。改成"退回到安全断点"会让下一行以标点开头（禁首），属净回退 —— 真解要么 A4 全量折叠、要么 A6 悬挂 clamp
   - 出血上限 0.25em 是硬约束：`ContentTextView.onDraw` 按 `ChapterProvider.visibleRect` 裁剪，而 visibleRect 只比版心宽 **10px**（"留余，让溢出时也显示"）。超过就被切成半个字
   - 单簇压缩量护栏 = 该簇 advance 的 3/4（半角 `,` `.` 的 advance 只有十几 px，否则算出负列宽）
-  - 压缩量数组**只在簇数与绘制层一致时消费**（`takeIf { it.size == words.size }`），错位宁可不用
+  - 压缩量数组**只在簇数与绘制层一致时消费**（`takeIf { it.size == words.size }`，不一致时 DEBUG 打 `A2 压缩量簇数不符`），错位宁可不用
   - `getTextBounds` 量墨迹、与 letterSpacing 无关 ⇒ 压缩层与 P0-1 的度量修复解耦（§8.2 判据）
 - **验证**：assembleAppDebug EXIT=0；DEBUG 包 `A2 exceed:` / `A2 行尾悬挂超 0.5em` 两条探针应接近 0 条（剩余几条来自 3 个以上连续标点，A4 折叠归零）；A0 截图待真机（预期：行尾标点墨迹贴齐右缘、CPS 行的"整行均缩"消失、页码分布变化）
 - **书源联动**：无（纯排版层）

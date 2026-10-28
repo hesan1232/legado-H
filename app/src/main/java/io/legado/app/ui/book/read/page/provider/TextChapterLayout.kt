@@ -966,9 +966,14 @@ class TextChapterLayout(
             val (words, widths) = measureTextSplit(lineText, widthsArray, lineStart)
             val desiredWidth = widths.fastSum()
             // A2：该行的标点压缩量（行尾收进 + 相邻折叠），绘制必须减掉，否则"断行以为压了、绘制照全宽画"
-            // 簇数必须与断行器一致才消费——不一致宁可不用（错位会把压缩量加错列）
-            val lineCompress = (layout as? ZhLayout)?.getLineCompress(lineIndex)
-                ?.takeIf { it.size == words.size }
+            // 簇数必须与绘制层一致才消费——错位会把压缩量加到别的列，宁愿这行不压
+            val lineCompress = (layout as? ZhLayout)?.getLineCompress(lineIndex)?.takeIf { c ->
+                (c.size == words.size).also { ok ->
+                    if (!ok && BuildConfig.DEBUG) {
+                        AppLog.putDebug("A2 压缩量簇数不符 ${c.size}/${words.size} text=$lineText")
+                    }
+                }
+            }
             textLine.text = lineText
             when (lineIndex) {
                 0 if layout.lineCount > 1 && !isTitle && isFirstLine -> {
