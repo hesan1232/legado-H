@@ -34,31 +34,19 @@ class ZhLayout(
     indentSize: Int
 ) : Layout(text, textPaint, width, Alignment.ALIGN_NORMAL, 0f, 0f) {
     companion object {
-        private val postPanc = hashSetOf(
-            "，", "。", "：", "？", "！", "、", "”", "’", "）", "》", "}",
-            "】", ")", ">", "]", "}", ",", ".", "?", "!", ":", "」", "；", ";"
-        )
-        private val prePanc = hashSetOf("“", "（", "《", "【", "‘", "‘", "(", "<", "[", "{", "「")
         private val cnCharWidthCache = WeakHashMap<Paint, Float>()
 
-        /** 相邻标点折叠：单对上限 0.5em，全行上限 1.5em（防过度压缩，Reeden §4.2） */
-        private const val FOLD_MAX_EM = 0.5f
-        private const val FOLD_LINE_MAX_EM = 1.5f
+        /** 行尾/行首标点判定：A3 起表在 [PunctSets]（断行/压缩/绘制三层共用），这里只做转发 */
+        internal fun isPostPanc(string: String): Boolean = PunctSets.isPost(string)
 
-        /**
-         * 行尾"余量"：折叠+收进还差一点点时的声明性出血上限。
-         * 🔴 不能大：ContentTextView 按 visibleRect 裁剪，visibleRect 只比版心宽 10px。
-         */
-        private const val HANG_EM = 0.25f
-
-        /** 行尾/行首标点判定：断行决策与绘制层收尾的唯一真值来源（A4 换全表时只改这里） */
-        internal fun isPostPanc(string: String): Boolean = string in postPanc
-
-        internal fun isPrePanc(string: String): Boolean = string in prePanc
+        internal fun isPrePanc(string: String): Boolean = PunctSets.isPre(string)
 
         /** 行尾收进/折叠的上限之和：A6 悬挂 clamp 与验收探针都用这个量 */
-        internal fun foldLineMaxPx(em: Float): Float = FOLD_LINE_MAX_EM * em
+        internal fun foldLineMaxPx(em: Float): Float = LineCompressor.FOLD_LINE_MAX_EM * em
     }
+
+    /** 版心宽度（压缩预算的基准；覆写 `Layout.getWidth()` 之外单独留名，避免与抽象方法混淆） */
+    private val maxWidth: Float = width.toFloat()
 
     private val defaultCapacity = 10
     var lineStart = IntArray(defaultCapacity)
@@ -69,6 +57,9 @@ class ZhLayout(
 
     private var lineCount = 0
     private val curPaint = textPaint
+
+    /** A3：压缩数学的度量适配（构造一次复用；内含簇首偏移前缀和） */
+    private val paintMetrics = PaintLineMetrics(curPaint, words, widths)
     private val cnCharWidth = cnCharWidthCache[textPaint]
         ?: getDesiredWidth("我", textPaint).also {
             cnCharWidthCache[textPaint] = it
@@ -196,7 +187,7 @@ class ZhLayout(
             /*当前行写满情况下的断行*/
             if (breakLine) {
                 val lastIdx = if (breakCharCnt > 0) index - breakCharCnt else index
-                finishLine(line, firstCluster, lastIdx, lineW - offset, words, widths)
+                finishLine(line, firstCluster, lastIdx, lineW - offset)
                 firstCluster = if (breakCharCnt > 0) index - breakCharCnt + 1 else index + 1
                 lineW = offset
                 addLineArray(++line)
@@ -206,14 +197,14 @@ class ZhLayout(
                 if (!breakLine) {
                     offset = 0f
                     lineStart[line + 1] = length + s.length
-                    finishLine(line, firstCluster, index, lineW - offset, words, widths)
+                    finishLine(line, firstCluster, index, lineW - offset)
                     lineW = offset
                     addLineArray(++line)
                 }
                 /*写满断行、段落末尾、且需要下移字符，这种特殊情况下要额外多一行*/
                 else if (breakCharCnt > 0) {
                     lineStart[line + 1] = lineStart[line] + breakCharCnt
-                    finishLine(line, firstCluster, index, lineW, words, widths)
+                    finishLine(line, firstCluster, index, lineW)
                     addLineArray(++line)
                 }
             }
@@ -241,84 +232,23 @@ class ZhLayout(
         line: Int,
         firstIdx: Int,
         lastIdx: Int,
-        naturalWidth: Float,
-        words: List<String>,
-        widths: List<Float>
+        naturalWidth: Float
     ) {
-        val compress = computeCompress(firstIdx, lastIdx, naturalWidth - width, words, widths)
+        val compress = computeCompress(firstIdx, lastIdx, naturalWidth)
         lineCompress[line] = compress
         lineWidth[line] = naturalWidth - (compress?.sum() ?: 0f)
     }
 
     /**
-     * 压缩量计算（A2）。
+     * 压缩量计算（A2 实现，A3 起数学搬进 [LineCompressor]，这里只做转发）。
      *
-     * 只处理**行尾是禁首标点**的情况；行中压缩（每个逗号都收紧）是 A4 的规则，需要截图校准后再上。
+     * 只处理**行尾是禁首标点**的行；行中压缩（每个逗号都收紧）是 A4 的规则。
      * 折叠只在真的溢出时启用（CPS 硬塞的那几行）—— 当成"补救"而不是全局观感改动。
+     *
+     * 🔴 与 [LineBreaker] 共用同一份 [LineCompressor]，避免"新断行器压 0.4em、旧绘制层压 0.25em"。
      */
-    private fun computeCompress(
-        firstIdx: Int,
-        lastIdx: Int,
-        overflow: Float,
-        words: List<String>,
-        widths: List<Float>
-    ): FloatArray? {
-        if (lastIdx !in words.indices || lastIdx < firstIdx) return null
-        val lastWord = words[lastIdx]
-        if (!isPostPanc(lastWord)) return null
-        val em = curPaint.textSize
-        val result = FloatArray(lastIdx - firstIdx + 1)
-        var applied = false
-
-        /* 1) 相邻标点折叠：溢出时才折，从行尾往左数连续禁首标点，折掉两两之间一半间隙 */
-        var budget = overflow
-        if (budget > 0f) {
-            var runStart = lastIdx
-            while (runStart - 1 >= firstIdx && isPostPanc(words[runStart - 1])) runStart--
-            var folded = 0f
-            for (j in runStart until lastIdx) {
-                if (budget <= 0f || folded >= FOLD_LINE_MAX_EM * em) break
-                val gap = PunctMetrics.gapBetween(curPaint, words[j], widths[j], words[j + 1])
-                val fold = minOf(
-                    gap * 0.5f,
-                    FOLD_MAX_EM * em,
-                    FOLD_LINE_MAX_EM * em - folded,
-                    budget
-                )
-                if (fold <= 0f) continue
-                result[j - firstIdx] += fold
-                folded += fold
-                budget -= fold
-                applied = true
-            }
-        }
-
-        /* 2) 行尾收进：最后一簇的右侧空白（≤0.25em），墨迹贴齐版心右缘 */
-        val tail = PunctMetrics.tailReclaim(curPaint, lastWord, widths[lastIdx])
-        if (tail > 0f) {
-            result[lastIdx - firstIdx] += tail
-            budget -= tail
-            applied = true
-        }
-
-        /* 3) 余量：折叠+收进还差一点时，再让 0.25em —— 只改声明的列宽，不动墨迹。
-           上限必须小：ContentTextView.onDraw 按 ChapterProvider.visibleRect 裁剪，而 visibleRect
-           只比版心宽 10px（"留余，让溢出时也显示"）。出血超过它就会被切成半个字，比均缩更难看。 */
-        if (budget > 0f) {
-            val hang = minOf(budget, HANG_EM * em)
-            if (hang > 0f) {
-                result[lastIdx - firstIdx] += hang
-                applied = true
-            }
-        }
-
-        /* 护栏：单簇压缩量不得超过它自己 advance 的 3/4 —— 半角标点（, . ? !）的 advance
-           只有十几 px，不设限会算出负的列宽（选择高亮/点击命中全跟着错）。 */
-        for (i in result.indices) {
-            val cap = widths[firstIdx + i] * 0.75f
-            if (result[i] > cap) result[i] = cap
-        }
-        return if (applied) result else null
+    private fun computeCompress(firstIdx: Int, lastIdx: Int, naturalWidth: Float): FloatArray? {
+        return LineCompressor.compress(paintMetrics, firstIdx, lastIdx, naturalWidth, maxWidth)
     }
 
     /** 该行压缩量（下标 = 行内簇偏移，长度 = 该行簇数）；null = 未压缩 */

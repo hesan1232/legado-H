@@ -1,0 +1,128 @@
+package io.legado.app.ui.book.read.page.provider
+
+/**
+ * 新断行器骨架（A3）—— 输入簇序列，输出 `[LineBox]`，**不继承 `Layout`**。
+ *
+ * 与上游 `ZhLayout` 的关系：**断行决策等价，表达方式换成簇下标**。三档决策逐条对应：
+ *
+ * | 场景 | 上游 `BreakMod` | 本类行为 |
+ * |---|---|---|
+ * | 无异常，当前簇放不下 | `NORMAL` | 当前簇下移（`lineEnd = i`）|
+ * | 行尾会出现禁尾标点 | `BREAK_ONE_CHAR` | 前一个簇一起下移（`lineEnd = i - 1`）|
+ * | 当前簇是禁首标点 | `CPS_1/2/3` | 硬塞进本行（`lineEnd = i + 1`），由 [LineCompressor] 吸收 |
+ *
+ * 🔴 **不移植 `BREAK_MORE_CHAR`**（连退多字找安全断点）。上游这条链是"标点异常时向后回扫，
+ * 退到 `!isPostPanc(words[i]) && !isPrePanc(words[i-1])` 的位置"，A2 已确认它有 §8.1.1 的
+ * 单位混用 bug（回扫下限用字符偏移当簇下标，多行段落里一次都不执行），而且**回扫本身会产生
+ * 新的禁首行**（退到哪儿都可能让下一个字变行首）。禁则的真解是 A4 全量折叠 + A6 悬挂 clamp，
+ * 不是靠退字。这里退化成"NORMAL + CPS 硬塞"，两档各自都是安全行为。
+ *
+ * 关于 §8.1.1 的"回扫下限是行首簇下标"：本类全程用簇下标，`lineStart` 天然就是簇下标，
+ * 不存在字符偏移 ↔ 簇下标换算，那个 bug 在这条代码路径上不可能复现。
+ *
+ * 段落缩进：**不特殊处理**。`ContentProcessor` 已把 `paragraphIndent`（默认两个全角空格）
+ * 拼进段落正文，它们就是头两个簇，宽度已被 [LineMetrics.advance] 计入 —— 上游 `ZhLayout`
+ * 的 `indentSize` 只用作回扫下限、不参与宽度累加，正是因为这一点。
+ *
+ * 🔴 进度保证：任何一次断行都至少消费一簇（`i > lineStart` 才允许断），所以
+ * 即使某个簇比版心还宽（图片占位符、超大 emoji）也只会独占一行，不会死循环。
+ */
+internal class LineBreaker(
+    private val metrics: LineMetrics,
+    private val maxWidth: Float,
+    /**
+     * 长段落取消检查（G-4）。每 [TICK_EVERY] 簇回调一次 —— 一章几万字、单段几千字的书
+     * （《诡秘之主》有 2000+ 字的段落）排版要几十毫秒，中途换章/退出阅读时靠它让
+     * `ensureActive()` 抛 `CancellationException`。骨架阶段由调用方注入，本类不依赖协程。
+     */
+    private val tick: (() -> Unit)? = null,
+) {
+    companion object {
+        /** 取消检查间隔（簇）。太小会拖慢排版，太大则单段长文反应迟钝 */
+        const val TICK_EVERY = 256
+
+        /** 浮点累加误差容忍：宽度判定用 `> maxWidth + EPS`，避免 0.0001px 的抖动就换行 */
+        private const val EPS = 0.01f
+    }
+
+    private var sinceTick = 0
+
+    /** 整段（全书段落）断行 */
+    fun breakAll(): List<LineBox> = breakParagraph(0, metrics.clusterCount)
+
+    /**
+     * 断一个段落。
+     * @param start 段首簇下标（含）
+     * @param end 段末簇下标（不含）
+     */
+    fun breakParagraph(start: Int, end: Int): List<LineBox> {
+        if (start < 0 || end > metrics.clusterCount || start > end) {
+            throw IndexOutOfBoundsException(
+                "簇区间越界 [$start,$end) clusterCount=${metrics.clusterCount}"
+            )
+        }
+        if (start == end) return emptyList()
+        val boxes = ArrayList<LineBox>((end - start) / 10 + 1)
+        var lineStart = start
+        var width = 0f
+        var i = start
+        while (i < end) {
+            if (++sinceTick >= TICK_EVERY) {
+                sinceTick = 0
+                tick?.invoke()
+            }
+            val cw = metrics.advance(i)
+            if (i > lineStart && width + cw > maxWidth + EPS) {
+                var lineEnd: Int
+                var natural: Float
+                when {
+                    /* 禁首标点：硬塞进本行（上游 CPS 语义）。压缩层会在行收口处吸收
+                       —— 吸收不掉的残余（3 个以上连续标点）正是 A4 要归零的部分。 */
+                    metrics.isPostPanc(i) -> {
+                        lineEnd = i + 1
+                        natural = width + cw
+                    }
+                    /* 行末是禁尾标点（开引号/开括号）：连同当前簇一起下移 */
+                    metrics.isPrePanc(i - 1) && i - 1 > lineStart -> {
+                        lineEnd = i - 1
+                        natural = width - metrics.advance(i - 1)
+                    }
+                    else -> {
+                        lineEnd = i
+                        natural = width
+                    }
+                }
+                /* 兜底：任何决策都不许产出空行（`i > lineStart` 时 lineEnd 至少是 lineStart + 1） */
+                if (lineEnd <= lineStart) {
+                    lineEnd = i + 1
+                    natural = width + cw
+                }
+                boxes.add(buildBox(lineStart, lineEnd, natural))
+                lineStart = lineEnd
+                width = 0f
+                if (lineEnd != i) {
+                    /* 硬塞（lineEnd = i+1）⇒ 当前簇已被消费；退字（lineEnd = i-1）⇒ 被退下的簇要重算 */
+                    i = lineEnd
+                    continue
+                }
+                /* lineEnd == i：当前簇整簇落到新行，接着往下累加（不回扫，避免每行多算一次 tick） */
+            }
+            width += cw
+            i++
+        }
+        if (lineStart < end) boxes.add(buildBox(lineStart, end, width))
+        return boxes
+    }
+
+    private fun buildBox(start: Int, end: Int, natural: Float): LineBox {
+        val compress = LineCompressor.compress(metrics, start, end - 1, natural, maxWidth)
+        return LineBox(
+            clusterStart = start,
+            clusterEnd = end,
+            charStart = metrics.charStart(start),
+            charEnd = metrics.charEnd(end - 1),
+            naturalWidth = natural,
+            compress = compress
+        )
+    }
+}

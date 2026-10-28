@@ -219,6 +219,7 @@ class TextChapterLayout(
         val contents = bookContent.textList
         val imageStyle = book.getImageStyle()
         val isSingleImageStyle = imageStyle.equals(Book.imgStyleSingle, true)
+        LineBreakProbe.reset()
 
         if (titleMode != 2 || bookChapter.isVolume || contents.isEmpty()) {
             var firstLine = true
@@ -507,6 +508,7 @@ class TextChapterLayout(
         textPage.text = stringBuilder.toString()
         currentCoroutineContext().ensureActive()
         checkChapterConservation(textPages + pendingTextPage)
+        LineBreakProbe.report()
         onPageCompleted()
         onCompleted()
     }
@@ -918,7 +920,10 @@ class TextChapterLayout(
         val layout = if (useZhLayout) {
             val (words, widths) = measureTextSplit(text, widthsArray)
             val indentSize = if (isFirstLine) paragraphIndent.length else 0
-            ZhLayout(text, textPaint, visibleWidth, words, widths, indentSize)
+            ZhLayout(text, textPaint, visibleWidth, words, widths, indentSize).also { zh ->
+                /* A3：DEBUG 下用同一份度量跑一遍新断行器，逐行比字符偏移（章节末汇总一条日志） */
+                LineBreakProbe.compare(zh, words, widths, textPaint, text)
+            }
         } else {
             StaticLayout(text, textPaint, visibleWidth, Layout.Alignment.ALIGN_NORMAL, 0f, 0f, true)
         }
