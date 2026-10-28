@@ -965,13 +965,17 @@ class TextChapterLayout(
             val lineText = text.substring(lineStart, lineEnd)
             val (words, widths) = measureTextSplit(lineText, widthsArray, lineStart)
             val desiredWidth = widths.fastSum()
+            // A2：该行的标点压缩量（行尾收进 + 相邻折叠），绘制必须减掉，否则"断行以为压了、绘制照全宽画"
+            // 簇数必须与断行器一致才消费——不一致宁可不用（错位会把压缩量加错列）
+            val lineCompress = (layout as? ZhLayout)?.getLineCompress(lineIndex)
+                ?.takeIf { it.size == words.size }
             textLine.text = lineText
             when (lineIndex) {
                 0 if layout.lineCount > 1 && !isTitle && isFirstLine -> {
                     //多行的第一行 非标题
                     addCharsToLineFirst(
                         book, absStartX, textLine, words, textPaint,
-                        desiredWidth, widths, srcList, clickList
+                        desiredWidth, lineCompress, widths, srcList, clickList
                     )
                 }
                 layout.lineCount - 1 -> {
@@ -988,7 +992,7 @@ class TextChapterLayout(
                     }
                     addCharsToLineNatural(
                         book, absStartX, textLine, words,
-                        startX, !isTitle && lineIndex == 0, widths, srcList, clickList
+                        startX, !isTitle && lineIndex == 0, lineCompress, widths, srcList, clickList
                     )
                 }
                 else -> {
@@ -1001,13 +1005,13 @@ class TextChapterLayout(
                         val startX = (visibleWidth - desiredWidth) / 2
                         addCharsToLineNatural(
                             book, absStartX, textLine, words,
-                            startX, false, widths, srcList, clickList
+                            startX, false, lineCompress, widths, srcList, clickList
                         )
                     } else {
                         //中间行
                         addCharsToLineMiddle(
                             book, absStartX, textLine, words, textPaint,
-                            desiredWidth, 0f, widths, srcList, clickList
+                            desiredWidth, 0f, lineCompress, widths, srcList, clickList
                         )
                     }
                 }
@@ -1059,6 +1063,8 @@ class TextChapterLayout(
         textPaint: TextPaint,
         /**自然排版长度**/
         desiredWidth: Float,
+        /**该行标点压缩量（行内簇偏移对齐）**/
+        compress: FloatArray?,
         textWidths: List<Float>,
         srcList: LinkedList<String>?,
         clickList: LinkedList<String?>?
@@ -1067,7 +1073,7 @@ class TextChapterLayout(
         if (!textFullJustify) {
             addCharsToLineNatural(
                 book, absStartX, textLine, words,
-                x, true, textWidths, srcList, clickList
+                x, true, compress, textWidths, srcList, clickList
             )
             return
         }
@@ -1088,9 +1094,13 @@ class TextChapterLayout(
         if (words.size > bodyIndent.length) {
             val text1 = words.subList(bodyIndent.length, words.size)
             val textWidths1 = textWidths.subList(bodyIndent.length, textWidths.size)
+            // 压缩量按"行内簇偏移"存，切掉缩进后下标要一起平移
+            val compress1 = compress?.let {
+                if (it.size > bodyIndent.length) it.copyOfRange(bodyIndent.length, it.size) else null
+            }
             addCharsToLineMiddle(
                 book, absStartX, textLine, text1, textPaint,
-                desiredWidth, x, textWidths1, srcList, clickList
+                desiredWidth, x, compress1, textWidths1, srcList, clickList
             )
         }
     }
@@ -1108,6 +1118,8 @@ class TextChapterLayout(
         desiredWidth: Float,
         /**起始x坐标**/
         startX: Float,
+        /**该行标点压缩量（行内簇偏移对齐）**/
+        compress: FloatArray?,
         textWidths: List<Float>,
         srcList: LinkedList<String>?,
         clickList: LinkedList<String?>?
@@ -1115,21 +1127,21 @@ class TextChapterLayout(
         if (!textFullJustify) {
             addCharsToLineNatural(
                 book, absStartX, textLine, words,
-                startX, false, textWidths, srcList,
+                startX, false, compress, textWidths, srcList,
                 clickList
             )
             return
         }
-        val residualWidth = visibleWidth - desiredWidth
         val spaceSize = words.count { it == " " }
         textLine.startX = absStartX + startX
         if (spaceSize > 1) {
+            val residualWidth = visibleWidth - desiredWidth + (compress?.sum() ?: 0f)
             val d = residualWidth / spaceSize
             textLine.wordSpacing = d
             var x = startX
             for (index in words.indices) {
                 val char = words[index]
-                val cw = textWidths[index]
+                val cw = textWidths[index] - (compress?.getOrNull(index) ?: 0f)
                 val x1 = if (char == " ") {
                     if (index != words.lastIndex) (x + cw + d) else (x + cw)
                 } else {
@@ -1143,6 +1155,11 @@ class TextChapterLayout(
                 x = x1
             }
         } else {
+            /* A2：行宽按**有效宽度**算——每簇的 advance 减去压缩量，后继簇起点自然左移，
+               最后一个簇减掉的是行尾收进量（墨迹不动，只把声明的行宽收到版心）。
+               余量还给字间隙（否则压出来的空会变成行尾留白）。 */
+            val compressSum = compress?.sum() ?: 0f
+            val residualWidth = visibleWidth - desiredWidth + compressSum
             val gapCount: Int = words.lastIndex
             val d = if (gapCount > 0) residualWidth / gapCount else 0f
             textLine.extraLetterSpacingOffsetX = -d / 2
@@ -1150,7 +1167,7 @@ class TextChapterLayout(
             var x = startX
             for (index in words.indices) {
                 val char = words[index]
-                val cw = textWidths[index]
+                val cw = textWidths[index] - (compress?.getOrNull(index) ?: 0f)
                 val x1 = if (index != words.lastIndex) (x + cw + d) else (x + cw)
                 addCharToLine(
                     book, absStartX, textLine, char,
@@ -1173,6 +1190,8 @@ class TextChapterLayout(
         words: List<String>,
         startX: Float,
         hasIndent: Boolean,
+        /**该行标点压缩量（行内簇偏移对齐）**/
+        compress: FloatArray?,
         textWidths: List<Float>,
         srcList: LinkedList<String>?,
         clickList: LinkedList<String?>?
@@ -1182,7 +1201,7 @@ class TextChapterLayout(
         textLine.startX = absStartX + startX
         for (index in words.indices) {
             val char = words[index]
-            val cw = textWidths[index]
+            val cw = textWidths[index] - (compress?.getOrNull(index) ?: 0f)
             val x1 = x + cw
             addCharToLine(book, absStartX, textLine, char, x, x1, index + 1 == words.size, srcList, clickList)
             x = x1
@@ -1239,7 +1258,11 @@ class TextChapterLayout(
     }
 
     /**
-     * 超出边界处理
+     * 超出边界处理（A2：兜底路径）
+     *
+     * 正常情况这里不该被触发——行尾压缩量（折叠 + 收进 + 余量）已经在 [ZhLayout] 里算过、
+     * 并由 addCharsToLine* 按簇减到 advance 上。真触发说明三者不一致（或极端的标点串），
+     * 此时仍用上游的"整行均缩"兜底，但会记 exceed 并打 DEBUG 探针，便于回归时发现。
      */
     private fun exceed(absStartX: Int, textLine: TextLine, words: List<String>) {
         var size = words.size
@@ -1257,6 +1280,9 @@ class TextChapterLayout(
         val endX = endColumn.end.roundToInt()
         if (endX > visibleEnd) {
             textLine.exceed = true
+            if (BuildConfig.DEBUG) {
+                AppLog.putDebug("A2 exceed: overflow=${endX - visibleEnd}px text=${textLine.text}")
+            }
             val cc = (endX - visibleEnd) / size
             for (i in 0..<size) {
                 textLine.getColumnReverseAt(i, offset).let {
