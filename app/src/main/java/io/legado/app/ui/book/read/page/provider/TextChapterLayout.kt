@@ -974,6 +974,13 @@ class TextChapterLayout(
                     }
                 }
             }
+            /* 行中折叠会让列间距不再等距 ⇒ fastDraw（整行 drawText + 等距 letterSpacing）画不准，
+               该行必须走逐列慢绘制。只压行尾一簇（收进）不动字形原点，不受影响。 */
+            if (lineCompress != null && lineCompress.size > 1 &&
+                lineCompress.take(lineCompress.size - 1).any { it > 0f }
+            ) {
+                textLine.hasCompress = true
+            }
             textLine.text = lineText
             when (lineIndex) {
                 0 if layout.lineCount > 1 && !isTitle && isFirstLine -> {

@@ -46,6 +46,12 @@ data class TextLine(
     var extraLetterSpacingOffsetX: Float = 0f,
     var wordSpacing: Float = 0f,
     var exceed: Boolean = false,
+    /**
+     * A2：该行有"行中"标点压缩（相邻标点折叠）→ 列间距不再等距，
+     * fastDraw 的整行一次性 drawText（等距 letterSpacing）画不出来，必须走逐列慢绘制。
+     * 只压行尾一簇（收进）不影响字形原点，故不置此位。
+     */
+    var hasCompress: Boolean = false,
     var onlyTextColumn: Boolean = true,
 ) {
 
@@ -254,7 +260,7 @@ data class TextLine(
     }
 
     fun checkFastDraw(): Boolean {
-        if (!AppConfig.optimizeRender || exceed || !onlyTextColumn || textPage.isMsgPage) {
+        if (!AppConfig.optimizeRender || exceed || hasCompress || !onlyTextColumn || textPage.isMsgPage) {
             return false
         }
         if (wordSpacing != 0f && (!atLeastApi26 || !wordSpacingWorking)) {
