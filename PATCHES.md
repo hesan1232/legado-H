@@ -136,6 +136,30 @@
 - **验证**：assembleAppDebug EXIT=0；DEBUG 包 `A2 exceed:` / `A2 行尾悬挂超 0.5em` 两条探针应接近 0 条（剩余几条来自 3 个以上连续标点，A4 折叠归零）；A0 截图待真机（预期：行尾标点墨迹贴齐右缘、CPS 行的"整行均缩"消失、页码分布变化）
 - **书源联动**：无（纯排版层）
 
+### 10. `A3` — 新断行器骨架 LineBox / LineBreaker（精排迁移 A3）
+
+- **文件**：
+  - `provider/LineBox.kt`（新增）— 一行断行结果：簇区间 + 字符区间 + 自然宽度 + 按簇压缩数组；`hasInnerCompress` 供 fastDraw 让路；`LineBoxInvariants` 四条不变式自检
+  - `provider/LineBreaker.kt`（新增）— 纯 Kotlin 断行器：三档决策 + 每 256 簇 `tick`（G-4 长段落取消检查）
+  - `provider/LineMetrics.kt` / `provider/PaintLineMetrics.kt`（新增）— 度量接口（零 android 依赖）+ 生产适配（转发 PunctMetrics/PunctSets）
+  - `provider/PunctSets.kt`（新增）— 标点分类表从 `ZhLayout` 提出，断行/压缩/绘制共用唯一真值（A4 换全表只改这里）
+  - `provider/LineCompressor.kt`（新增）— A2 的压缩三档原样搬出，`ZhLayout` 与 `LineBreaker` 共用同一份数学
+  - `provider/LineBreakProbe.kt`（新增，DEBUG）— 同一份度量上跑一遍新断行器，逐行比字符偏移，章节末汇总一条
+  - `provider/ZhLayout.kt` — `computeCompress` 改为委托；标点判定转发 PunctSets（**行为逐字节等价**）
+  - `provider/TextChapterLayout.kt` — `setTypeText` 里 DEBUG 调探针；`getTextChapter` 首尾 reset/report
+  - `app/src/test/.../LineBreakerTest.kt`（新增）— 13 条用例，含随机中文 + 随机行宽 **1000 次**模糊测试
+- **语义**：`LineBox` 用**簇下标**（不是字符偏移）表达区间，压缩数组与簇数在构造时绑定 —— 修掉 A2 只能靠 `takeIf { size == words.size }` 运行时兜的老问题；断行决策与上游三档一一对应（NORMAL / 退一字 / CPS 硬塞）
+- **🔴 关键约束**：
+  - **不移植 `BREAK_MORE_CHAR`**：上游那条链连退多字找安全断点，一是 §8.1.1 单位混用（回扫下限拿字符偏移当簇下标，多行段落里一次都不执行），二是回扫本身会造出新的禁首行。禁则真解是 A4 全量折叠 + A6 悬挂 clamp，不是退字
+  - **段落缩进不特殊处理**：`ContentProcessor` 已把 `paragraphIndent` 拼进正文，缩进就是头两个簇，宽度天然计入（上游 `indentSize` 只做回扫下限，不参与累加，正是这个原因）
+  - **进度保证**：只有 `i > lineStart` 才允许断 ⇒ 比版心还宽的簇（图片占位、超大 emoji）最多独占一行，不会死循环
+  - **超宽只允许两种**：单簇本身宽过版心；行尾禁首标点被 CPS 硬塞且残余 ≤ 1em（`？` `！` `）` 墨迹贴右缘，`tailReclaim` ≈ 0，硬塞一个整字必然剩 0.5em 以上 —— 物理极限，A4 中西间距解决）。其余超宽一律判违规
+  - 🔴 **半角标点的 3/4 护栏是硬的**：`,` `.` 的 advance 只有 0.28~0.45em，压缩量算过 3/4 会得到负列宽（选择高亮/点击命中全跟着错）
+  - 探针只在 DEBUG 生效（`BuildConfig.DEBUG` 常量折叠），release 包零开销
+- **验证**：`:app:testAppDebugUnitTest --tests *LineBreakerTest` **13/13 绿**（含 1000 次模糊：无越界、行宽有界、压缩合法、字符区间守恒）；`assembleAppDebug` EXIT=0；dex 断言 8 个新符号全在；真机待看 DEBUG 探针 `A3 断行差异 n/m 段`（n>0 时首例会带行号与文本，差异来源见上一条"不移植 BREAK_MORE_CHAR"）
+- **已知偏离**：连续 3 个以上标点仍会产生禁首行（上游同样，`longPunctuationRun_documentedLimitation` 用特性断言锁住"不级联"），A4/A6 归零
+- **书源联动**：无（纯排版层）
+
 ## 构建与签名
 
 ```bash
