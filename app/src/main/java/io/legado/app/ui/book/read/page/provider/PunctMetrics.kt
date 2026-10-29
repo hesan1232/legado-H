@@ -78,6 +78,18 @@ internal object PunctMetrics {
         return (whitespace - GAP_EM * em).coerceIn(0f, SIDE_MAX_EM * em)
     }
 
+    /**
+     * 簇的墨迹右界（相对该列起点，**不含** [tailReclaim] 那个 GAP 保险余量）。
+     *
+     * 用途单一：行宽 tripwire 判「视觉上是否真的越出版心」。声明宽度（各簇 advance 之和）
+     * 与墨迹是两回事 —— `，` `？` 这类标点 advance 是整字宽，墨迹只占左侧约 0.55em，
+     * 行尾硬塞时声明宽度会超出版心，墨迹却仍在版心内 ⇒ 按声明宽度判会持续误报。
+     *
+     * 与 [tailReclaim] 的区别：那个要「能压多少」（必须保守，留 GAP），这个要「墨迹到哪」
+     * （必须精确，不留 GAP）—— 两者方向相反，不能复用同一个返回值。
+     */
+    fun inkRight(paint: TextPaint, cluster: String): Float = inkOf(paint, cluster).right
+
     /** 行首收进量（A4 禁则全表接线时消费；A2 只落度量） */
     fun headReclaim(paint: TextPaint, cluster: String, advance: Float): Float {
         val em = paint.textSize

@@ -1097,7 +1097,7 @@ class TextChapterLayout(
                         0f
                     }
                     addCharsToLineNatural(
-                        book, absStartX, textLine, words,
+                        book, absStartX, textLine, words, textPaint,
                         startX, !isTitle && lineIndex == 0, lineCompress, widths, srcList, clickList
                     )
                 }
@@ -1110,7 +1110,7 @@ class TextChapterLayout(
                         //标题居中
                         val startX = (visibleWidth - desiredWidth) / 2
                         addCharsToLineNatural(
-                            book, absStartX, textLine, words,
+                            book, absStartX, textLine, words, textPaint,
                             startX, false, lineCompress, widths, srcList, clickList
                         )
                     } else {
@@ -1178,7 +1178,7 @@ class TextChapterLayout(
         var x = 0f
         if (!textFullJustify) {
             addCharsToLineNatural(
-                book, absStartX, textLine, words,
+                book, absStartX, textLine, words, textPaint,
                 x, true, compress, textWidths, srcList, clickList
             )
             return
@@ -1210,7 +1210,7 @@ class TextChapterLayout(
             )
         } else {
             applyRuns(textLine, compress, 0)
-            checkLineWidth(textLine, absStartX)
+            checkLineWidth(textLine, absStartX, tailInkGap(words, textWidths, compress, textPaint))
         }
     }
 
@@ -1240,7 +1240,7 @@ class TextChapterLayout(
     ) {
         if (!textFullJustify) {
             addCharsToLineNatural(
-                book, absStartX, textLine, words,
+                book, absStartX, textLine, words, textPaint,
                 startX, false, compress, textWidths, srcList,
                 clickList
             )
@@ -1304,7 +1304,7 @@ class TextChapterLayout(
             }
         }
         applyRuns(textLine, compress, colOffset)
-        checkLineWidth(textLine, absStartX)
+        checkLineWidth(textLine, absStartX, tailInkGap(words, textWidths, compress, textPaint))
     }
 
     /**
@@ -1315,6 +1315,7 @@ class TextChapterLayout(
         absStartX: Int,
         textLine: TextLine,
         words: List<String>,
+        textPaint: TextPaint,
         startX: Float,
         hasIndent: Boolean,
         /**该行标点压缩量（行内簇偏移对齐）**/
@@ -1338,7 +1339,26 @@ class TextChapterLayout(
             }
         }
         applyRuns(textLine, compress, colOffset)
-        checkLineWidth(textLine, absStartX)
+        checkLineWidth(textLine, absStartX, tailInkGap(words, textWidths, compress, textPaint))
+    }
+
+    /**
+     * 末簇「墨迹右缘 → 列右缘」的空白（px）。
+     *
+     * `checkLineWidth` 需要它把"声明宽度超了"换算成"墨迹真的越界了吗"。
+     * 传入的 advance 用**压缩后**的（列宽），因为绘制列右缘就是压缩后的位置 ——
+     * 用原始 advance 会把行尾收进的那部分重复扣掉，反而低估墨迹位置。
+     */
+    private fun tailInkGap(
+        words: List<String>,
+        textWidths: List<Float>,
+        compress: FloatArray?,
+        paint: TextPaint,
+    ): Float {
+        val last = words.lastIndex
+        if (last < 0) return 0f
+        val adv = textWidths[last] - (compress?.getOrNull(last) ?: 0f)
+        return (adv - PunctMetrics.inkRight(paint, words[last])).coerceAtLeast(0f)
     }
 
     /**
@@ -1374,13 +1394,21 @@ class TextChapterLayout(
      * A5 之后 ① 由断行期压缩接管（压缩量按簇吸收，墨迹贴齐版心），② 改成按段绘制后不需要了。
      * 但"溢出"这件事仍然必须能看见：真溢出 = 压缩三档没吸收掉（标点串太长 / 单簇超宽），
      * 那是**算法问题**，不是绘制问题 —— 所以留在装配期报一条 DEBUG，而不是悄悄均缩。
+     *
+     * 🔴 判据是**墨迹**不是声明宽度：行尾硬塞禁首标点（CPS）时声明宽度必然超版心，
+     * 而 `，` `？` 的墨迹只占列左半边，视觉上根本没出界。按声明宽度判会每章稳定误报
+     * （真机首轮：`，` 溢出 22px，墨迹实际越界 2px < visibleRect 的 10px 裁剪余量）。
+     * 参数 `tailInkGap` 由 [tailInkGap] 算：末簇列宽减去墨迹右界。
      */
-    private fun checkLineWidth(textLine: TextLine, absStartX: Int) {
+    private fun checkLineWidth(textLine: TextLine, absStartX: Int, tailGap: Float) {
         if (!BuildConfig.DEBUG) return
         val endX = textLine.lineEnd
         val limit = absStartX + visibleWidth
-        if (endX > limit + 0.5f) {
-            LineBreakProbe.overflow(textLine.text, endX - limit)
+        if (endX <= limit + 0.5f) return
+        /* 声明宽度超了 ⇒ 再看墨迹：墨迹右缘 = 列右缘 − 末簇右侧空白 */
+        val inkEnd = endX - tailGap
+        if (inkEnd > limit + 0.5f) {
+            LineBreakProbe.overflow(textLine.text, inkEnd - limit)
         }
     }
 

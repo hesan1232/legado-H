@@ -246,6 +246,24 @@
 - **验证**：`:app:testAppDebugUnitTest --tests *provider.*` 全绿（31 断言 + 2 诊断）；`assembleAppDebug` EXIT=0
 - **书源联动**：无（纯排版层）
 
+### 15. `A5-fix` — 行宽 tripwire 改墨迹判据（消除稳定误报）
+
+- **背景**：真机第二轮心跳 `排版[precise] 19段 111行 压缩49行(33px/行) 行首违规0 超宽1`，
+  唯一那条是 `　　「S4」他用了 3 天读完 120 万字，` 溢出 22px。
+  复核：末簇 `，` 的 advance 是整字宽，墨迹只占列左约 0.55em ⇒ **声明宽度超 22px，墨迹仅越界 2.2px**，
+  而 `ContentTextView` 的 `visibleRect` 比版心宽 10px ⇒ 视觉上根本没出血。**判据本身错，不是排版错**。
+- **文件**：
+  - `provider/PunctMetrics.kt` — 新增 `inkRight(paint, cluster)`：簇的墨迹右界（**不含** `tailReclaim` 的 GAP 保险余量）。
+    🔴 与 `tailReclaim` 方向相反：那个算"能压多少"必须保守留 GAP，这个算"墨迹到哪"必须精确，不复用同一返回值
+  - `provider/TextChapterLayout.kt` — `checkLineWidth` 加 `tailGap` 参数；新 `tailInkGap()` 用**压缩后**列宽减墨迹右界
+    （用原始 advance 会把行尾收进的部分重复扣掉，反而低估墨迹位置）；`addCharsToLineNatural` 增加 `textPaint` 形参（4 个调用点同步）
+  - `provider/LineBreakProbe.kt` — `overflow()` 文案 `溢出` → `墨迹越界`，注释写明判据已换算
+- **关键约束**：
+  - **只改探针，不改排版**：`checkLineWidth` 只做 DEBUG 统计，删掉它对绘制零影响（A5 删 `exceed()` 时已确立）
+  - 出血上限仍是 `visibleRect` 的 10px 硬约束（≈0.25em），墨迹判据不放宽这个上限，只是不再把"看不见的声明宽度"算成超标
+- **验证**：`compileAppDebugKotlin` EXIT=0；单测回归见本轮；真机复测该项应归 0（若有真墨迹越界，数字会明显大于个位数 px）
+- **书源联动**：无（纯排版层）
+
 ## 构建与签名
 
 ```bash
