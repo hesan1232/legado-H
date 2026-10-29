@@ -1,0 +1,352 @@
+package io.legado.app.model.localBook.epubcss
+
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.IdentityHashMap
+
+/**
+ * P2-1 验收：级联计算（`!important` 4 例 + 继承 + 标签默认 + 多看兼容）。
+ *
+ * 全部纯 JVM：jsoup 是普通 jar，`EpubStyleComputer` 已去掉 `android.graphics.Color` 依赖。
+ * 这里跑的就是线上那一份级联代码 —— 没有桩、没有降级实现。
+ */
+class EpubStyleComputerTest {
+
+    private companion object {
+        const val BASE_TEXT_SIZE = 20f
+        const val BASE_TEXT_COLOR = 0xFF000000.toInt()
+    }
+
+    /** 解析 HTML，并从 `body` 起按文档顺序算完所有元素的样式（与 P2-2 的用法一致）。 */
+    private class Doc(
+        val document: Document,
+        val styles: IdentityHashMap<Element, EpubComputedStyle>
+    ) {
+        fun style(selector: String): EpubComputedStyle {
+            val element = document.selectFirst(selector)
+                ?: throw AssertionError("测试夹具里没有选择器命中的元素: $selector")
+            return styles[element] ?: throw AssertionError("该元素没有被计算: $selector")
+        }
+    }
+
+    private fun compute(
+        html: String,
+        css: String = "",
+        linkCss: Map<String, String> = emptyMap(),
+        baseHref: String = "OEBPS/Text/ch1.xhtml"
+    ): Doc {
+        val document = Jsoup.parse(html)
+        val computer = EpubStyleComputer(
+            baseTextSizePx = BASE_TEXT_SIZE,
+            baseTextColor = BASE_TEXT_COLOR,
+            loadCss = { _, href -> linkCss[href].orEmpty() }
+        )
+        val rules = EpubCss.parseRules(css)
+        val root = document.body()
+        val matched = computer.matchRules(root, rules)
+        val styles = IdentityHashMap<Element, EpubComputedStyle>()
+
+        fun walk(element: Element, parent: EpubComputedStyle) {
+            val style = computer.compute(element, parent, matched[element] ?: emptyList(), baseHref)
+            styles[element] = style
+            element.children().forEach { walk(it, style) }
+        }
+        walk(root, EpubComputedStyle())
+        return Doc(document, styles)
+    }
+
+    /* ---------------- 1. 特异度与层叠 ---------------- */
+
+    @Test
+    fun cascade_classBeatsTag() {
+        val doc = compute(
+            html = "<body><p class=\"note\">x</p></body>",
+            css = "p { text-indent: 2em } .note { text-indent: 0em }"
+        )
+        assertEquals(0f, doc.style(".note").textIndentPx, 0.001f)
+    }
+
+    @Test
+    fun cascade_laterRuleWinsAtSameSpecificity() {
+        val doc = compute(
+            html = "<body><p class=\"a b\">x</p></body>",
+            css = ".a { text-indent: 1em } .b { text-indent: 2em }"
+        )
+        assertEquals(40f, doc.style(".a").textIndentPx, 0.001f)
+    }
+
+    /* ---------------- 2. !important 四例 ---------------- */
+
+    @Test
+    fun important_ruleBeatsInline() {
+        val doc = compute(
+            html = "<body><p style=\"text-indent: 0em\">x</p></body>",
+            css = "p { text-indent: 2em !important }"
+        )
+        assertEquals(40f, doc.style("p").textIndentPx, 0.001f)
+    }
+
+    @Test
+    fun important_inlineBeatsRuleImportant() {
+        val doc = compute(
+            html = "<body><p style=\"text-indent: 1em !important\">x</p></body>",
+            css = "p { text-indent: 2em !important }"
+        )
+        assertEquals(20f, doc.style("p").textIndentPx, 0.001f)
+    }
+
+    @Test
+    fun important_ruleImportantBeatsLowerSpecificityRule() {
+        val doc = compute(
+            html = "<body><p class=\"note\" id=\"n\">x</p></body>",
+            css = "p { text-indent: 3em !important } #n { text-indent: 1em }"
+        )
+        assertEquals(60f, doc.style("p").textIndentPx, 0.001f)
+    }
+
+    @Test
+    fun important_inlineWithoutImportantLosesToRuleImportant() {
+        // 与 important_ruleBeatsInline 成对：确认不是「inline 恒胜」
+        val doc = compute(
+            html = "<body><p style=\"text-indent: 1em\">x</p></body>",
+            css = "p { text-indent: 0em !important }"
+        )
+        assertEquals(0f, doc.style("p").textIndentPx, 0.001f)
+    }
+
+    /* ---------------- 3. 继承与相对单位 ---------------- */
+
+    @Test
+    fun inherit_fontSize() {
+        val doc = compute(
+            html = "<body><p>x</p></body>",
+            css = "body { font-size: 24px }"
+        )
+        assertEquals(24f, doc.style("p").fontSizePx ?: 0f, 0.001f)
+    }
+
+    @Test
+    fun inherit_emRelativeToParent() {
+        val doc = compute(
+            html = "<body><p>x</p></body>",
+            css = "body { font-size: 24px } p { font-size: 1.5em }"
+        )
+        assertEquals(36f, doc.style("p").fontSizePx ?: 0f, 0.001f)
+    }
+
+    @Test
+    fun inherit_textIndentIsNotInherited() {
+        // CSS 规定 text-indent 不继承：段首缩进只作用在本元素的第一行
+        val doc = compute(
+            html = "<body><p>正文<span>行内</span></p></body>",
+            css = "p { text-indent: 2em }"
+        )
+        assertEquals(40f, doc.style("p").textIndentPx, 0.001f)
+        assertEquals(0f, doc.style("span").textIndentPx, 0.001f)
+    }
+
+    @Test
+    fun lengthUnits_pxPtPercentRem() {
+        val doc = compute(
+            html = "<body><p>x</p></body>",
+            css = "p { margin-top: 12pt; margin-left: 50%; margin-right: 1rem; margin-bottom: 3px }"
+        )
+        val style = doc.style("p")
+        assertEquals(16f, style.margin.topPx, 0.001f)      // 12pt = 16px
+        assertEquals(10f, style.margin.leftPx, 0.001f)     // 50% of 20px
+        assertEquals(20f, style.margin.rightPx, 0.001f)    // 1rem = base 20px
+        assertEquals(3f, style.margin.bottomPx, 0.001f)
+    }
+
+    @Test
+    fun lengthUnits_remIsNotParsedAsEm() {
+        // 🔴 移植时抓到的原版 bug：`"1rem".endsWith("em")` 恒真，rem 分支永远走不到 ⇒ 长度变 0
+        val doc = compute(
+            html = "<body><div class=\"a\">x</div><div class=\"b\">y</div></body>",
+            css = ".a { font-size: 2rem } .b { font-size: 2em }"
+        )
+        assertEquals(40f, doc.style(".a").fontSizePx ?: 0f, 0.001f)  // 2 × base 20
+        assertEquals(40f, doc.style(".b").fontSizePx ?: 0f, 0.001f)  // 2 × parent 20
+    }
+
+    /* ---------------- 4. 标签默认样式 ---------------- */
+
+    @Test
+    fun tagDefault_boldAndItalic() {
+        val doc = compute("<body><p><b>粗</b><i>斜</i></p></body>")
+        assertEquals(700, doc.style("b").fontWeight)
+        assertTrue(doc.style("i").italic)
+    }
+
+    @Test
+    fun tagDefault_headingSize() {
+        val doc = compute("<body><h1>标题</h1></body>")
+        assertEquals(40f, doc.style("h1").fontSizePx ?: 0f, 0.001f)  // 2em × 20
+        assertEquals(700, doc.style("h1").fontWeight)
+    }
+
+    @Test
+    fun tagDefault_centerAlign() {
+        val doc = compute("<body><p align=\"center\">居中</p></body>")
+        assertEquals(EpubTextAlign.Center, doc.style("p").textAlign)
+    }
+
+    /* ---------------- 5. 多看兼容与降级 ---------------- */
+
+    @Test
+    fun duokanTextIndent_overridesStandard() {
+        // 真实书源：text-indent: 0em; duokan-text-indent: 0em 是双保险，
+        // 也有书只写 duokan- 一家 —— 归一后同 name，后者胜
+        val doc = compute(
+            html = "<body><p>x</p></body>",
+            css = "p { text-indent: 0em; duokan-text-indent: 2em }"
+        )
+        assertEquals(40f, doc.style("p").textIndentPx, 0.001f)
+    }
+
+    @Test
+    fun duokanBleed_landsInRawDeclarations() {
+        // P2-7 消费点：出血边组合不归一，原样留在 rawDeclarations
+        val doc = compute(
+            html = "<body><div class=\"intro-pic\"><img src=\"a.jpg\"/></div></body>",
+            css = ".intro-pic { duokan-bleed: lefttopright; margin: 0 }"
+        )
+        val raw = doc.style(".intro-pic").rawDeclarations
+        assertEquals("lefttopright", raw["duokan-bleed"]?.value)
+    }
+
+    @Test
+    fun fontFamily_keepsWholeFallbackChain() {
+        // 多看模板典型写法：平台内置别名在前、方正/通用族在后。只取第一个 = 丢掉 fallback
+        val doc = compute(
+            html = "<body><p>x</p></body>",
+            css = "p { font-family: 'DK-SONGTI', 方正宋三, serif }"
+        )
+        assertEquals(
+            listOf("DK-SONGTI", "方正宋三", "serif"),
+            doc.style("p").fontFamilyList
+        )
+    }
+
+    @Test
+    fun verticalAlign_duokanPrivateValueFallsBack() {
+        // vertical-align: duokan-middle-line 是多看私有值，按噪音丢弃 → 回退继承值 baseline
+        val doc = compute(
+            html = "<body><p>x</p></body>",
+            css = "p { vertical-align: duokan-middle-line }"
+        )
+        assertEquals(EpubVerticalAlign.Baseline, doc.style("p").verticalAlign)
+    }
+
+    @Test
+    fun eastAsianProperties_keptForDownstream() {
+        // §6.1：着重号/竖排/断页控制的取值不进计算字段，但必须完整保留给 P2-2 / P4
+        val doc = compute(
+            html = "<body><p>强调</p></body>",
+            css = "p { text-emphasis: filled dot; writing-mode: vertical-rl; break-inside: avoid }"
+        )
+        val raw = doc.style("p").rawDeclarations
+        assertEquals("filled dot", raw["text-emphasis"]?.value)
+        assertEquals("vertical-rl", raw["writing-mode"]?.value)
+        assertEquals("avoid", raw["break-inside"]?.value)
+    }
+
+    @Test
+    fun displayNone_isHidden() {
+        val doc = compute(
+            html = "<body><div class=\"hide\">藏</div><p>显</p></body>",
+            css = ".hide { display: none }"
+        )
+        assertTrue(doc.style(".hide").isHidden)
+        assertTrue(!doc.style("p").isHidden)
+    }
+
+    @Test
+    fun position_absoluteDegradedToStatic() {
+        val doc = compute(
+            html = "<body><p>x</p></body>",
+            css = "p { position: absolute }"
+        )
+        assertEquals(EpubPosition.Static, doc.style("p").position)
+    }
+
+    @Test
+    fun color_hexRgbNamed() {
+        val doc = compute(
+            html = "<body><p class=\"a\">x</p><p class=\"b\">y</p><p class=\"c\">z</p></body>",
+            css = ".a { color: #ff0000 } .b { color: rgb(0, 0, 255) } .c { color: green }"
+        )
+        assertEquals(0xFFFF0000.toInt(), doc.style(".a").color)
+        assertEquals(0xFF0000FF.toInt(), doc.style(".b").color)
+        assertEquals(0xFF008000.toInt(), doc.style(".c").color)
+    }
+
+    @Test
+    fun backgroundUrl_rewrittenRelativeToBase() {
+        val doc = compute(
+            html = "<body><div class=\"bg\">x</div></body>",
+            css = ".bg { background-image: url(../Images/bg.png) }"
+        )
+        val value = doc.style(".bg").rawDeclarations["background-image"]?.value
+        assertEquals("url('OEBPS/Images/bg.png')", value)
+    }
+
+    /* ---------------- 6. 外部样式表收集 ---------------- */
+
+    @Test
+    fun collectRules_linkStylesheetLoaded() {
+        val document = Jsoup.parse(
+            """
+            <html><head>
+              <link rel="stylesheet" href="../Styles/style.css"/>
+            </head><body><p>x</p></body></html>
+            """.trimIndent()
+        )
+        val loaded = arrayListOf<String>()
+        val computer = EpubStyleComputer(
+            baseTextSizePx = BASE_TEXT_SIZE,
+            baseTextColor = BASE_TEXT_COLOR,
+            loadCss = { _, href ->
+                loaded += href
+                "p { text-indent: 2em }"
+            }
+        )
+        val rules = computer.collectRules(document.body(), "OEBPS/Text/ch1.xhtml")
+        assertEquals(listOf("../Styles/style.css"), loaded)
+        assertEquals(1, rules.size)
+        assertEquals("p", rules[0].selector)
+    }
+
+    @Test
+    fun collectRules_inlineStyleTagParsed() {
+        val document = Jsoup.parse(
+            """
+            <html><head><style>p { text-indent: 1em }</style></head>
+            <body><p>x</p></body></html>
+            """.trimIndent()
+        )
+        val computer = EpubStyleComputer(BASE_TEXT_SIZE, BASE_TEXT_COLOR, { _, _ -> "" })
+        val rules = computer.collectRules(document.body(), "OEBPS/Text/ch1.xhtml")
+        assertEquals(1, rules.size)
+        assertEquals("p", rules[0].selector)
+    }
+
+    @Test
+    fun collectRules_orderIsGlobal() {
+        val document = Jsoup.parse(
+            """
+            <html><head><style>p { color: red }</style></head>
+            <body><style>p { color: blue }</style><p>x</p></body></html>
+            """.trimIndent()
+        )
+        val computer = EpubStyleComputer(BASE_TEXT_SIZE, BASE_TEXT_COLOR, { _, _ -> "" })
+        val rules = computer.collectRules(document.body(), "OEBPS/Text/ch1.xhtml")
+        assertEquals(2, rules.size)
+        // 后者（body 内的 style）order 更大 ⇒ 后者胜
+        assertTrue(rules[1].order > rules[0].order)
+    }
+}

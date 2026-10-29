@@ -311,6 +311,45 @@
   单测 **41 项全绿**；`assembleAppDebug` EXIT=0；dex 含 `wordFitsWholeLine`。
 - **书源联动**：无（纯排版层）
 
+### 18. `P2-1` — 书籍 CSS 层移植（结构化 EPUB 第 1 步，纯新增）
+
+- **来源**：`legado-Archive-main`（Lyc fork 自研 EPUB 引擎）的 `epubcore/style/` 四文件 + `archive/EpubPath.kt`，
+  共 1302 行；两边同为 GPL-3.0，逐文件注明出处。落地路径 `app/src/main/java/io/legado/app/model/localBook/epubcss/`
+  （**与任务清单的 `provider/css/` 不同**：CSS 解析属内容层，由 `EpubFile`/P2-2 消费，provider 是绘制层，
+  依赖方向必须是 provider → model）。
+- **文件**（5 个，纯新增，零改动既有代码）：
+  - `EpubPath.kt`(72) — zip 内相对路径规范化/解析
+  - `EpubStyleValue.kt`(38) — 四段优先级 `sourceRank > specificity > ruleOrder > declarationOrder`
+  - `EpubComputedStyle.kt`(244) — 计算样式数据模型 + 枚举，另加 `isBlockLevel`/`isHidden`/`fontFamilyList`
+  - `EpubCss.kt`(632) — 规则/声明解析、8 种简写展开、`@media` 内联、特异度
+  - `EpubStyleComputer.kt`(686) — 继承 + 标签默认 + 规则 + inline 四级合成，含 EpubColor 纯 Kotlin ARGB
+- **相对原版 7 处改动**（每处都在源码注释里标了 §移植差异）：
+  ① 多看私有属性走别名表（`duokan-text-indent`/`duokan-text-decoration-color`/`reeden-page-break-after`）
+  ② **伪类不再一律剥掉**：伪元素整条作废、jsoup 支持的结构伪类保留 —— 原版把 `p:first-child{text-indent:0}`
+     剥成 `p`，会让**全段不缩进**（可见排版错）；`p::before` 剥成 `p` 则把装饰规则套到正文
+  ③ 去 `android.graphics.Color`（`EpubColor` 纯 Kotlin 实现）—— 否则这套代码在 JVM 单测里直接抛
+     `Method rgb not mocked`，等于**无法用单测钉住**
+  ④ 特异度 tag 计数排除 `[attr]` 片段（原版 `[class]` 算 11，正确 10）
+  ⑤ ⑥ ⑦ 三个**原版真 bug**，全部由本轮单测抓出（见下）
+- **🔴 三个原版 bug（移植时被单测抓出，非我们引入）**：
+  1. `toLengthPx` 里 `endsWith("em")` 写在 `endsWith("rem")` 之前 —— `"1rem".endsWith("em")` 恒真，
+     **`rem` 分支永远走不到**，切出 `"1r"` 解析失败 ⇒ 所有 `rem` 长度静默变 0
+  2. `extractCssColor` 用 `startsWith("#")` 直接返回整串 ⇒ `background:#fff url(x) no-repeat` 的
+     `background-color` 变整串
+  3. `EpubPath.decodePath` 用 `URI(null,null,path,null).path` —— 多参构造把已有 `%` 当字面量再转义
+     （`%20`→`%2520`），解回来仍是 `%20`，**等于没解码**；改 `URLDecoder` 并把 `+` 先换成 `%2B`
+- **白名单按《多看兼容机制规格与迁移映射.md》§5.2/§6.1 扩充**：`writing-mode`/`text-emphasis*`/
+  `break-*`/`orphans`/`widows`/`hanging-punctuation`/`text-align-last`/`ruby-font-*` 等 26 项。
+  理由：多看制书模板里的惯例类（`duokan-note`/`duokan-float-left`/`duokan-olist`…）**没有私有属性**，
+  全靠标准 CSS 生效 —— 白名单漏一个，那批书就塌一块。`duokan-drop-caps-style` 与
+  `vertical-align:duokan-middle-line` 按文档明确**丢弃**。
+- **验证**：单测 81 项（`EpubCssTest` 42 / `EpubStyleComputerTest` 26 / `EpubPathTest` 13）覆盖
+  特异度 12 例、`!important` 4 例、简写展开 9 例、多看别名 4 例、伪类 3 例、路径 13 例；
+  **全量单测 130 项全绿**（既有精排 41 项无回归）。
+- **未做（后续批次）**：`@font-face` 解析与 IDPF/Adobe 字体解混淆（§6.2）、Block 划分（P2-2）、
+  `EpubFile.getContent` 分叉（P2-3）、排版接线（P2-4）
+- **书源联动**：无
+
 ## 构建与签名
 
 ```bash
