@@ -99,8 +99,7 @@ class LayoutDiffDiagnostic {
     }
 
     @Test
-    fun diagnose() {
-        val sb = StringBuilder()
+    fun diagnose() {        val sb = StringBuilder()
         sb.appendLine("版心 ${MAX_WIDTH.toInt()}px / em ${EM.toInt()}px  ⇒ 理论 ${(MAX_WIDTH / EM).toInt()} 字/行")
         sb.appendLine()
 
@@ -267,6 +266,79 @@ class LayoutDiffDiagnostic {
         samples.forEach { sb.appendLine(it) }
 
         val out = File("build/tmp/layout_stats.txt")
+        out.parentFile?.mkdirs()
+        out.writeText(sb.toString())
+        println(sb)
+    }
+
+    /**
+     * 「压缩参与断行」原型实验（`preShrink = true`）。
+     *
+     * 对比三组，同一份度量、同一版心：
+     * - 贪心（≈系统断行）
+     * - 精排（现状：压缩只事后吸收）
+     * - 精排+预收紧（压缩参与断行：先试装再决定断不断）
+     */
+    @Test
+    fun shrinkExperiment() {
+        var greedyLines = 0
+        var normalLines = 0
+        var shrinkLines = 0
+        var normalBad = 0
+        var shrinkBad = 0
+        var normalComp = 0f
+        var shrinkComp = 0f
+        var normalCompLines = 0
+        var shrinkCompLines = 0
+        var shrinkCompMax = 0f
+        var clusters = 0
+
+        val widths = (2050..2170 step 7).map { it.toFloat() }
+
+        PARAGRAPHS.forEach { raw ->
+            val text = "　　$raw"
+            val words = text.map { it.toString() }
+            val adv = FloatArray(words.size) { EM }
+            val mP = Metrics(words, EM, adv, withPunct = true)
+            val mG = Metrics(words, EM, adv, withPunct = false)
+            clusters += words.size * widths.size
+
+            widths.forEach { w ->
+                val greedy = LineBreaker(mG, w, foldAlways = false, hangLimitEm = 0f).breakAll()
+                val normal = LineBreaker(mP, w, foldAlways = true).breakAll()
+                val shrink = LineBreaker(mP, w, foldAlways = true, preShrink = true).breakAll()
+
+                greedyLines += greedy.size
+                normalLines += normal.size
+                shrinkLines += shrink.size
+                normalBad += normal.count { mP.isPostPanc(it.clusterStart) }
+                shrinkBad += shrink.count { mP.isPostPanc(it.clusterStart) }
+                normal.forEach { if (it.compressSum > 0f) { normalCompLines++; normalComp += it.compressSum } }
+                shrink.forEach {
+                    if (it.compressSum > 0f) { shrinkCompLines++; shrinkComp += it.compressSum }
+                    if (it.compressSum > shrinkCompMax) shrinkCompMax = it.compressSum
+                }
+            }
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine("=== 压缩参与断行：原型实验（${PARAGRAPHS.size} 段 × ${widths.size} 版心宽）===")
+        sb.appendLine()
+        sb.appendLine("                 行数   行首违规  有压缩行   平均压缩/行   最大压缩")
+        sb.appendLine("贪心(系统断行)   $greedyLines        -          -            -          -")
+        sb.appendLine("精排(现状)       $normalLines     $normalBad      $normalCompLines        ${(normalComp / normalCompLines.coerceAtLeast(1)).toInt()}px      -")
+        sb.appendLine("精排+预收紧      $shrinkLines     $shrinkBad      $shrinkCompLines        ${(shrinkComp / shrinkCompLines.coerceAtLeast(1)).toInt()}px   ${shrinkCompMax.toInt()}px")
+        sb.appendLine()
+        sb.appendLine("页码影响: 现状 ${"%.1f".format((greedyLines - normalLines) * 100.0 / greedyLines)}% 页数减少" +
+            " → 预收紧 ${"%.1f".format((greedyLines - shrinkLines) * 100.0 / greedyLines)}% 页数减少")
+        sb.appendLine("每行字数: 贪心 ${"%.2f".format(clusters.toDouble() / greedyLines)}" +
+            " / 现状 ${"%.2f".format(clusters.toDouble() / normalLines)}" +
+            " / 预收紧 ${"%.2f".format(clusters.toDouble() / shrinkLines)}")
+        sb.appendLine("压缩强度: 现状 ${(normalComp / normalCompLines.coerceAtLeast(1)).toInt()}px/行" +
+            " → 预收紧 ${(shrinkComp / shrinkCompLines.coerceAtLeast(1)).toInt()}px/行" +
+            "（em=${EM.toInt()}px，即 ${"%.2f".format(shrinkComp / shrinkCompLines.coerceAtLeast(1) / EM)}字宽）")
+
+        val out = File("build/tmp/layout_shrink.txt")
         out.parentFile?.mkdirs()
         out.writeText(sb.toString())
         println(sb)

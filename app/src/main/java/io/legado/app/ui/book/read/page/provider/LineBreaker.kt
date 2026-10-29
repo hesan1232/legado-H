@@ -40,6 +40,16 @@ internal class LineBreaker(
     private val foldAlways: Boolean = true,
     /** 悬挂余量上限（em）：双页传 0，见 [LineCompressor] */
     private val hangLimitEm: Float = LineCompressor.HANG_EM,
+    /**
+     * 预收紧断行（实验开关，**默认关闭 = 与上游断行决策等价**）。
+     *
+     * false（现状）：断行只看自然宽度 ⇒ 每行容量与系统断行相同，压缩只能"事后吸收溢出"。
+     * true：判断"这一簇放不下"之前，先试装一次（把它算进本行再跑压缩），压缩后能收进版心
+     *   就真的塞进去 ⇒ 一行多 1~2 个字、行数减少、页码随之变化（这是 Reeden 的做法）。
+     *
+     * 代价：行距被压得更紧（每行吃掉 0.5~2em 弹性），且断行结果不再与上游等价。
+     */
+    private val preShrink: Boolean = false,
 ) {
     companion object {
         /** 取消检查间隔（簇）。太小会拖慢排版，太大则单段长文反应迟钝 */
@@ -77,6 +87,18 @@ internal class LineBreaker(
             }
             val cw = metrics.advance(i)
             if (i > lineStart && width + cw > maxWidth + EPS) {
+                /* 预收紧（实验，默认关）：先试装 —— 把它算进本行再跑一遍压缩，
+                   压缩后能收进版心就真的塞进去。这是"每行多塞一个字"的唯一来源。 */
+                if (preShrink) {
+                    val trial = LineCompressor.compress(
+                        metrics, lineStart, i, width + cw, maxWidth, foldAlways, hangLimitEm
+                    )
+                    if ((width + cw) - (trial?.sum() ?: 0f) <= maxWidth) {
+                        width += cw
+                        i++
+                        continue
+                    }
+                }
                 var lineEnd: Int
                 var natural: Float
                 when {
