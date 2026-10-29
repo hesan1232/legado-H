@@ -510,7 +510,7 @@ class TextChapterLayout(
         textPage.text = stringBuilder.toString()
         currentCoroutineContext().ensureActive()
         checkChapterConservation(textPages + pendingTextPage)
-        LineBreakProbe.report()
+        LineBreakProbe.report(layoutMode.value)
         onPageCompleted()
         onCompleted()
     }
@@ -984,6 +984,8 @@ class TextChapterLayout(
             if (errs.isNotEmpty()) {
                 AppLog.putDebug("A5 断行不变式 ${errs.size} 处 | 首例: ${errs.first()}")
             }
+            /* 心跳 + 行首禁则统计：这两项是精排的"是否在跑 / 是否达标"唯一可观测口 */
+            LineBreakProbe.beatCompress(boxes)
         }
         return boxes.map { box ->
             LineSpec(
@@ -1020,6 +1022,12 @@ class TextChapterLayout(
             CjkSpacing.apply(text, widthsArray, textPaint.textSize)
         }
         val specs = buildLineSpecs(text, textPaint, widthsArray, isFirstLine)
+        if (BuildConfig.DEBUG) {
+            LineBreakProbe.beatSpecs(
+                specs.size,
+                specs.count { PunctSets.isPost(it.words.firstOrNull() ?: "") }
+            )
+        }
         val lineCount = specs.size
         durY = when {
             //标题y轴居中

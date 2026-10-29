@@ -80,11 +80,29 @@ internal class LineBreaker(
                 var lineEnd: Int
                 var natural: Float
                 when {
-                    /* 禁首标点：硬塞进本行（上游 CPS 语义）。压缩层会在行收口处吸收
+                    /* 禁首标点：单发时硬塞进本行（上游 CPS 语义）。压缩层会在行收口处吸收
                        —— 吸收不掉的残余（3 个以上连续标点）正是 A4 要归零的部分。 */
-                    metrics.isPostPanc(i) -> {
+                    metrics.isPostPanc(i) && (i + 1 >= end || !metrics.isPostPanc(i + 1)) -> {
                         lineEnd = i + 1
                         natural = width + cw
+                    }
+                    /* 🔴 A4 修正：连续禁首标点（`」。`、`……`、`！？`）**不许拆开**。
+                       硬塞第一个会把第二个挤成下一行行首 —— 真机统计里 3.3% 的行首闭标点
+                       违规全部来自这一形态（样本 `提起的「如果」。` 断成 `…「如果」` + `。…`）。
+                       这里改成"回避"：退到行首不再禁首的位置，让整串标点连同前一个字一起下移。 */
+                    metrics.isPostPanc(i) -> {
+                        var k = i
+                        while (k > lineStart && metrics.isPostPanc(k)) k--
+                        val retreat = retreatPastPre(k, lineStart)
+                        if (retreat > lineStart) {
+                            lineEnd = retreat
+                            var w = width
+                            for (m in lineEnd until i) w -= metrics.advance(m)
+                            natural = w
+                        } else {
+                            lineEnd = i + 1
+                            natural = width + cw
+                        }
                     }
                     /* 行末是禁尾标点（开引号/开括号）：把**整段连续开标点**连同它前面的字一起下移。
                        🔴 A4 修正：上游 BREAK_ONE_CHAR 只退一个簇，`。「『` 这种"两个开标点相连"

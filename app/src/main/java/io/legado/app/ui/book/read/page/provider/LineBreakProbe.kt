@@ -31,6 +31,13 @@ internal object LineBreakProbe {
     private var overflowLines = 0
     private var firstOverflow: String? = null
 
+    /* 心跳（A4 修复后新增）：**无条件**统计一行，让"日志里什么都没有"不再有歧义。
+       原先 report() 只在出错时打印 ⇒ 全绿和"压根没跑精排"在日志上完全一样（踩过）。 */
+    private var beatParagraphs = 0
+    private var beatLines = 0
+    private var beatCompressed = 0
+    private var beatCompressPx = 0f
+
     fun reset() {
         if (!BuildConfig.DEBUG) return
         paragraphs = 0
@@ -38,6 +45,25 @@ internal object LineBreakProbe {
         firstSample = null
         overflowLines = 0
         firstOverflow = null
+        beatParagraphs = 0
+        beatLines = 0
+        beatCompressed = 0
+        beatCompressPx = 0f
+    }
+
+    /** 每排版一段调用一次（三态通用）：让日志能证明"当前跑的是哪个引擎、排了多少行、违规几行" */
+    fun beatSpecs(lineCount: Int, badStart: Int) {
+        if (!BuildConfig.DEBUG) return
+        beatParagraphs++
+        beatLines += lineCount
+        pBadStart += badStart
+    }
+
+    /** 精排段落产出后调用：累计压缩统计 */
+    fun beatCompress(boxes: List<LineBox>) {
+        if (!BuildConfig.DEBUG) return
+        beatCompressed += boxes.count { it.hasInnerCompress }
+        boxes.forEach { beatCompressPx += it.compressSum }
     }
 
     /**
@@ -93,9 +119,15 @@ internal object LineBreakProbe {
         }
     }
 
-    /** 章节排版结束调用一次；无差异时不打日志 */
-    fun report() {
+    /** 章节排版结束调用一次；无差异时不打错误日志，但**心跳永远打一条** */
+    fun report(mode: String) {
         if (!BuildConfig.DEBUG) return
+        val compPx = if (beatCompressed > 0) (beatCompressPx / beatCompressed).toInt() else 0
+        AppLog.putDebug(
+            "排版[$mode] ${beatParagraphs}段 ${beatLines}行 " +
+                "压缩${beatCompressed}行(${compPx}px/行) " +
+                "行首违规$pBadStart 超宽$overflowLines 对账差异$diffParagraphs"
+        )
         if (diffParagraphs > 0) {
             AppLog.putDebug(
                 "A3 断行差异 $diffParagraphs/$paragraphs 段 | 首例: $firstSample"
@@ -105,4 +137,7 @@ internal object LineBreakProbe {
             AppLog.putDebug("A5 行超宽 $overflowLines 行 | 首例: $firstOverflow")
         }
     }
+
+    /** 行首是禁首标点的行数（精排核心验收项，应为 0） */
+    private var pBadStart = 0
 }
