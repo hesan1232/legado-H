@@ -45,6 +45,13 @@ internal class PaintLineMetrics(
     override fun tailReclaim(cluster: Int): Float =
         PunctMetrics.tailReclaim(paint, words[cluster], widths[cluster])
 
+    /**
+     * 行尾墨迹贴齐量 = 末簇右侧空白（≤0.5em，`tailHang` 就是"整份空白"的度量）。
+     * 行尾没有下一个字，所以不需要 [PunctMetrics.tailReclaim] 那个保险余量。
+     */
+    override fun tailFlush(cluster: Int): Float =
+        PunctMetrics.tailHang(paint, words[cluster], widths[cluster])
+
     override fun gapBetween(left: Int, right: Int): Float {
         if (right != left + 1) return 0f
         return PunctMetrics.gapBetween(paint, words[left], widths[left], words[right])
@@ -53,6 +60,19 @@ internal class PaintLineMetrics(
     override fun isPostPanc(cluster: Int): Boolean = PunctSets.isPost(words[cluster])
 
     override fun isPrePanc(cluster: Int): Boolean = PunctSets.isPre(words[cluster])
+
+    /**
+     * 拉丁字母 / 半角数字 ⇒ 属于"不可拆的词"。
+     *
+     * 🔴 只看**簇首码点**：合并后的补码簇（`👨‍👩‍👧‍👦`、组合符）首码点不是 ASCII 字母，
+     * 天然返回 false —— emoji 不该被当成词来保护。
+     */
+    override fun isWordChar(cluster: Int): Boolean {
+        val w = words[cluster]
+        if (w.isEmpty()) return false
+        val c = CharClass.of(w.codePointAt(0))
+        return c == CharClass.LATIN || c == CharClass.DIGIT
+    }
 
     override fun charStart(cluster: Int): Int = charStarts[cluster]
 

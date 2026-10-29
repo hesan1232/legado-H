@@ -30,6 +30,8 @@ class LineBreakerTest {
         private val words: List<String>,
         override val em: Float,
         private val adv: FloatArray,
+        /** 哪些簇算「不可拆的词字符」（null = 全 false，老用例语义不变） */
+        private val wordSet: Set<Int>? = null,
     ) : LineMetrics {
 
         override val clusterCount: Int get() = words.size
@@ -59,6 +61,8 @@ class LineBreakerTest {
         override fun isPostPanc(cluster: Int): Boolean = PunctSets.isPost(words[cluster])
 
         override fun isPrePanc(cluster: Int): Boolean = PunctSets.isPre(words[cluster])
+
+        override fun isWordChar(cluster: Int): Boolean = wordSet?.contains(cluster) ?: false
 
         override fun charStart(cluster: Int): Int = starts[cluster]
 
@@ -336,5 +340,40 @@ class LineBreakerTest {
         val boxes = LineBreaker(metrics, 9f * 20f).breakParagraph(0, slice.size)
         assertOk("片", metrics, 9f * 20f, boxes, 0, slice.size)
         assertEquals(40, boxes.last().clusterEnd)
+    }
+
+    /**
+     * 拉丁词不从中间断开（真机 S7）：整词能放进**一整行**时必须整词下移。
+     *
+     * 版心 10em = 6 汉字 + 约 7 个字母；`pneumonia`（9 字母 = 4.95em）放不进第一行剩余 4em，
+     * 但自己占不满一行 ⇒ 必须整词移到第二行，不能拆成 `pneum` + `onia`。
+     */
+    @Test
+    fun latinWord_movesWholeWordToNextLine() {
+        val prefix = List(6) { "字" }
+        val word = "pneumonia"
+        val words = prefix + word.map { it.toString() }
+        val em = 20f
+        val adv = FloatArray(words.size) { i -> if (i < 6) em else 0.55f * em }
+        val metrics = FakeMetrics(words, em, adv, (6 until words.size).toSet())
+        val maxWidth = 10f * em
+        val boxes = LineBreaker(metrics, maxWidth).breakParagraph(0, words.size)
+        assertEquals("整词下移：第一行只能有 6 个汉字", 6, boxes.first().clusterEnd)
+        assertEquals("词独占第二行，共 2 行", 2, boxes.size)
+        assertEquals("第二行装完整个词", words.size, boxes[1].clusterEnd)
+        assertOk("整词下移", metrics, maxWidth, boxes)
+    }
+
+    /** 词比整行还长 ⇒ 只能硬拆，但必须保证每行非空、不死循环 */
+    @Test
+    fun latinWordWiderThanLine_stillBreaks() {
+        val word = "a".repeat(60)
+        val words = word.map { it.toString() }
+        val em = 20f
+        val metrics = FakeMetrics(words, em, FloatArray(words.size) { 0.55f * em }, words.indices.toSet())
+        val boxes = LineBreaker(metrics, 5f * em).breakParagraph(0, words.size)
+        assertTrue("超长词必须至少 2 行", boxes.size >= 2)
+        assertOk("超长词", metrics, 5f * em, boxes)
+        assertEquals(words.size, boxes.last().clusterEnd)
     }
 }

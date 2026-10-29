@@ -928,7 +928,7 @@ class TextChapterLayout(
 
         /* 旧中文断行（上游默认路径的"中文模式"）：保留下来做 A/B 对比与降级 */
         LayoutMode.ZH -> {
-            val (words, widths) = measureTextSplit(text, widthsArray)
+            val (words, widths) = measureTextSplit(text, widthsArray, paint = textPaint)
             val indentSize = if (isFirstLine) paragraphIndent.length else 0
             val zh = ZhLayout(
                 text, textPaint, visibleWidth, words, widths, indentSize, hangLimitEm
@@ -938,7 +938,7 @@ class TextChapterLayout(
             (0 until zh.lineCount).map { i ->
                 val start = zh.getLineStart(i)
                 val lineText = text.substring(start, zh.getLineEnd(i))
-                val (w, wd) = measureTextSplit(lineText, widthsArray, start)
+                val (w, wd) = measureTextSplit(lineText, widthsArray, start, textPaint)
                 LineSpec(lineText, w, wd, zh.getLineCompress(i)?.takeIf { it.size == w.size })
             }
         }
@@ -950,7 +950,7 @@ class TextChapterLayout(
             (0 until layout.lineCount).map { i ->
                 val start = layout.getLineStart(i)
                 val lineText = text.substring(start, layout.getLineEnd(i))
-                val (w, wd) = measureTextSplit(lineText, widthsArray, start)
+                val (w, wd) = measureTextSplit(lineText, widthsArray, start, textPaint)
                 LineSpec(lineText, w, wd, null)
             }
         }
@@ -967,7 +967,7 @@ class TextChapterLayout(
         textPaint: TextPaint,
         widthsArray: FloatArray,
     ): List<LineSpec> {
-        val (words, widths) = measureTextSplit(text, widthsArray)
+        val (words, widths) = measureTextSplit(text, widthsArray, paint = textPaint)
         if (words.isEmpty()) return listOf(LineSpec(text, words, widths, null))
         val metrics = PaintLineMetrics(textPaint, words, widths)
         val maxWidth = visibleWidth.toFloat()
@@ -1498,11 +1498,23 @@ class TextChapterLayout(
  *
  * 切分规则：widthsArray[i]==0 的后继字符归并进前一簇（getTextWidths 语义：
  * 第二代理元宽度为 0 → 归入前一簇）；isZeroWidthChar 四个零宽字符显式豁免自成簇。
+ *
+ * 🔴 2026-10-29 补丁（真机 S13 暴露）：**ZWJ 豁免是个坑**。`👨‍👩‍👧‍👦` 的测量结果是
+ * `[2em, 0(ZWJ), 0, 0(ZWJ), 0, 0(ZWJ), 0]` —— ZWJ 因为被豁免而结束前一簇，它后面的
+ * 👩/👧/👦 宽度又是 0，于是各自成为**新簇的簇首**，产出 3 个宽 0 的簇。
+ * 逐列绘制时这些簇按"实际字形宽 2em"画出去，却只占了 0 列 ⇒ 后面的字被 emoji 压住。
+ * 所以切分完再做一次 [mergeContinuations]：ZWJ / 变体选择符 / 肤色修饰符打头的簇
+ * 并回前一簇，宽度用 `paint.measureText(整体)` 重测（不能按码点求和：整体渲染 ≠ 各码点和）。
  */
 internal fun measureTextSplit(
     text: String,
     widthsArray: FloatArray,
-    start: Int = 0
+    start: Int = 0,
+    /**
+     * 用于重测 emoji 序列宽度。传 null 时退化成"宽度相加"（仅单测用；
+     * 生产路径必须传，否则 ZWJ 序列的簇宽会偏大）。
+     */
+    paint: TextPaint? = null,
 ): Pair<ArrayList<String>, ArrayList<Float>> {
     val length = text.length
     var clusterCount = 0
@@ -1520,8 +1532,85 @@ internal fun measureTextSplit(
         }
         stringList.add(text.substring(clusterBaseIndex, i))
     }
+    if (stringList.size > 1) mergeContinuations(stringList, widths, paint)
     return stringList to widths
 }
+
+/**
+ * 把「以 ZWJ / 变体选择符 / 肤色修饰符打头」的簇并回前一簇（P0-3 的 emoji 原子化）。
+ *
+ * 只处理簇首字符，正常中文/拉丁段落一次都不进循环体（`stringList.size > 1` 之后
+ * 第一个字符判负即 `continue`），开销可以忽略。
+ *
+ * 🔴 宽度必须**整体重测**：`👨‍👩‍👧‍👦` 各码点宽度之和是 4×2em，实际渲染是 2em。
+ * 按码点求和会让行变短（每行少放字），按首码点取值会漏掉后续 —— 只有 measureText(整体) 是对的。
+ */
+private fun mergeContinuations(
+    words: ArrayList<String>,
+    widths: ArrayList<Float>,
+    paint: TextPaint?,
+) {
+    var i = 1
+    while (i < words.size) {
+        val w = words[i]
+        if (!joinsWithPrevious(words[i - 1], w)) {
+            i++
+            continue
+        }
+        val merged = words[i - 1] + w
+        words[i - 1] = merged
+        widths[i - 1] = if (paint != null) paint.measureText(merged) else widths[i - 1] + widths[i]
+        words.removeAt(i)
+        widths.removeAt(i)
+        /* 不递增 i：新簇仍是"合并结果"，若后面还跟着续接簇要继续并进去 */
+    }
+}
+
+/**
+ * 当前簇是不是上一簇的「延续」（应当并回一簇）。
+ *
+ * 三条规则，覆盖真机暴露的全部形态：
+ *
+ * 1. **前簇以连接符结尾** ⇒ 本簇是它的后半：`👨\u200D` + `👩\u200D` + `👦` 逐级并成 `👨‍👩‍👧‍👦`。
+ *    （`getTextWidths` 把 ZWJ 的 0 宽并进了前一簇，所以"续接标记"落在**前簇尾部**而不是本簇首部 ——
+ *    上一版只判本簇首部，故 ZWJ 序列一条都没合上，真机 S13 的叠字照旧。）
+ * 2. **本簇以修饰符开头** ⇒ 组合符：组合音标、变体选择符 VS15/VS16、肤色、emoji tag 字符。
+ * 3. **区域指示符成对** ⇒ 国旗：`🇨🇳` = U+1F1E8 U+1F1F3，两个码点各 2em 宽，
+ *    宽度规则永远合不上，必须显式配对（且只在**前簇是单个** RI 时配，`🇨🇳🇯🇵` 不会并成一簇）。
+ *
+ * 🔴 一律按**码点**判：肤色/RI 都在补充平面，`Char` 里是代理对，拿 `Char.code` 比区间恒 false。
+ */
+private fun joinsWithPrevious(prev: String, cur: String): Boolean {
+    if (prev.isEmpty() || cur.isEmpty()) return false
+    val prevLast = Character.codePointBefore(prev, prev.length)
+    val curFirst = Character.codePointAt(cur, 0)
+    if (isJoiner(prevLast)) return true
+    if (isModifier(curFirst)) return true
+    return isRegionalIndicator(curFirst) && isSingleRegionalIndicator(prev)
+}
+
+/** 连接符：ZWJ / VS15 / VS16 / 肤色修饰符 —— 出现在簇尾表示"还没完" */
+private fun isJoiner(cp: Int): Boolean =
+    cp == 0x200D || cp == 0xFE0E || cp == 0xFE0F || cp in 0x1F3FB..0x1F3FF
+
+/** 组合修饰符：组合类（NSM/封闭/组合空格）+ 变体选择符 + 肤色 + emoji tag */
+private fun isModifier(cp: Int): Boolean {
+    val type = Character.getType(cp)
+    if (type == Character.NON_SPACING_MARK.toInt() ||
+        type == Character.ENCLOSING_MARK.toInt() ||
+        type == Character.COMBINING_SPACING_MARK.toInt()
+    ) {
+        return true
+    }
+    return isJoiner(cp) || cp in 0xE0020..0xE007F
+}
+
+private fun isRegionalIndicator(cp: Int): Boolean = cp in 0x1F1E6..0x1F1FF
+
+/** 前簇恰好是**单个**区域指示符（成对的一半） */
+private fun isSingleRegionalIndicator(s: String): Boolean =
+    Character.codePointCount(s, 0, s.length) == 1 &&
+        isRegionalIndicator(Character.codePointAt(s, 0))
 
 /**
  * 零宽字符豁免表（U+200B ZWSP / U+200C ZWNJ / U+200D ZWJ / U+2060 WJ）：

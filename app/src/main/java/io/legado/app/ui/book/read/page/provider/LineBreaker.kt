@@ -102,6 +102,24 @@ internal class LineBreaker(
                 var lineEnd: Int
                 var natural: Float
                 when {
+                    /* 拉丁词/数字串不从中间断（真机 S7：`pneumono…` 被按字母切开，与 StaticLayout 不一致）：
+                       退到本行内最后一个词边界，整词下移。整个词在本行开头仍放不下 ⇒ 只能硬拆，落到下面的
+                       NORMAL 分支（否则死循环：lineEnd == lineStart 会被兜底改成 i+1）。 */
+                    metrics.isWordChar(i) && metrics.isWordChar(i - 1) -> {
+                        var ws = i
+                        while (ws > lineStart && metrics.isWordChar(ws - 1)) ws--
+                        if (ws > lineStart) {
+                            var w = 0f
+                            for (m in lineStart until ws) w += metrics.advance(m)
+                            boxes.add(buildBox(lineStart, ws, w))
+                            lineStart = ws
+                            width = 0f
+                            i = ws
+                            continue
+                        }
+                        lineEnd = i
+                        natural = width
+                    }
                     /* 禁首标点：单发时硬塞进本行（上游 CPS 语义）。压缩层会在行收口处吸收
                        —— 吸收不掉的残余（3 个以上连续标点）正是 A4 要归零的部分。 */
                     metrics.isPostPanc(i) && (i + 1 >= end || !metrics.isPostPanc(i + 1)) -> {

@@ -264,6 +264,38 @@
 - **验证**：`compileAppDebugKotlin` EXIT=0；单测回归见本轮；真机复测该项应归 0（若有真墨迹越界，数字会明显大于个位数 px）
 - **书源联动**：无（纯排版层）
 
+### 16. `A6-fix` — 真机三项：行尾墨迹贴齐 / 拉丁词边界 / emoji 原子簇
+
+- **背景**：真机第三轮反馈三条，全部复现并定位：
+  - **S1**「精排右侧全是句号、右缘参差、句号后有空隙」——不是"对齐没生效"，是**收进量只压了上限的一半**；
+  - **S7**「长单词仍被拆」——断行器按簇贪心，没有词边界概念；
+  - **S13**「女孩头像压住『和』字」——emoji ZWJ 序列被切成多个簇，其中 3 个宽度 0。
+- **文件与改动**：
+  - `provider/LineMetrics.kt` — 新增 `tailFlush(cluster)`：行尾**墨迹贴齐**收进量（默认回落到 `tailReclaim`，
+    单测桩不实现时语义不变）
+  - `provider/PaintLineMetrics.kt` — `tailFlush` = `PunctMetrics.tailHang`（末簇右侧**整份**空白，≤0.5em）
+  - `provider/LineCompressor.kt` — 收进档在 `foldAlways`（精排）时改用 `tailFlush`
+  - `provider/LineBreaker.kt` — 加词边界回避：待放簇与前簇同属拉丁/数字词时不拆词，退到词首整词下移；
+    整词比一行还宽才允许硬拆（否则死循环）
+  - `provider/TextChapterLayout.kt` — `mergeContinuations` 重写为 `joinsWithPrevious`：
+    ①前簇以 ZWJ/VS/肤色结尾 ⇒ 本簇是后半 ②本簇以组合符开头 ⇒ 并回 ③区域指示符成对 ⇒ 国旗一簇
+- **关键判据（三条都是踩过才写下来的）**：
+  - 🔴 **收进量必须 = 末簇右侧空白（≈0.45em）**，压 0.25em 只解决一半：墨迹仍比版心右缘短 0.2em，
+    这就是 S1 的"句号后有空隙"。压满后 `advance == 墨迹宽` ⇒ 墨迹正好落在版心右缘，**不出血**
+  - 🔴 贴齐**只在两端对齐时生效**（要靠 residual 把间隙摊开）。`natural > 版心` 的硬塞行 residual < 0
+    ⇒ 退左对齐 ⇒ 墨迹仍会越界 `natural − 版心 − 末簇空白`（实测 12px，0.27em）。这是禁则的代价，不是 bug
+  - 🔴 **续接标记落在前簇尾部**：`getTextWidths` 把 ZWJ 的 0 宽并进了前一簇，所以 `👨‍` 是前簇、
+    `👩‍` 是后簇；只判"本簇首部是不是 ZWJ"一条也合不上（上一版就是这么写的，真机叠字照旧）
+  - 词边界只在"整词放得进一行"时整词下移；放不进必须硬拆，且必须保证 `lineEnd > lineStart`（否则空行/死循环）
+- **验证**：
+  - 单测 **40 项全绿**（LineBreaker 15 / PunctRule 11 / CjkSpacing 7 / EmojiCluster 3 / 诊断 4）
+  - `assembleAppDebug` EXIT=0 → `legado_app_3.26.103001.apk`（39.2MB）
+  - dex 断言：`tailFlush` `joinsWithPrevious` `isRegionalIndicator` `isWordChar` `beatSpecs` `preciseSpecs` 全在；`useZhLayout` = 0
+  - 实测（版心 2080px / em 44px，`RealSampleDiagnostic`）：S1 三行行尾都是 `。`，修复后 **2/3 行墨迹距右缘 0px**
+    （此前 3/3 行短 20px）；第 1 行是硬塞标点（natural 超版心 32px），墨迹出血 12px；
+    S13 家族 emoji 与国旗各并为 **1 簇**（7 簇，簇内文本完整）；S7 整词不再拆
+- **书源联动**：无（纯排版层）
+
 ## 构建与签名
 
 ```bash

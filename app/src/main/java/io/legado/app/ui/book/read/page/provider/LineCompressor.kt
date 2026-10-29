@@ -95,7 +95,11 @@ internal object LineCompressor {
            🔴 只对禁首标点生效：普通字的右侧空白是字距的一部分（拉丁字母尤甚），
            压掉会让声明宽度小于实际墨迹宽，选择高亮/点击命中跟着错位。 */
         if (lastIsPost) {
-            val tail = metrics.tailReclaim(last)
+            /* 精排（foldAlways）按"墨迹贴齐"压满：末簇 advance 收到 ≈ 墨迹宽，收进量 = 右侧空白
+               ⇒ 标点墨迹正好落在版心右缘（行末标点半角化）。这一步是"右缘整齐"的唯一来源：
+               少压 0.45em，那一行的墨迹就比版心短 0.45em（真机 S1 的"句号后有空隙、右缘参差"）。
+               旧 `ZhLayout` 保留 0.25em 保守上限 —— 那条路径要逐像素不变。 */
+            val tail = if (foldAlways) metrics.tailFlush(last) else metrics.tailReclaim(last)
             if (tail > 0f) {
                 result[last - first] += tail
                 budget -= tail

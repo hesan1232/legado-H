@@ -29,12 +29,39 @@ internal interface LineMetrics {
     /** 行尾右侧空白可压量（0 = 不可压）；实现须自己判"是不是禁首标点" */
     fun tailReclaim(cluster: Int): Float
 
+    /**
+     * 行尾「墨迹贴齐」收进量（精排专用）：末簇右侧空白**整份**压掉，
+     * 使标点墨迹正好落在版心右缘（行末标点半角化）。
+     *
+     * 与 [tailReclaim] 的差别只有一条：不留 [PunctMetrics] 那个 0.0785em 保险余量、
+     * 上限也从 0.25em 提到 0.5em。为什么行尾可以更狠 —— 行尾右侧没有下一个字，
+     * 贴着的是版心边界（即"标点该在的位置"），不是邻字。
+     *
+     * 🔴 少压这一份空白 = 行尾标点墨迹比版心右缘短 0.45em：「右缘参差、句号后有空隙」
+     * （真机 S1）。压满之后 收进量 = 空白量 ⇒ 墨迹右缘 == 版心右缘，**不出血**（无裁剪风险）。
+     *
+     * 默认回落到 [tailReclaim]：单测桩不实现时语义与旧行为一致（不会突然变成"零压缩"），
+     * 生产实现见 [PaintLineMetrics]（整份空白）。
+     */
+    fun tailFlush(cluster: Int): Float = tailReclaim(cluster)
+
     /** 相邻两簇之间的空白（折叠用）；非相邻返回 0 */
     fun gapBetween(left: Int, right: Int): Float
 
     fun isPostPanc(cluster: Int): Boolean
 
     fun isPrePanc(cluster: Int): Boolean
+
+    /**
+     * 簇是否属于「不可从中间拆开的词」（拉丁字母 / 半角数字）。
+     *
+     * 用途只有一条：断行时**词中不许断**（与 `StaticLayout` 的词边界一致）。
+     * 缺了它，`pneumonoultramicroscopicsilicovolcanoconiosis` 会被按字母切开
+     * （真机 S7：`pne` 留在上一行末，系统断行则整词下移）。
+     *
+     * 默认 false = 不做词边界保护（单测桩不必实现；生产实现见 [PaintLineMetrics]）。
+     */
+    fun isWordChar(cluster: Int): Boolean = false
 
     /** 该簇首字符在段落文本中的偏移 */
     fun charStart(cluster: Int): Int
