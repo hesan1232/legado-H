@@ -160,6 +160,62 @@
 - **已知偏离**：连续 3 个以上标点仍会产生禁首行（上游同样，`longPunctuationRun_documentedLimitation` 用特性断言锁住"不级联"），A4/A6 归零
 - **书源联动**：无（纯排版层）
 
+### 11. `A4` — 禁则全表 + 相邻标点折叠 + 中西文间距（精排迁移 A4）
+
+- **文件**：
+  - `provider/PunctSets.kt` — 按 W3C CLREQ 重写为**码点表**：闭标点 35 个（补 `…` `‥` `％` `‰` `℃` `々` `・`）、开标点 18 个（补 `『 〈 〔 ｛ ［ ﹃`）；簇判定改为"簇内任一码点命中"（多码点簇不再漏判）
+  - `provider/CharClass.kt`（新增）— 码点分类（汉字/假名/拉丁/数字/空白）+ `CjkSpacing`：把 0.25em 间距**并进前一个字符的 advance**
+  - `provider/LineCompressor.kt` — 新增 `foldAlways`（行中相邻标点一律折叠，与行尾无关）与 `hangLimitEm`（双页传 0）；行尾收进/余量按"行尾是否禁首标点"门禁
+  - `provider/LineBreaker.kt` — 禁尾修正：行末是开标点时**退到第一个非开标点**（上游只退一簇，`。「『` 这种连开标点仍会留禁尾）
+  - `app/src/test/.../PunctRuleTest.kt`（新增，11 条）+ `CjkSpacingTest.kt`（新增，7 条）
+- **语义（CLREQ §3.1.7 / Reeden §4.2-4.3）**：
+  1. **折叠**：相邻两标点且左侧是闭标点（`。」`、`。」「`）⇒ 折掉间隙的一半，每对 ≤0.5em、全行 ≤1.5em；`「，` 不折（开标点右侧朝正文）
+  2. **中西间距**：汉字/假名 ↔ 拉丁/数字 0.25em；拉丁↔拉丁、拉丁↔数字、全角字母/数字都不加
+  3. **收进/余量**：仍只作用于行尾禁首标点（普通字的右侧空白属于字距，压了会让声明宽度小于墨迹）
+- **🔴 关键约束**：
+  - 🔴 **间距必须记在前一个字符的 advance 上**：记在后一个字符上会让行首簇带左侧间距（行首缩进多 0.25em）；并进 advance 后断行/压缩/绘制/对齐读的是同一份 `widths`，且**不产生额外列** ⇒ `chapterPosition`/选择/搜索/TTS 的字符偏移一字不变（P0-4）
+  - 占位符（`srcReplaceStr` / `reviewStr`）跳过间距：图片占位与段评气泡的列宽由 `reviewCharWidth` 单独定
+  - `foldAlways` 只由精排传 true；旧 `ZhLayout` 仍走"仅溢出时折"，A2 观感逐像素不变
+  - 折叠在**断行之后**做（断行仍按未折宽度决策）⇒ 行会比 Reeden 略短、由两端对齐吸收；这是保守取舍，换来"断行决策与上游一致、可随时切回"
+- **验证**：`:app:testAppDebugUnitTest --tests *provider.*` **31/31 绿**（PunctRule 11 + CjkSpacing 7 + LineBreaker 13）；50 条边界字符串 × 5 种前缀长度 = 250 组禁则断言
+- **书源联动**：无（纯排版层）
+
+### 12. `A5` — 精排接线 + 对齐改造 + 按段绘制（删 exceed）
+
+- **文件**：
+  - `provider/Justify.kt`（新增）— 对齐规划：只改列坐标不插字符；压缩过的间隙不可拉伸；单间隙 >0.5em 该行改左对齐
+  - `provider/TextChapterLayout.kt` — `LineSpec` + `buildLineSpecs`（精排/`ZhLayout`/`StaticLayout` 三态统一形状）+ `preciseSpecs`（接 `LineBreaker`，`tick` 抛 `CancellationException` 做 G-4 取消）；`addCharsToLine*` 重写消费按簇压缩量；`applyRuns` 产分段边界；`checkLineWidth` 取代 `exceed()`
+  - `page/entities/TextLine.kt` — 删 `exceed`/`hasCompress`，加 `runStarts`/`fastDrawSafe`；快绘制改**按段 drawText**（段内等距、段间换起点）；`charLengthOf` 处理多码点簇
+  - `provider/LineBreakProbe.kt` — 新增 `overflow()` 探针（`A5 行超宽 n 行`）
+- **语义**：
+  - 三态共用一个装配循环（列坐标、段距、进度记账），差别只在断行器 ⇒ 切引擎不改其他行为
+  - 快绘制判据从"`!exceed`"改为"**能否按段表达列间距**"（`runStarts` 非空则按段画；压缩与词间距混用才退回逐列）
+  - 行尾收进（只压最后一簇）不产生分段，仍然一次 `drawText`
+- **🔴 关键约束**：
+  - 🔴 **P1-4 判据**：`checkFastDraw` 必须跟着 `exceed` 一起改，漏改 = 静默错位（压缩行的列距不再等距，整行等距 drawText 会把字画到声明列之外）
+  - 对齐**不插字符**：`chapterPosition`/选择/搜索/TTS 全靠字符偏移不变；余量只加在列坐标上
+  - 压缩过的间隙不可拉伸，但它的压缩量仍计入余量（否则整行凑不满版心）；均摊后每间隙 ≤0.5em，超过就整行左对齐（§4.4）
+  - 快绘制里每个 run 的起点取该段首列的 `start`（列坐标是真值），不用累加，避免 letterSpacing 末端误差累积
+- **验证**：编译 EXIT=0；单测 31/31；`A5 断行不变式` / `A5 行超宽` 两条 DEBUG 探针待真机看（预期 0 或个位数）
+- **书源联动**：无（纯排版层）
+
+### 13. `A6` — 排版引擎三态 + 双页禁用悬挂 + 升级说明
+
+- **文件**：
+  - `help/config/LayoutMode.kt`（新增）— `PRECISE`（默认）/ `ZH` / `STATIC`
+  - `constant/PreferKey.kt` / `help/config/ReadBookConfig.kt` / `help/config/AppConfig.kt` — `layoutMode` 偏好；**删除 `useZhLayout` 布尔开关**（常量、回调分支、兼容 getter 一并删）
+  - `res/xml/pref_config_read.xml` — `SwitchPreference(useZhLayout)` → `NameListPreference(layoutMode)`；`res/values{,-zh}/arrays.xml`、`strings.xml` 配套
+  - `provider/TextChapterLayout.kt` — `hangLimitEm = if (doublePage) 0f else HANG_EM`
+  - `assets/updateLog.md` — 升级说明（页码分布变化 + 如何切回旧分页）
+- **语义**：默认精排（上游 `useZhLayout` 默认 false ⇒ 绝大多数人跑的是 `StaticLayout`，精排若挂旧开关后面等于没人用得到）；但精排会改页码分布（G-5），所以必须留"退回旧引擎"的路
+- **🔴 关键约束**：
+  - 双页模式悬挂余量**必须归零**：右列右缘就是屏幕中线，`visibleRect` 的 +10px 余量覆盖不到另一栏，0.25em 出血会把标点画进左栏
+  - 旧 `useZhLayout=true` 的用户升级后统一落到精排（不做兼容映射）—— 已在升级说明写明，并给出切回路径
+  - 三态共用同一套 `TextLine`/`TextColumn` 列模型，切引擎只需重排（`EventBus.UP_CONFIG [5]`）
+- **验证**：`assembleAppDebug` EXIT=0；dex 断言 `LayoutMode`/`preciseSpecs`/`buildLineSpecs`/`Justify`/`CjkSpacing`/`CharClass` 在位；书源全量回归 90/90
+- **待真机**：墨水屏 / TTS / 搜索 / 选择命中 / 双页悬挂 五项回归（本机无设备）
+- **书源联动**：无（纯排版层）
+
 ## 构建与签名
 
 ```bash
