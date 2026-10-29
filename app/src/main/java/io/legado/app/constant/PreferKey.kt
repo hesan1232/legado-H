@@ -120,7 +120,8 @@ object PreferKey {
     const val defaultToRead = "defaultToRead"
     const val exportCharset = "exportCharset"
     const val exportUseReplace = "exportUseReplace"
-    const val useZhLayout = "useZhLayout"
+    /** A6：排版引擎三态（precise/zh/static），默认 precise */
+    const val layoutMode = "layoutMode"
     const val brightness = "brightness"
     const val nightBrightness = "nightBrightness"
     const val expandTextMenu = "expandTextMenu"

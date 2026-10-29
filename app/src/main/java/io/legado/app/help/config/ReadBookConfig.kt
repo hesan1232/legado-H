@@ -25,6 +25,7 @@ import io.legado.app.utils.getFile
 import io.legado.app.utils.getMeanColor
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
+import io.legado.app.utils.getPrefString
 import io.legado.app.utils.hexString
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.putPrefBoolean
@@ -245,7 +246,12 @@ object ReadBookConfig {
 
     var hideStatusBar = appCtx.getPrefBoolean(PreferKey.hideStatusBar)
     var hideNavigationBar = appCtx.getPrefBoolean(PreferKey.hideNavigationBar)
-    var useZhLayout = appCtx.getPrefBoolean(PreferKey.useZhLayout)
+    /**
+     * 排版引擎三态（A6）。默认 [LayoutMode.PRECISE]（精排开）。
+     * 🔴 精排会改变页码分布（G-5），升级说明里必须写明。
+     */
+    var layoutMode: LayoutMode = LayoutMode.of(appCtx.getPrefString(PreferKey.layoutMode))
+
 
     val config get() = if (shareLayout) shareConfig else durConfig
 

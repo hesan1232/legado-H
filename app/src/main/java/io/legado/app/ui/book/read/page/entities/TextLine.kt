@@ -15,6 +15,7 @@ import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextPage.Companion.emptyTextPage
 import io.legado.app.ui.book.read.page.entities.column.BaseColumn
+import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
@@ -45,13 +46,24 @@ data class TextLine(
     var extraLetterSpacing: Float = 0f,
     var extraLetterSpacingOffsetX: Float = 0f,
     var wordSpacing: Float = 0f,
-    var exceed: Boolean = false,
     /**
-     * A2：该行有"行中"标点压缩（相邻标点折叠）→ 列间距不再等距，
-     * fastDraw 的整行一次性 drawText（等距 letterSpacing）画不出来，必须走逐列慢绘制。
-     * 只压行尾一簇（收进）不影响字形原点，故不置此位。
+     * A5：快绘制的**分段边界**（列下标，含 0，升序）。null = 整行等距（单段）。
+     *
+     * 行内标点折叠 / 行尾退字会让"列间距"在行中变化，整行一次 `drawText`（等距
+     * letterSpacing）画不出来。A2 的解法是"有压缩就整行逐列慢绘制"，A5 改成按段绘制：
+     * 段内等距（一次 drawText），段间换 letterSpacing ⇒ 绝大多数压缩行仍然是 1~3 次绘制调用。
+     *
+     * 🔴 行尾收进（只压最后一簇）不产生分段：它不改任何"间隙"，只改行末的声明宽度。
      */
-    var hasCompress: Boolean = false,
+    var runStarts: IntArray? = null,
+    /**
+     * A5：这一行能不能走快绘制。false = 必须逐列慢绘制。
+     *
+     * 只有一种情况会置 false：行内既有压缩、又有词间距（`wordSpacing`）——
+     * 那时"间隙"由两套机制共同决定（词间距只作用在空格上），无法用单一 letterSpacing 表达，
+     * 宁可逐列画也不要把字画错位。
+     */
+    var fastDrawSafe: Boolean = true,
     var onlyTextColumn: Boolean = true,
 ) {
 
@@ -220,7 +232,32 @@ data class TextLine(
             paint.wordSpacing = wordSpacing
         }
         val offsetX = if (atLeastApi35) letterSpacingHalf else extraLetterSpacingOffsetX
-        canvas.drawText(text, indentSize, text.length, startX + offsetX, lineBase - lineTop, paint)
+        val y = lineBase - lineTop
+        val runs = runStarts
+        if (runs == null) {
+            canvas.drawText(text, indentSize, text.length, startX + offsetX, y, paint)
+        } else {
+            /* A5 按段绘制：段内等距（一次 drawText），段间换 baseline 起点。
+               起点取该段首列的 start —— 列坐标是断行/压缩/对齐算出来的真值，比累加更稳。 */
+            var col = 0
+            var charIndex = 0
+            for (k in runs.indices) {
+                val fromCol = runs[k]
+                val toCol = if (k + 1 < runs.size) runs[k + 1] else columns.size
+                while (col < fromCol) {
+                    charIndex += charLengthOf(col)
+                    col++
+                }
+                val fromChar = charIndex
+                while (col < toCol) {
+                    charIndex += charLengthOf(col)
+                    col++
+                }
+                /* 首行缩进列不参与正文绘制（上游整行 drawText 也是从 indentSize 开始的） */
+                if (fromCol < indentSize || fromChar >= charIndex) continue
+                canvas.drawText(text, fromChar, charIndex, columns[fromCol].start + offsetX, y, paint)
+            }
+        }
         PaintPool.recycle(paint)
         for (i in columns.indices) {
             val column = columns[i] as TextColumn
@@ -259,8 +296,25 @@ data class TextLine(
         }
     }
 
+    /** 第 `col` 列在 `text` 里占几个字符（簇可能是多码点组合，不能一律按 1 算） */
+    private fun charLengthOf(col: Int): Int {
+        val column = columns.getOrNull(col) ?: return 0
+        return (column as? TextBaseColumn)?.charData?.length ?: 1
+    }
+
+    /**
+     * A5：快绘制判据（P1-4 的"漏改=静默错位"就在这一行）。
+     *
+     * 从上游的"无溢出（`!exceed`）"改成"**能按段表达列间距**"：
+     * - `runStarts != null` ⇒ 段内等距，可以按段 drawText；
+     * - `runStarts == null` ⇒ 整行等距，一次 drawText；
+     * - `fastDrawSafe == false` ⇒ 压缩与词间距混用，退回逐列。
+     *
+     * 🔴 `exceed` 已随 A5 删除（溢出在断行期解决）。保留它是没意义的：
+     * 它只是"A2 均缩兜底跑过了"的标记，而均缩本身会把墨迹挪出列坐标（与选择高亮错位）。
+     */
     fun checkFastDraw(): Boolean {
-        if (!AppConfig.optimizeRender || exceed || hasCompress || !onlyTextColumn || textPage.isMsgPage) {
+        if (!AppConfig.optimizeRender || !fastDrawSafe || !onlyTextColumn || textPage.isMsgPage) {
             return false
         }
         if (wordSpacing != 0f && (!atLeastApi26 || !wordSpacingWorking)) {

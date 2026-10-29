@@ -36,6 +36,10 @@ internal class LineBreaker(
      * `ensureActive()` 抛 `CancellationException`。骨架阶段由调用方注入，本类不依赖协程。
      */
     private val tick: (() -> Unit)? = null,
+    /** 全量折叠（A4）：精排传 true，旧 `ZhLayout` 走 [LineCompressor] 的保守模式 */
+    private val foldAlways: Boolean = true,
+    /** 悬挂余量上限（em）：双页传 0，见 [LineCompressor] */
+    private val hangLimitEm: Float = LineCompressor.HANG_EM,
 ) {
     companion object {
         /** 取消检查间隔（簇）。太小会拖慢排版，太大则单段长文反应迟钝 */
@@ -82,10 +86,14 @@ internal class LineBreaker(
                         lineEnd = i + 1
                         natural = width + cw
                     }
-                    /* 行末是禁尾标点（开引号/开括号）：连同当前簇一起下移 */
-                    metrics.isPrePanc(i - 1) && i - 1 > lineStart -> {
-                        lineEnd = i - 1
-                        natural = width - metrics.advance(i - 1)
+                    /* 行末是禁尾标点（开引号/开括号）：把**整段连续开标点**连同它前面的字一起下移。
+                       🔴 A4 修正：上游 BREAK_ONE_CHAR 只退一个簇，`。「『` 这种"两个开标点相连"
+                       会让新行尾又是开标点（禁尾照旧违反）—— 所以这里退到"第一个非开标点"为止。 */
+                    metrics.isPrePanc(i - 1) && retreatPastPre(i, lineStart) > lineStart -> {
+                        lineEnd = retreatPastPre(i, lineStart)
+                        var w = width
+                        for (k in lineEnd until i) w -= metrics.advance(k)
+                        natural = w
                     }
                     else -> {
                         lineEnd = i
@@ -114,8 +122,23 @@ internal class LineBreaker(
         return boxes
     }
 
+    /**
+     * 从 `i` 往前退，直到行尾不再是开标点：返回新的行末簇下标（exclusive）。
+     *
+     * `i` 是"放不下的那个簇"，候选行末是 `i`（即 `words[i-1]` 成为行尾）。若 `words[i-1]`
+     * 是开标点，就要连它一起下移 ⇒ 行末变 `i-1`；若 `words[i-2]` 也是开标点，继续退。
+     * 退到 `lineStart` 说明整行都是开标点（病态输入），返回 `lineStart` 让调用方走 NORMAL。
+     */
+    private fun retreatPastPre(i: Int, lineStart: Int): Int {
+        var end = i
+        while (end > lineStart && metrics.isPrePanc(end - 1)) end--
+        return end
+    }
+
     private fun buildBox(start: Int, end: Int, natural: Float): LineBox {
-        val compress = LineCompressor.compress(metrics, start, end - 1, natural, maxWidth)
+        val compress = LineCompressor.compress(
+            metrics, start, end - 1, natural, maxWidth, foldAlways, hangLimitEm
+        )
         return LineBox(
             clusterStart = start,
             clusterEnd = end,

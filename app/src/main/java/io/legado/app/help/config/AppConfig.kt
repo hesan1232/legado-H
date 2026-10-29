@@ -101,8 +101,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             PreferKey.readBodyToLh -> ReadBookConfig.readBodyToLh =
                 appCtx.getPrefBoolean(PreferKey.readBodyToLh, true)
 
-            PreferKey.useZhLayout -> ReadBookConfig.useZhLayout =
-                appCtx.getPrefBoolean(PreferKey.useZhLayout)
+            PreferKey.layoutMode -> ReadBookConfig.layoutMode =
+                LayoutMode.of(appCtx.getPrefString(PreferKey.layoutMode))
 
             PreferKey.userAgent -> userAgent = getPrefUserAgent()
 

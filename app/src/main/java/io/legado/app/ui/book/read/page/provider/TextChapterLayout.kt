@@ -20,6 +20,7 @@ import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.getBookSource
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.LayoutMode
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
@@ -40,6 +41,7 @@ import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.LinkedList
 import kotlin.math.roundToInt
@@ -106,7 +108,7 @@ class TextChapterLayout(
 
     private val paragraphIndent = ReadBookConfig.paragraphIndent
     private val titleMode = ReadBookConfig.titleMode
-    private val useZhLayout = ReadBookConfig.useZhLayout
+    private val layoutMode = ReadBookConfig.layoutMode
     private val isMiddleTitle = ReadBookConfig.isMiddleTitle
     private val textFullJustify = ReadBookConfig.textFullJustify
     private val adaptSpecialStyle = AppConfig.adaptSpecialStyle
@@ -898,6 +900,102 @@ class TextChapterLayout(
 
 
     /**
+     * 一行的排版输入（A5）—— 三种引擎（精排 / ZhLayout / StaticLayout）的产物统一成这个形状，
+     * 后面的装配循环（列坐标、对齐、段距、进度记账）三态共用一份代码。
+     *
+     * 为什么不再让调用方拿 `Layout.getLineStart/End` 再切一遍簇：
+     * 字符偏移 ↔ 簇下标来回换算是 §8.1.1 那类 bug 的温床；精排直接产出"簇区间 + 压缩量"，
+     * 这里只把 `text.substring` 留给需要字符偏移的地方（`textLine.text` / `chapterPosition`）。
+     */
+    private class LineSpec(
+        val text: String,
+        val words: List<String>,
+        val widths: List<Float>,
+        /** 每簇压缩量（下标与 [words] 对齐）；null = 该行零压缩 */
+        val compress: FloatArray?,
+    )
+
+    /** 悬挂余量上限：双页模式直接禁用（A6/P1-5，避免标点画进另一栏） */
+    private val hangLimitEm = if (doublePage) 0f else LineCompressor.HANG_EM
+
+    private suspend fun buildLineSpecs(
+        text: String,
+        textPaint: TextPaint,
+        widthsArray: FloatArray,
+        isFirstLine: Boolean,
+    ): List<LineSpec> = when (layoutMode) {
+        LayoutMode.PRECISE -> preciseSpecs(text, textPaint, widthsArray)
+
+        /* 旧中文断行（上游默认路径的"中文模式"）：保留下来做 A/B 对比与降级 */
+        LayoutMode.ZH -> {
+            val (words, widths) = measureTextSplit(text, widthsArray)
+            val indentSize = if (isFirstLine) paragraphIndent.length else 0
+            val zh = ZhLayout(
+                text, textPaint, visibleWidth, words, widths, indentSize, hangLimitEm
+            )
+            /* A3 探针：DEBUG 下用同一份度量跑一遍新断行器，逐行比字符偏移（章节末汇总一条） */
+            LineBreakProbe.compare(zh, words, widths, textPaint, text)
+            (0 until zh.lineCount).map { i ->
+                val start = zh.getLineStart(i)
+                val lineText = text.substring(start, zh.getLineEnd(i))
+                val (w, wd) = measureTextSplit(lineText, widthsArray, start)
+                LineSpec(lineText, w, wd, zh.getLineCompress(i)?.takeIf { it.size == w.size })
+            }
+        }
+
+        LayoutMode.STATIC -> {
+            val layout = StaticLayout(
+                text, textPaint, visibleWidth, Layout.Alignment.ALIGN_NORMAL, 0f, 0f, true
+            )
+            (0 until layout.lineCount).map { i ->
+                val start = layout.getLineStart(i)
+                val lineText = text.substring(start, layout.getLineEnd(i))
+                val (w, wd) = measureTextSplit(lineText, widthsArray, start)
+                LineSpec(lineText, w, wd, null)
+            }
+        }
+    }
+
+    /**
+     * 精排断行（A5 接线）：[LineBreaker] 直接产出 [LineBox]，压缩量与簇区间在构造时已绑定。
+     *
+     * 🔴 G-4 取消点：`tick` 每 256 簇检查一次协程状态 —— 单段两千字的大段落要几十毫秒，
+     * 期间用户退出阅读/换章必须能立刻中断，否则排版协程会在 IO 线程上白跑完。
+     */
+    private suspend fun preciseSpecs(
+        text: String,
+        textPaint: TextPaint,
+        widthsArray: FloatArray,
+    ): List<LineSpec> {
+        val (words, widths) = measureTextSplit(text, widthsArray)
+        if (words.isEmpty()) return listOf(LineSpec(text, words, widths, null))
+        val metrics = PaintLineMetrics(textPaint, words, widths)
+        val maxWidth = visibleWidth.toFloat()
+        val context = currentCoroutineContext()
+        val boxes = LineBreaker(
+            metrics = metrics,
+            maxWidth = maxWidth,
+            tick = { if (!context.isActive) throw CancellationException("排版已取消") },
+            foldAlways = true,
+            hangLimitEm = hangLimitEm,
+        ).breakAll()
+        if (BuildConfig.DEBUG) {
+            val errs = LineBoxInvariants.check(boxes, 0, words.size, maxWidth, metrics)
+            if (errs.isNotEmpty()) {
+                AppLog.putDebug("A5 断行不变式 ${errs.size} 处 | 首例: ${errs.first()}")
+            }
+        }
+        return boxes.map { box ->
+            LineSpec(
+                text = text.substring(box.charStart, box.charEnd),
+                words = words.subList(box.clusterStart, box.clusterEnd),
+                widths = widths.subList(box.clusterStart, box.clusterEnd),
+                compress = box.compress,
+            )
+        }
+    }
+
+    /**
      * 排版文字
      */
     @Suppress("DEPRECATION")
@@ -917,25 +1015,21 @@ class TextChapterLayout(
     ) {
         val widthsArray = allocateFloatArray(text.length)
         textPaint.getTextWidthsCompat(text, widthsArray, reviewCharWidth)
-        val layout = if (useZhLayout) {
-            val (words, widths) = measureTextSplit(text, widthsArray)
-            val indentSize = if (isFirstLine) paragraphIndent.length else 0
-            ZhLayout(text, textPaint, visibleWidth, words, widths, indentSize).also { zh ->
-                /* A3：DEBUG 下用同一份度量跑一遍新断行器，逐行比字符偏移（章节末汇总一条日志） */
-                LineBreakProbe.compare(zh, words, widths, textPaint, text)
-            }
-        } else {
-            StaticLayout(text, textPaint, visibleWidth, Layout.Alignment.ALIGN_NORMAL, 0f, 0f, true)
+        /* A4：中西文间距并进字符 advance（只作用于精排；旧两态保持上游宽度，便于逐像素对比） */
+        if (layoutMode == LayoutMode.PRECISE) {
+            CjkSpacing.apply(text, widthsArray, textPaint.textSize)
         }
+        val specs = buildLineSpecs(text, textPaint, widthsArray, isFirstLine)
+        val lineCount = specs.size
         durY = when {
             //标题y轴居中
             emptyContent && textPages.isEmpty() -> {
                 val textPage = pendingTextPage
                 if (textPage.lineSize == 0) {
-                    val ty = (visibleHeight - layout.lineCount * textHeight) / 2
+                    val ty = (visibleHeight - lineCount * textHeight) / 2
                     if (ty > titleTopSpacing) ty else titleTopSpacing.toFloat()
                 } else {
-                    var textLayoutHeight = layout.lineCount * textHeight
+                    var textLayoutHeight = lineCount * textHeight
                     val fistLine = textPage.getLine(0)
                     if (fistLine.lineTop < textLayoutHeight + titleTopSpacing) {
                         textLayoutHeight = fistLine.lineTop - titleTopSpacing
@@ -952,7 +1046,7 @@ class TextChapterLayout(
             isTitle && textPages.isEmpty() && pendingTextPage.lines.isEmpty() -> {
                 when (imageStyle?.uppercase()) {
                     Book.imgStyleSingle -> {
-                        val ty = (visibleHeight - layout.lineCount * textHeight) / 2
+                        val ty = (visibleHeight - lineCount * textHeight) / 2
                         if (ty > titleTopSpacing) ty else titleTopSpacing.toFloat()
                     }
 
@@ -962,40 +1056,27 @@ class TextChapterLayout(
 
             else -> durY
         }
-        for (lineIndex in 0 until layout.lineCount) {
+        specs.forEachIndexed { lineIndex, spec ->
             val textLine = TextLine(isTitle = isTitle)
             prepareNextPageIfNeed(durY + textHeight)
-            val lineStart = layout.getLineStart(lineIndex)
-            val lineEnd = layout.getLineEnd(lineIndex)
-            val lineText = text.substring(lineStart, lineEnd)
-            val (words, widths) = measureTextSplit(lineText, widthsArray, lineStart)
+            val lineText = spec.text
+            val words = spec.words
+            val widths = spec.widths
             val desiredWidth = widths.fastSum()
-            // A2：该行的标点压缩量（行尾收进 + 相邻折叠），绘制必须减掉，否则"断行以为压了、绘制照全宽画"
-            // 簇数必须与绘制层一致才消费——错位会把压缩量加到别的列，宁愿这行不压
-            val lineCompress = (layout as? ZhLayout)?.getLineCompress(lineIndex)?.takeIf { c ->
-                (c.size == words.size).also { ok ->
-                    if (!ok && BuildConfig.DEBUG) {
-                        AppLog.putDebug("A2 压缩量簇数不符 ${c.size}/${words.size} text=$lineText")
-                    }
-                }
-            }
-            /* 行中折叠会让列间距不再等距 ⇒ fastDraw（整行 drawText + 等距 letterSpacing）画不准，
-               该行必须走逐列慢绘制。只压行尾一簇（收进）不动字形原点，不受影响。 */
-            if (lineCompress != null && lineCompress.size > 1 &&
-                lineCompress.take(lineCompress.size - 1).any { it > 0f }
-            ) {
-                textLine.hasCompress = true
-            }
+            /* 该行的标点压缩量（按簇对齐到 words），绘制必须减掉，
+               否则"断行以为压了、绘制照全宽画"（上游只能整行均缩）。
+               簇数在 [LineSpec] 构造时已校验，这里直接用。 */
+            val lineCompress = spec.compress
             textLine.text = lineText
             when (lineIndex) {
-                0 if layout.lineCount > 1 && !isTitle && isFirstLine -> {
+                0 if specs.size > 1 && !isTitle && isFirstLine -> {
                     //多行的第一行 非标题
                     addCharsToLineFirst(
                         book, absStartX, textLine, words, textPaint,
                         desiredWidth, lineCompress, widths, srcList, clickList
                     )
                 }
-                layout.lineCount - 1 -> {
+                specs.size - 1 -> {
                     //最后一行、单行
                     //标题x轴居中
                     val startX = if (
@@ -1119,11 +1200,19 @@ class TextChapterLayout(
                 book, absStartX, textLine, text1, textPaint,
                 desiredWidth, x, compress1, textWidths1, srcList, clickList
             )
+        } else {
+            applyRuns(textLine, compress, 0)
+            checkLineWidth(textLine, absStartX)
         }
     }
 
     /**
      * 无缩进,两端对齐
+     *
+     * A5 改造（Reeden §4.4）：
+     * 1. 余量只分给**可拉伸**的间隙 —— 被折叠压过的间隙跳过（否则"压了又拉开"等于白折）；
+     * 2. 单间隙超过 0.5em 就整行改左对齐，不硬凑；
+     * 3. 只改列坐标，**不插字符**（P0-4：`chapterPosition`/选择/搜索/TTS 全靠字符偏移不变）。
      */
     private suspend fun addCharsToLineMiddle(
         book: Book,
@@ -1149,21 +1238,30 @@ class TextChapterLayout(
             )
             return
         }
+        /* 缩进列已经在本行最前面 ⇒ 分段时要跳过它们（它们不参与正文绘制） */
+        val colOffset = textLine.columns.size
+        val em = textPaint.textSize
         val spaceSize = words.count { it == " " }
         textLine.startX = absStartX + startX
+        /* 行宽按**有效宽度**算：自然宽减压缩量，余量（含压缩回补）才是可分配空间 */
+        val compressSum = compress?.sum() ?: 0f
+        val residualWidth = visibleWidth - desiredWidth + compressSum
         if (spaceSize > 1) {
-            val residualWidth = visibleWidth - desiredWidth + (compress?.sum() ?: 0f)
-            val d = residualWidth / spaceSize
+            /* 空格对齐：余量只给空格间隙，且跳过被压缩过的空格 */
+            val plan = Justify.plan(
+                gapCount = words.lastIndex,
+                stretchable = { i -> words[i] == " " && (compress?.getOrNull(i) ?: 0f) <= 0f },
+                residual = residualWidth,
+                em = em
+            )
+            val d = if (plan.leftAligned) 0f else plan.extra.firstOrNull { it > 0f } ?: 0f
             textLine.wordSpacing = d
             var x = startX
             for (index in words.indices) {
                 val char = words[index]
                 val cw = textWidths[index] - (compress?.getOrNull(index) ?: 0f)
-                val x1 = if (char == " ") {
-                    if (index != words.lastIndex) (x + cw + d) else (x + cw)
-                } else {
-                    (x + cw)
-                }
+                val extra = if (index != words.lastIndex && char == " ") d else 0f
+                val x1 = x + cw + extra
                 addCharToLine(
                     book, absStartX, textLine, char,
                     x, x1, index + 1 == words.size, srcList,
@@ -1171,21 +1269,24 @@ class TextChapterLayout(
                 )
                 x = x1
             }
+            /* 词间距由 paint 统一施加，无法与"某个被折叠的空格"共存 ⇒ 有压缩就退回逐列绘制 */
+            if (compress != null) textLine.fastDrawSafe = false
         } else {
-            /* A2：行宽按**有效宽度**算——每簇的 advance 减去压缩量，后继簇起点自然左移，
-               最后一个簇减掉的是行尾收进量（墨迹不动，只把声明的行宽收到版心）。
-               余量还给字间隙（否则压出来的空会变成行尾留白）。 */
-            val compressSum = compress?.sum() ?: 0f
-            val residualWidth = visibleWidth - desiredWidth + compressSum
-            val gapCount: Int = words.lastIndex
-            val d = if (gapCount > 0) residualWidth / gapCount else 0f
+            val plan = Justify.plan(
+                gapCount = words.lastIndex,
+                stretchable = { i -> (compress?.getOrNull(i) ?: 0f) <= 0f },
+                residual = residualWidth,
+                em = em
+            )
+            val d = if (plan.leftAligned) 0f else plan.extra.firstOrNull { it > 0f } ?: 0f
             textLine.extraLetterSpacingOffsetX = -d / 2
-            textLine.extraLetterSpacing = d / textPaint.textSize
+            textLine.extraLetterSpacing = d / em
             var x = startX
             for (index in words.indices) {
                 val char = words[index]
                 val cw = textWidths[index] - (compress?.getOrNull(index) ?: 0f)
-                val x1 = if (index != words.lastIndex) (x + cw + d) else (x + cw)
+                val extra = if (index != words.lastIndex) plan.extra[index] else 0f
+                val x1 = x + cw + extra
                 addCharToLine(
                     book, absStartX, textLine, char,
                     x, x1, index + 1 == words.size, srcList,
@@ -1194,7 +1295,8 @@ class TextChapterLayout(
                 x = x1
             }
         }
-        exceed(absStartX, textLine, words)
+        applyRuns(textLine, compress, colOffset)
+        checkLineWidth(textLine, absStartX)
     }
 
     /**
@@ -1216,6 +1318,7 @@ class TextChapterLayout(
         val indentLength = paragraphIndent.length
         var x = startX
         textLine.startX = absStartX + startX
+        val colOffset = textLine.columns.size
         for (index in words.indices) {
             val char = words[index]
             val cw = textWidths[index] - (compress?.getOrNull(index) ?: 0f)
@@ -1226,7 +1329,51 @@ class TextChapterLayout(
                 textLine.indentWidth = x
             }
         }
-        exceed(absStartX, textLine, words)
+        applyRuns(textLine, compress, colOffset)
+        checkLineWidth(textLine, absStartX)
+    }
+
+    /**
+     * 快绘制分段（A5）—— 把"整行等距"拆成"若干段各自等距"。
+     *
+     * 分段条件只有一个：**行中某簇被压缩过**（`compress[i] > 0`，即相邻标点折叠）。
+     * 折叠改变了该簇的 advance，它后面的间隙就成了另一套间距，`drawText` 的单一
+     * letterSpacing 表达不了。行尾收进（只压最后一簇）不产生分段 —— 它不改任何间隙，
+     * 只把行末的声明宽度收到版心，整行仍然等距（A2 保住快路径的判据在这里继续成立）。
+     *
+     * `colOffset` = 正文首列在本行 `columns` 里的下标（首行前面有缩进列）。
+     */
+    private fun applyRuns(textLine: TextLine, compress: FloatArray?, colOffset: Int) {
+        if (compress == null || compress.size < 2) return
+        var boundaries: MutableList<Int>? = null
+        for (i in 0 until compress.size - 1) {
+            if (compress[i] <= 0f) continue
+            if (boundaries == null) {
+                boundaries = ArrayList(4)
+                boundaries.add(0)
+            }
+            boundaries.add(colOffset + i + 1)
+        }
+        val list = boundaries ?: return
+        if (colOffset > 0) list.add(1, colOffset)
+        textLine.runStarts = list.toIntArray()
+    }
+
+    /**
+     * 行宽 tripwire（A5）—— 取代上游 `exceed()` 的**职责②（标记异常）**。
+     *
+     * `exceed()` 原本干两件事：① 整行均缩救溢出；② 置 `exceed=true` 让该行退出快绘制。
+     * A5 之后 ① 由断行期压缩接管（压缩量按簇吸收，墨迹贴齐版心），② 改成按段绘制后不需要了。
+     * 但"溢出"这件事仍然必须能看见：真溢出 = 压缩三档没吸收掉（标点串太长 / 单簇超宽），
+     * 那是**算法问题**，不是绘制问题 —— 所以留在装配期报一条 DEBUG，而不是悄悄均缩。
+     */
+    private fun checkLineWidth(textLine: TextLine, absStartX: Int) {
+        if (!BuildConfig.DEBUG) return
+        val endX = textLine.lineEnd
+        val limit = absStartX + visibleWidth
+        if (endX > limit + 0.5f) {
+            LineBreakProbe.overflow(textLine.text, endX - limit)
+        }
     }
 
     /**
@@ -1255,13 +1402,6 @@ class TextChapterLayout(
                     click = click
                 )
             }
-//            isLineEnd && char == ChapterProvider.reviewChar -> {
-//                ReviewColumn(
-//                    start = absStartX + xStart,
-//                    end = absStartX + xEnd,
-//                    count = 10
-//                )
-//            }
 
             else -> {
                 TextColumn(
@@ -1272,43 +1412,6 @@ class TextChapterLayout(
             }
         }
         textLine.addColumn(column)
-    }
-
-    /**
-     * 超出边界处理（A2：兜底路径）
-     *
-     * 正常情况这里不该被触发——行尾压缩量（折叠 + 收进 + 余量）已经在 [ZhLayout] 里算过、
-     * 并由 addCharsToLine* 按簇减到 advance 上。真触发说明三者不一致（或极端的标点串），
-     * 此时仍用上游的"整行均缩"兜底，但会记 exceed 并打 DEBUG 探针，便于回归时发现。
-     */
-    private fun exceed(absStartX: Int, textLine: TextLine, words: List<String>) {
-        var size = words.size
-        if (size < 2) return
-        val visibleEnd = absStartX + visibleWidth
-        val columns = textLine.columns
-        var offset = 0
-        val endColumn = if (words.last() == " ") {
-            size--
-            offset++
-            columns[columns.lastIndex - 1]
-        } else {
-            columns.last()
-        }
-        val endX = endColumn.end.roundToInt()
-        if (endX > visibleEnd) {
-            textLine.exceed = true
-            if (BuildConfig.DEBUG) {
-                AppLog.putDebug("A2 exceed: overflow=${endX - visibleEnd}px text=${textLine.text}")
-            }
-            val cc = (endX - visibleEnd) / size
-            for (i in 0..<size) {
-                textLine.getColumnReverseAt(i, offset).let {
-                    val py = cc * (size - i)
-                    it.start -= py
-                    it.end -= py
-                }
-            }
-        }
     }
 
     private suspend fun prepareNextPageIfNeed(requestHeight: Float = -1f) {

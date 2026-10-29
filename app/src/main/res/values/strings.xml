@@ -852,6 +852,7 @@
     <string name="reverse_content">Reverse content</string>
     <string name="debug">Debug</string>
     <string name="crash_log">Crash log</string>
+    <string name="layout_mode">Layout engine</string>
     <string name="use_zh_layout">Custom Chinese line feed</string>
     <string name="image_style">Style of Images</string>
     <string name="system_tts">System tts</string>

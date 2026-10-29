@@ -27,11 +27,33 @@ internal object LineBreakProbe {
     private var diffParagraphs = 0
     private var firstSample: String? = null
 
+    /* A5：超过版心的行（压缩三档没吸收掉 ⇒ 算法问题，不是绘制问题） */
+    private var overflowLines = 0
+    private var firstOverflow: String? = null
+
     fun reset() {
         if (!BuildConfig.DEBUG) return
         paragraphs = 0
         diffParagraphs = 0
         firstSample = null
+        overflowLines = 0
+        firstOverflow = null
+    }
+
+    /**
+     * A5：装配后行宽越过版心（`exceed()` 删除后，溢出只能靠这里显形）。
+     *
+     * 判据：**这一行不该超**。合法超宽只有两种，都不走这条路径：
+     * 1. 单簇本身宽过版心（图片占位符 / 超大 emoji）—— 断行期它独占一行，压缩层不处理；
+     * 2. 行尾禁首标点被硬塞（CPS）—— 压缩三档会吸掉，残余 ≤ 0.5em 属已知极限。
+     * 真触发 → 印一行样本（带像素溢出量），配合 `A5 断行不变式` 一起看。
+     */
+    fun overflow(text: String, overflowPx: Float) {
+        if (!BuildConfig.DEBUG) return
+        overflowLines++
+        if (firstOverflow == null) {
+            firstOverflow = "溢出 ${overflowPx.toInt()}px text=${text.take(40)}"
+        }
     }
 
     fun compare(
@@ -78,6 +100,9 @@ internal object LineBreakProbe {
             AppLog.putDebug(
                 "A3 断行差异 $diffParagraphs/$paragraphs 段 | 首例: $firstSample"
             )
+        }
+        if (overflowLines > 0) {
+            AppLog.putDebug("A5 行超宽 $overflowLines 行 | 首例: $firstOverflow")
         }
     }
 }

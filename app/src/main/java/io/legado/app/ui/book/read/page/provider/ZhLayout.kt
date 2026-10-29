@@ -31,7 +31,9 @@ class ZhLayout(
     width: Int,
     words: List<String>,
     widths: List<Float>,
-    indentSize: Int
+    indentSize: Int,
+    /** 悬挂余量上限（em）：双页模式传 0，见 [LineCompressor] 类注释 */
+    private val hangLimitEm: Float = LineCompressor.HANG_EM,
 ) : Layout(text, textPaint, width, Alignment.ALIGN_NORMAL, 0f, 0f) {
     companion object {
         private val cnCharWidthCache = WeakHashMap<Paint, Float>()
@@ -248,7 +250,11 @@ class ZhLayout(
      * 🔴 与 [LineBreaker] 共用同一份 [LineCompressor]，避免"新断行器压 0.4em、旧绘制层压 0.25em"。
      */
     private fun computeCompress(firstIdx: Int, lastIdx: Int, naturalWidth: Float): FloatArray? {
-        return LineCompressor.compress(paintMetrics, firstIdx, lastIdx, naturalWidth, maxWidth)
+        return LineCompressor.compress(
+            paintMetrics, firstIdx, lastIdx, naturalWidth, maxWidth,
+            foldAlways = false,
+            hangLimitEm = hangLimitEm
+        )
     }
 
     /** 该行压缩量（下标 = 行内簇偏移，长度 = 该行簇数）；null = 未压缩 */

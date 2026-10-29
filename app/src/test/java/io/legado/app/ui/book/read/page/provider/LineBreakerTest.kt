@@ -323,7 +323,7 @@ class LineBreakerTest {
         val words = List(2000) { "字" }
         val metrics = metricsOf(words, 20f)
         var ticks = 0
-        LineBreaker(metrics, 9f * 20f) { ticks++ }.breakParagraph(0, words.size)
+        LineBreaker(metrics, 9f * 20f, tick = { ticks++ }).breakParagraph(0, words.size)
         assertEquals(2000 / LineBreaker.TICK_EVERY, ticks)
     }
 

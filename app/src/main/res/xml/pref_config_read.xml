@@ -66,10 +66,13 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
-    <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="false"
-        android:key="useZhLayout"
-        android:title="@string/use_zh_layout"
+    <!-- A6：排版引擎三态。旧的 useZhLayout 开关已由本项取代（旧值不再读取，统一默认精排） -->
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="precise"
+        android:entries="@array/layout_mode_title"
+        android:entryValues="@array/layout_mode_value"
+        android:key="layoutMode"
+        android:title="@string/layout_mode"
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
