@@ -104,8 +104,13 @@ internal class LineBreaker(
                 when {
                     /* 拉丁词/数字串不从中间断（真机 S7：`pneumono…` 被按字母切开，与 StaticLayout 不一致）：
                        退到本行内最后一个词边界，整词下移。整个词在本行开头仍放不下 ⇒ 只能硬拆，落到下面的
-                       NORMAL 分支（否则死循环：lineEnd == lineStart 会被兜底改成 i+1）。 */
-                    metrics.isWordChar(i) && metrics.isWordChar(i - 1) -> {
+                       NORMAL 分支（否则死循环：lineEnd == lineStart 会被兜底改成 i+1）。
+
+                       🔴 下移的**前提是这个词换到一整行能装下**。装不下就没有下移的理由：下移也是拆，
+                       还白扔本行剩余空间（真机 S7 第二轮：45 字母的词在窄版心上 > 版心，
+                       退字后上一行只剩 `【S7】` 四个字，词照样被拆成两行）。
+                       这种情况按 StaticLayout 的做法办：**就地填满本行**，从词中断开。 */
+                    metrics.isWordChar(i) && metrics.isWordChar(i - 1) && wordFitsWholeLine(i, lineStart, end) -> {
                         var ws = i
                         while (ws > lineStart && metrics.isWordChar(ws - 1)) ws--
                         if (ws > lineStart) {
@@ -191,6 +196,26 @@ internal class LineBreaker(
         var end = i
         while (end > lineStart && metrics.isPrePanc(end - 1)) end--
         return end
+    }
+
+    /**
+     * 从 `i` 所在位置往回找到词首，判断「这个词独占一整行能不能放下」。
+     *
+     * 只用来决定"要不要为了整词而白扔本行剩余空间"：
+     * - 放得进 ⇒ 值得下移（整词不被拆，观感正确）；
+     * - 放不进 ⇒ 下移也必然被拆，只会多切一行、还留一片空白 ⇒ 就地断。
+     *
+     * 词跨度是 `[词首, 词尾)`，词尾从 `i` 向后吃满连续词字符（`i` 是"放不下的那个簇"，
+     * 它本身也是词的一部分）。
+     */
+    private fun wordFitsWholeLine(i: Int, lineStart: Int, end: Int): Boolean {
+        var ws = i
+        while (ws > lineStart && metrics.isWordChar(ws - 1)) ws--
+        var we = i
+        while (we < end && metrics.isWordChar(we)) we++
+        var w = 0f
+        for (m in ws until we) w += metrics.advance(m)
+        return w <= maxWidth + EPS
     }
 
     private fun buildBox(start: Int, end: Int, natural: Float): LineBox {

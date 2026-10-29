@@ -364,6 +364,29 @@ class LineBreakerTest {
         assertOk("整词下移", metrics, maxWidth, boxes)
     }
 
+    /**
+     * 词比整行还长 ⇒ **不许为了整词白扔本行空间**（真机 S7 第二轮）：
+     * 退字后上一行只剩前缀、词还是被拆，等于多切一行 + 一片空白。
+     * 正确做法与 StaticLayout 一致：就地填满本行，从词中断开。
+     */
+    @Test
+    fun latinWordWiderThanLine_fillsCurrentLine() {
+        val prefix = List(3) { "字" }
+        val word = "a".repeat(30)
+        val words = prefix + word.map { it.toString() }
+        val em = 20f
+        val adv = FloatArray(words.size) { i -> if (i < 3) em else 0.55f * em }
+        val metrics = FakeMetrics(words, em, adv, (3 until words.size).toSet())
+        val maxWidth = 10f * em
+        val boxes = LineBreaker(metrics, maxWidth).breakParagraph(0, words.size)
+        /* 3 汉字 + 12 字母 = 9.6em 装得下，第 13 个字母 10.15em 装不下 */
+        assertEquals("第一行必须填满（3 汉字 + 12 字母）", 15, boxes[0].clusterEnd)
+        assertEquals("字符守恒", words.size, boxes.last().clusterEnd)
+        /* 剩 18 字母 = 9.9em 一站装完 ⇒ 共 2 行（退字方案会是 3 行：前缀一行 + 词被拆两行） */
+        assertEquals("两行装完（退字方案会多切一行）", 2, boxes.size)
+        assertOk("超长词填满", metrics, maxWidth, boxes)
+    }
+
     /** 词比整行还长 ⇒ 只能硬拆，但必须保证每行非空、不死循环 */
     @Test
     fun latinWordWiderThanLine_stillBreaks() {
