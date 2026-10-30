@@ -693,6 +693,19 @@ class EpubFile(var book: Book) {
         }
     }
 
+    /**
+     * 目录树 → 扁平章节列表（P3-0c 起保留层级）。
+     *
+     * EPUB 的 nav/ncx 是一棵树（卷 → 章 → 节），而 [BookChapter] 的模型是**一条扁平列表**
+     * （正文要顺序翻页，不能真的嵌套）。所以层级只能作为**附加信息**带下来：
+     * 用 `variable["tocLevel"]` 存深度，目录 UI 靠它缩进。
+     *
+     * 🔴 为什么不给 `BookChapter` 加一个 `level` 列：那需要 Room 迁移 + 老库升级路径，
+     * 而 `variable` 是现成的 String→JSON 容器（`nextUrl` 已经存在里面），
+     * 加一个键零成本、老数据缺这个键就是 0 级，天然向后兼容。
+     *
+     * 深度为 0 的章节**不写**这个键：绝大多数书只有一层目录，不该为它们多存一份 JSON。
+     */
     private fun parseMenu(
         chapterList: ArrayList<BookChapter>,
         refs: List<TOCReference>?,
@@ -705,6 +718,7 @@ class EpubFile(var book: Book) {
                 chapter.title = ref.title
                 chapter.url = ref.completeHref
                 chapter.startFragmentId = ref.fragmentId
+                if (level > 0) chapter.putVariable(BookChapter.TOC_LEVEL_KEY, level.toString())
                 chapterList.lastOrNull()?.endFragmentId = chapter.startFragmentId
                 chapterList.lastOrNull()?.putVariable("nextUrl", chapter.url)
                 chapterList.add(chapter)

@@ -89,6 +89,21 @@ data class BookChapter(
         appDb.bookChapterDao.update(this)
     }
 
+    companion object {
+        /**
+         * 目录层级（EPUB nav/ncx 的深度），存在 [variable] 里而不是加一列。
+         *
+         * 加列要走 Room 迁移 + 老库升级；而 `variable` 本来就是 String→JSON 的通用容器
+         * （`nextUrl` 已经在里面），多一个键零成本。老数据没有这个键 ⇒ 0 级，
+         * 正好是「扁平目录」的语义，天然向后兼容。
+         */
+        const val TOC_LEVEL_KEY = "tocLevel"
+
+        /** 读层级，0 = 顶层（键不存在也返回 0） */
+        fun tocLevelOf(chapter: BookChapter): Int =
+            chapter.getVariable(TOC_LEVEL_KEY)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+    }
+
     @Ignore
     @IgnoredOnParcel
     var titleMD5: String? = null

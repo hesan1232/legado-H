@@ -225,9 +225,9 @@ class TextChapterLayout(
      * 三道门都过了才返回非空，任一不过就返回 null 走压平路径：
      * 1. 上层已注入（[BookContent.structured]，留给预热场景）；
      * 2. 灰度开关 `ReadBookConfig.useStructuredEpub` 打开；
-     * 3. 当前是精排模式 + 本书是 EPUB。
+     * 3. 当前是精排模式 + **有结构化数据源**（EPUB 的 zip，或书源采到的 `.rh`）。
      *
-     * 🔴 本方法会**阻塞 IO**（读缓存文件，未命中时还要解压 zip 算一遍），
+     * 🔴 本方法会**阻塞 IO**（读缓存文件，未命中时还要解压 zip / 读 `.rh` 算一遍），
      * 只能从排版协程调用 —— [getTextChapter] 运行在 `executeContext = IO` 里。
      */
     private fun resolveStructuredParagraphs(
@@ -237,7 +237,10 @@ class TextChapterLayout(
         content.structured?.let { return dropDuplicatedTitle(it, displayTitle) }
         if (!ReadBookConfig.useStructuredEpub) return null
         if (layoutMode != LayoutMode.PRECISE) return null
-        if (!book.isEpub) return null
+        /* P3-0b：门禁从「必须是 EPUB」放宽成「有结构化数据源」。
+         * 书源靠 `.rh` 旁路，没有就老实走压平 —— [StructuredContentLoader] 内部
+         * 还会再判一次，这里提前短路只是省一次调用。 */
+        if (!book.isEpub && !BookHelp.hasRawContent(book, bookChapter)) return null
         val paragraphs = StructuredContentLoader.load(
             book = book,
             chapter = bookChapter,
@@ -1383,8 +1386,19 @@ class TextChapterLayout(
          * 会破坏「text 只含正文」的守恒前提），所以按自然尺寸单独占一行 —— 至少不丢图，
          * 但**不加段距**，否则一段里三个图标会拉开一整屏。归 P3 补行内图后彻底对齐。 */
         val isIcon = size.width in 1 until 80 && size.height in 1 until 80
-        val singleStyle = imageStyle.equals(Book.imgStyleSingle, true)
-        val fullStyle = imageStyle.equals(Book.imgStyleFull, true)
+        /* 🔴 书籍语义优先，阅读器设置只兜底。
+         *
+         * 以前这里 `imageStyle == 单图` 是无条件参与的，后果很具体：
+         * 用户在阅读界面把「图片样式」设成**单图**之后，书里**每一张**插图（包括正文
+         * 段落间的小插图）都被判成独占页 ⇒ 图前换页、图后换页，正文被切成两半，
+         * 表现为「图片直接导致章节内容重开一页」。
+         *
+         * 判据：书自己声明了语义（`duokan-image-single` / `-gallery-cell` /
+         * `-page-fullscreen` / `duokan-bleed`）就听书的；只有 `PLAIN`（书没声明）时
+         * 才让阅读器的「单图/全宽」生效 —— 那时用户设置是唯一的意图来源。 */
+        val kindOwnsLayout = kind != EpubImageKind.PLAIN
+        val singleStyle = !kindOwnsLayout && imageStyle.equals(Book.imgStyleSingle, true)
+        val fullStyle = !kindOwnsLayout && imageStyle.equals(Book.imgStyleFull, true)
         val ownPage = kind.needsOwnPage || bleed != 0 || singleStyle
 
         val bleedLeft = (bleed and EpubDuokanCompat.EDGE_LEFT) != 0

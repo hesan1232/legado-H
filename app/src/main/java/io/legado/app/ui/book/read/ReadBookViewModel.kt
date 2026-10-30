@@ -410,8 +410,8 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex)
                 ?.let { chapter ->
                     BookHelp.saveText(book, chapter, content)
-                    // P3-0a：手工改过的正文与 `.rh` 里的 DOM 不再对应，删掉让精排降级
-                    BookHelp.delRawContent(book, chapter)
+                    // P3-0b：HTML 内容顺手采成 raw，纯文本则让精排降级
+                    BookHelp.syncRawAfterEdit(book, chapter, content)
                     ReadBook.loadContent(ReadBook.durChapterIndex, resetPageOffset = false)
                 }
         }

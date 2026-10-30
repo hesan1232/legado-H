@@ -25,6 +25,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
+/** 多级目录每一级的缩进（dp）。14dp 约一个字宽，两级之后仍能一眼看出层次 */
+private const val TOC_INDENT_DP = 14
+
 class ChapterListAdapter(context: Context, val callback: Callback) :
     DiffRecyclerAdapter<BookChapter, ItemChapterListBinding>(context) {
 
@@ -135,6 +138,23 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
                     tvChapterName.setTextColor(context.getCompatColor(R.color.primaryText))
                 }
                 tvChapterName.text = getDisplayTitle(item)
+                /* 多级目录缩进（P3-0c）。层级存在 `variable["tocLevel"]` 里，
+                 * 0 = 顶层。基线 padding 存在 view 的 tag 上 —— 这里会被 RecyclerView
+                 * 反复调用，用 adapter 级变量会把上一个 holder 的缩进带过来。 */
+                val basePad = (tvChapterName.tag as? Int) ?: tvChapterName.paddingStart
+                    .also { tvChapterName.tag = it }
+                val level = BookChapter.tocLevelOf(item)
+                val pad = if (level > 0) {
+                    basePad + (level * TOC_INDENT_DP * context.resources.displayMetrics.density).toInt()
+                } else {
+                    basePad
+                }
+                tvChapterName.setPaddingRelative(
+                    pad,
+                    tvChapterName.paddingTop,
+                    tvChapterName.paddingEnd,
+                    tvChapterName.paddingBottom
+                )
                 if (item.isVolume) {
                     //卷名，如第一卷 突出显示
                     tvChapterItem.setBackgroundColor(context.getCompatColor(R.color.btn_bg_press))

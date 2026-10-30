@@ -402,6 +402,9 @@ class BookSourceEditActivity :
             add(EditEntity("webJs", cr.webJs, R.string.rule_web_js))
             add(EditEntity("payAction", cr.payAction, R.string.rule_pay_action))
             add(EditEntity("callBackJs", cr.callBackJs, R.string.rule_call_back))
+            /* P3-0b：书源级样式表。追加在原始 HTML 末尾，同特异度时压过站点内联样式，
+             * 只在「按书籍样式排版」打开且这一章采到原始 HTML 时生效。 */
+            add(EditEntity("css", cr.css, R.string.rule_content_css))
         }
         // 段评
 //        val rr = bs.getReviewRule()
@@ -597,6 +600,8 @@ class BookSourceEditActivity :
                 "imageDecode" -> contentRule.imageDecode = it.value
                 "payAction" -> contentRule.payAction = it.value
                 "callBackJs" -> contentRule.callBackJs = it.value
+                // P3-0b：样式表是原样 CSS，不能过 `ruleComplete`（那是给规则补 {{}} 的）
+                "css" -> contentRule.css = it.value
             }
         }
 //        reviewEntities.forEach {

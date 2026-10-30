@@ -31,7 +31,12 @@ object StructuredContentLoader {
         defaultAlign: EpubParaAlign,
         layoutSource: EpubLayoutSource
     ): List<EpubParagraph>? {
-        if (!book.isEpub) return null
+        /* 数据源门禁（P3-0b 从「必须是 EPUB」放宽）：
+         * - EPUB：正文就在 zip 里，随时能算；
+         * - 书源：只有 P3-0a 采到过 `.rh` 才有原料，没有就老实走压平路径。
+         * 用 `hasRawContent` 而不是 `getRawContent`：门禁只想知道「有没有」，
+         * 别为了判一下存在性就把整章几百 KB 读进内存。 */
+        if (!book.isEpub && !BookHelp.hasRawContent(book, chapter)) return null
         if (baseTextSizePx <= 0f) return null
         return runCatching {
             val bucket = EpubStructuredContent.cacheSuffix(
@@ -39,6 +44,8 @@ object StructuredContentLoader {
                 /* 「删除注音」直接改 builder 的输入（`<rt>/<rp>` 删不删），产出文本不同 ⇒
                  * 必须进桶。否则改这个设置后仍命中旧桶，表现为「设置了没反应」。 */
                 delRuby = book.getDelTag(Book.rubyTag)
+            ) + if (book.isEpub) "" else SourceStructuredLoader.cssCacheTag(
+                SourceStructuredLoader.sourceCssOf(book)
             )
 
             // ⓪ 进程内 LRU：翻回读过的章节不必再读文件 + 反序列化
@@ -53,11 +60,18 @@ object StructuredContentLoader {
                 }
             }
 
-            // ② 从 zip 现算
-            val built = EpubFile.getStructuredContent(
-                book, chapter, baseTextSizePx, baseTextColor,
-                defaultIndentEm, defaultAlign, layoutSource
-            ) ?: return null
+            // ② 现算：EPUB 解 zip，书源读 `.rh`
+            val built = if (book.isEpub) {
+                EpubFile.getStructuredContent(
+                    book, chapter, baseTextSizePx, baseTextColor,
+                    defaultIndentEm, defaultAlign, layoutSource
+                )
+            } else {
+                SourceStructuredLoader.build(
+                    book, chapter, baseTextSizePx, baseTextColor,
+                    defaultIndentEm, defaultAlign, layoutSource
+                )
+            } ?: return null
             if (built.isEmpty()) return null
             EpubParagraphCache.put(book.bookUrl, chapter.url, bucket, built)
 

@@ -441,6 +441,7 @@
     <string name="rule_replace_regex">Replace regex(replaceRegex)</string>
     <string name="rule_image_style">Image style(imageStyle)</string>
     <string name="rule_pay_action">Pay action(payAction)</string>
+    <string name="rule_content_css">Book style CSS(css)</string>
 
     <string name="source_icon">Source icon(sourceIcon)</string>
     <string name="r_articles">Rule articles(ruleArticles)</string>

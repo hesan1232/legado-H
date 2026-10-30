@@ -271,22 +271,36 @@ object BookHelp {
                 book.getFolderName(),
                 bookChapter.getFileName(RAW_SUFFIX)
             ).writeText(raw)
-            /* Debug 版留一行摘要：真机验「这个书源到底有没有值得吃的 CSS」只能靠它 ——
-             * 打开开关读几章，logcat 里就能看出这一章有几个 `<style>`、多少 `class=`。
-             * Release 版被 `BuildConfig.DEBUG` 挡住，不产生任何日志。 */
-            if (BuildConfig.DEBUG) {
-                // 不用 split/windowed：100KB 的章节会造出十万个临时字符串
-                fun count(needle: String) = raw.indices.count { raw.startsWith(needle, it) }
-                AppLog.putDebug(
-                    "原始HTML ${book.name}/${bookChapter.title} ${raw.length}B" +
-                        " style=${count("<style")} class=${count("class=")}"
-                )
-            }
+            /* 一行摘要：真机验「这个源到底有没有值得吃的 CSS」只能靠它。
+             *
+             * 🔴 不要套 `BuildConfig.DEBUG`。之前套了，结果是 release 包上**一条都没有** ——
+             * 用户装的就是 release，于是「验证采集」这件事在真机上根本无从下手。
+             * `putDebug` 自己受 `recordLog` 控制，默认不写、开了才写，本来就够安全。 */
+            // 不用 split/windowed：100KB 的章节会造出十万个临时字符串
+            fun count(needle: String) = raw.indices.count { raw.startsWith(needle, it) }
+            AppLog.putDebug(
+                "原始HTML ${book.name}/${bookChapter.title} ${raw.length}B" +
+                    " style=${count("<style")} class=${count("class=")}"
+            )
         }.onFailure {
             // 采不到 raw 只是精排降级，不能影响这次阅读
             AppLog.put("保存原始正文失败 ${book.name} ${bookChapter.title}", it)
         }
     }
+
+    /**
+     * 这一章有没有原始 HTML（P3-0b 的数据源门禁）。
+     *
+     * 只判文件存在、不读内容：结构化加载入口每章都会问一次，为了一次存在性判断
+     * 把整章几百 KB 读进内存不值得。`saveRawContent` 在 raw 为空时直接不写文件，
+     * 所以「文件存在」等价于「有一份非空 raw」。
+     */
+    fun hasRawContent(book: Book, bookChapter: BookChapter): Boolean =
+        downloadDir.getFile(
+            cacheFolderName,
+            book.getFolderName(),
+            bookChapter.getFileName(RAW_SUFFIX)
+        ).exists()
 
     fun getRawContent(book: Book, bookChapter: BookChapter): String? {
         val file = downloadDir.getFile(
@@ -305,6 +319,29 @@ object BookHelp {
                 book.getFolderName(),
                 bookChapter.getFileName(RAW_SUFFIX)
             ).delete()
+        }
+    }
+
+    /**
+     * 手改正文后同步 raw（P3-0b）。
+     *
+     * 压平文本与 DOM 是两份数据，默认必须同生同死 —— 所以手改之后一律删 raw，
+     * 让精排退化成压平路径（否则会出现「上半章有样式、下半章没有」的章节）。
+     *
+     * 但用户贴进来的内容**本身就是 HTML** 时（`<p>` / `<div>` / `<style>`…），
+     * 它恰好就是作者意图的 DOM，采下来当 raw 比删掉更对。这也让
+     * 「编辑正文 → 贴一段带样式的 HTML → 保存」成为一条可用的精排测试通路，
+     * 不必依赖某个真实书源。
+     *
+     * 判据用 [RawContentStore.looksLikeHtml]，与抓取路径同一个闸 —— 那里拦的是
+     * 「JSON API 返回的纯文本灌进 Jsoup 会塌成一段」，这里拦的是同一件事。
+     */
+    fun syncRawAfterEdit(book: Book, bookChapter: BookChapter, editedContent: String) {
+        if (RawContentStore.looksLikeHtml(editedContent)) {
+            val raw = RawContentStore.normalize(editedContent, bookChapter.url) ?: editedContent
+            saveRawContent(book, bookChapter, raw)
+        } else {
+            delRawContent(book, bookChapter)
         }
     }
 
