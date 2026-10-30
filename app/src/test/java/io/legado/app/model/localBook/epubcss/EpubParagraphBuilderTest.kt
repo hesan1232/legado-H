@@ -144,12 +144,23 @@ class EpubParagraphBuilderTest {
 
     @Test
     fun img_becomesOwnParagraph() {
+        /* P4-5 改变了这条断言：夹在**文字中间**的图不再断成三段。
+         *
+         * 原实现（`前` / IMAGE / `后`）在多看书里表现为「句子里凭空多一整行图片」，
+         * 而这类 `<p>文字<img>文字</p>` 的图标本来就是行内的。现在它占一个占位字符
+         * 随文字断行，`src` 记进 `imageSrcs`。
+         *
+         * 「独立成段」仍然存在，判据是**没有相邻文字** —— 见
+         * [imageParagraph_hasNoText]（裸 `<img>`）与 [plainImage_noDuokanClasses_staysPlain]
+         * （`<div><img></div>`）。 */
         val paras = build("<p>前<img src=\"a.jpg\"/>后</p>")
-        assertEquals(3, paras.size)
-        assertEquals("前", paras[0].text)
-        assertEquals(EpubParaType.IMAGE, paras[1].type)
-        assertEquals("a.jpg", paras[1].imageSrc)
-        assertEquals("后", paras[2].text)
+        assertEquals(1, paras.size)
+        assertEquals(
+            "前${EpubParagraph.INLINE_IMAGE_PLACEHOLDER}后",
+            paras[0].text
+        )
+        assertEquals(listOf("a.jpg"), paras[0].imageSrcs)
+        assertEquals(EpubParaType.BODY, paras[0].type)
     }
 
     @Test

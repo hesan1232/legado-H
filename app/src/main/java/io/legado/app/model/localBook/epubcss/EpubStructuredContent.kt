@@ -38,10 +38,11 @@ import java.net.URLEncoder
  * （老缓存直接读不出来 = 命中不到，自动重算，正是我们要的）。
  * P4-1 新增可选的 `B|` 行（段落盒子）⇒ 版本 `#EPUBP2` → `#EPUBP3`。
  * P4-3 新增可选的 `F|` 行（绕排障碍 / 首字下沉）⇒ 版本 `#EPUBP3` → `#EPUBP4`。
+ * P4-5 新增可选的 `I|` 行（行内图 src，与正文占位字符一一对应）⇒ `#EPUBP4` → `#EPUBP5`。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP4"
+    const val HEADER = "#EPUBP5"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -62,6 +63,17 @@ object EpubStructuredContent {
      * 字段：`F|side|img|letter|letterSizePx|letterRows|widthPx|heightPx|widthPercent`
      */
     private const val KIND_FLOAT = "F"
+
+    /**
+     * 行内图行（P4-5），紧跟 `F|` 行之后，**一段最多一行**。
+     *
+     * 字段：`I|src1|src2|...`（每个 src 单独 URL 编码），顺序与正文里的占位字符一致。
+     *
+     * 为什么合成一行而不是一图一行：一段里的行内图通常 1~3 个（图标），
+     * 一条 `I|` 行只多 3 字节，比每图一行省得多；而且"顺序"本身就是全部语义，
+     * 拆行反而要额外记先后。
+     */
+    private const val KIND_INLINE_IMG = "I"
 
     /** 编码后的第一行之后必须跟一行 `#base=`，用于诊断「缓存是不是按另一个字号算的」 */
     private const val BASE_PREFIX = "#base="
@@ -142,6 +154,14 @@ object EpubStructuredContent {
                     .append(float.widthPercent.num())
                     .append('\n')
             }
+            /* P4-5：行内图。整个列表合成一行，`src` 各自编码。 */
+            if (paragraph.imageSrcs.isNotEmpty()) {
+                sb.append(KIND_INLINE_IMG)
+                paragraph.imageSrcs.forEach { src ->
+                    sb.append('|').append(src.enc())
+                }
+                sb.append('\n')
+            }
         }
         return sb.toString()
     }
@@ -188,7 +208,15 @@ object EpubStructuredContent {
                 parseFloat(lines[i])?.let { floats += it }
                 i++
             }
-            parseParagraph(fields, text, runs, box, floats)?.let { result += it }
+            // P4-5：行内图，最多一行（顺序即语义）
+            var imageSrcs: List<String> = emptyList()
+            if (i < lines.size && lines[i].startsWith("$KIND_INLINE_IMG|")) {
+                imageSrcs = lines[i].split('|').drop(1)
+                    .mapNotNull { it.dec() }
+                    .filter { it.isNotEmpty() }
+                i++
+            }
+            parseParagraph(fields, text, runs, box, floats, imageSrcs)?.let { result += it }
         }
         return result
     }
@@ -198,7 +226,8 @@ object EpubStructuredContent {
         text: String,
         runs: List<EpubRun>,
         box: EpubBox?,
-        floats: List<EpubFloat>
+        floats: List<EpubFloat>,
+        imageSrcs: List<String> = emptyList()
     ): EpubParagraph? {
         // fields[0] == "P"，之后 11 个字段（P2-7 起 15 个）
         if (fields.size < 16) return null
@@ -231,7 +260,8 @@ object EpubStructuredContent {
                 text = text,
                 runs = runs,
                 box = box,
-                floats = floats
+                floats = floats,
+                imageSrcs = imageSrcs
             )
         }.getOrNull()
     }

@@ -120,6 +120,14 @@ class EpubParagraphBuilder(
      */
     private val pendingFloats = ArrayList<EpubFloat>()
 
+    /**
+     * 当前正在累积的段落里，行内图的 href（P4-5），顺序 = 占位符出现顺序。
+     *
+     * 与 [chars] 同步：往 `chars` 塞一个 [EpubParagraph.INLINE_IMAGE_PLACEHOLDER]，
+     * 这里就 `add` 一个 src。[flush] 时整体交给段落并清空。
+     */
+    private val inlineImages = ArrayList<String>()
+
     /** 全书 `::first-letter` 规则（[EpubStyleComputer.matchRules] 会跳过它们，这里单独用） */
     private var firstLetterRules: List<EpubCss.Rule> = emptyList()
 
@@ -151,6 +159,7 @@ class EpubParagraphBuilder(
         charStyles.clear()
         stack.clear()
         pendingFloats.clear()
+        inlineImages.clear()
 
         val rules = computer.collectRules(root, baseHref)
         firstLetterRules = rules.filter { it.firstLetter }
@@ -195,6 +204,12 @@ class EpubParagraphBuilder(
                  * 归属「正在累积的这一段」（若此刻没有累积文本，就顺延到下一段）。 */
                 if (style.isFloating) {
                     floatOfImage(element, style)?.let { pendingFloats += it }
+                    return
+                }
+                /* P4-5：**行内图**同理不打断段落，而是占一个字符位随文字断行。
+                 * 判据见 [isInlineImage]：前后任一侧有正文 ⇒ 行内；孤立成块 ⇒ 走 IMAGE 段。 */
+                if (isInlineImage(element, style)) {
+                    addInlineImage(element, style, link)
                     return
                 }
                 flush()
@@ -424,6 +439,67 @@ class EpubParagraphBuilder(
      * 图注/图题的居中与零缩进不在这里做 —— 那是 [EpubDuokanCompat] 的合成样式负责的，
      * 于是「书里自己写了 `.duokan-image-subtitle{font-size:14px}`」时仍以书为准。
      */
+    /**
+     * 行内图判定（P4-5）。
+     *
+     * ## 为什么不能「非浮动即独立图」
+     *
+     * `<p>她说<img src="note.png">然后走了</p>` 在多看书里是**图标嵌在句中**的写法
+     * （音乐符号、装饰符、脚注小喇叭）。原实现把它断成「文字段 + IMAGE 段 + 文字段」，
+     * 表现是句子里多出一整行图片，读起来像断句错误。
+     *
+     * ## 判据（宁可少判，不可错判）
+     *
+     * 1. 作者显式给了**非行内**的 `display`（`block`/`flex`/`grid`…）⇒ 尊重作者，独立图；
+     * 2. 本段已累积正文 ⇒ 行内（图在文字中间）；
+     * 3. 图在段首，但同一父节点里后面还有正文 ⇒ 行内（`<p><img>文字</p>`）；
+     * 4. 其余（只有图、后面是块级元素或什么都没有）⇒ 独立图。
+     *
+     * 🔴 第 3 条只看**同一父节点内**的后续兄弟：`<figure><img><figcaption>说明</figcaption></figure>`
+     * 里 figcaption 是块级元素，会在这里被挡掉 ⇒ 图仍是独立图 + 图注，不会把插图缩成图标。
+     */
+    private fun isInlineImage(element: Element, style: EpubComputedStyle): Boolean {
+        val display = style.rawDeclarations["display"]?.value?.trim()?.lowercase(Locale.ROOT)
+        if (display != null && display !in inlineDisplays) return false
+        if (chars.isNotBlank()) return true
+        return hasTextAfter(element)
+    }
+
+    /**
+     * 同一父节点内、本元素之后是否还有**行内**正文。
+     *
+     * 遇到块级元素就停：块级兄弟意味着这个图自成一块（图注、下一段），
+     * 再往后的文字不该被算作「同一行里的文本」。
+     */
+    private fun hasTextAfter(element: Element): Boolean {
+        var node = element.nextSibling() ?: return false
+        while (true) {
+            when (node) {
+                is TextNode -> if (node.text().isNotBlank()) return true
+                is Element -> {
+                    if (node.normalName() !in EpubInlineTags.names) return false
+                    if (node.text().isNotBlank()) return true
+                }
+                else -> Unit
+            }
+            node = node.nextSibling() ?: return false
+        }
+    }
+
+    /**
+     * 行内图：往正文塞一个占位字符，把 src 记进 [inlineImages]。
+     *
+     * 🔴 两件事必须**成对**：少了字符，图会无声消失（排版层只认字符）；
+     * 少了 src，那个占位符会被当成一个汉字排出来（真的多一个字）。
+     * 所以先判 src 再一起提交，任何一步失败就两步都不做。
+     */
+    private fun addInlineImage(element: Element, style: EpubComputedStyle, link: String?) {
+        val src = element.attr("src").trim()
+        if (src.isEmpty()) return
+        inlineImages += src
+        appendText(EpubParagraph.INLINE_IMAGE_PLACEHOLDER, style, link)
+    }
+
     private fun addImage(element: Element, style: EpubComputedStyle) {
         val src = element.attr("src").trim()
         if (src.isEmpty()) return
@@ -521,6 +597,9 @@ class EpubParagraphBuilder(
              * 表现正是「css 在、class 在，就是不绕排」。
              *
              * 浮动图只在 [build] 收尾时还没有任何段落可挂，才算真的无处可去。 */
+            /* 行内图的 src 必须跟着一起丢：`chars` 已经清空，占位符不在了，
+             * 留着 src 会让**下一段**的第一个占位符取到这一段的图（静默错位）。 */
+            inlineImages.clear()
             return
         }
 
@@ -534,8 +613,11 @@ class EpubParagraphBuilder(
             val firstCp = text.codePointAt(0)
             val letterLen = Character.charCount(firstCp)
             /* 单字段落不摘：摘完就没有正文了，排版层没有可绕排的行，
-             * 最后会剩一个「只有大字没有段落」的空壳。 */
-            if (text.length > letterLen) {
+             * 最后会剩一个「只有大字没有段落」的空壳。
+             *
+             * 🔴 首字符是行内图占位符时也不摘（P4-5）：占位符不是字，摘出去会被
+             * 当成首字放大成一尊巨大的图片。这种段落就当没有首字下沉。 */
+            if (text.length > letterLen && firstCp != EpubParagraph.INLINE_IMAGE_PLACEHOLDER_CHAR.code) {
                 floats += EpubFloat(
                     side = EpubFloatSide.Left,
                     letter = text.substring(0, letterLen),
@@ -629,8 +711,12 @@ class EpubParagraphBuilder(
              * 这里不再乘 `sizeScale`（乘了会二次缩放，块边距比书里写的大一圈）。 */
             box = EpubBox.of(style),
             /* P4-3：绕排障碍（图片绕排 / 首字下沉）。 */
-            floats = floats
+            floats = floats,
+            /* P4-5：行内图。（`toList` 而非直接给引用：`inlineImages` 会被复用清空，
+             * 直接把同一个 ArrayList 交出去，段落手里的列表会跟着变空。） */
+            imageSrcs = if (inlineImages.isEmpty()) emptyList() else inlineImages.toList()
         )
+        inlineImages.clear()
     }
 
     /**
@@ -753,5 +839,15 @@ class EpubParagraphBuilder(
             cp in 0xF900..0xFAFF ||      // CJK 兼容表意
             cp in 0xFE30..0xFE4F ||      // CJK 兼容形式
             cp in 0xFF00..0xFFEF         // 全角/半角形式（含全角标点）
+    }
+
+    private companion object {
+        /**
+         * 仍算「行内」的 `display` 取值（P4-5）。
+         *
+         * `inline`/`inline-block`/`inline-flex` 之外的一切显式声明都当成块级处理：
+         * 作者写 `display:block` 就是要求这张图另起一块，行内化会直接违背意图。
+         */
+        val inlineDisplays = setOf("inline", "inline-block", "inline-flex")
     }
 }

@@ -10,8 +10,8 @@ package io.legado.app.model.localBook.epubcss
  * | | 压平路径（`HtmlFormatter.formatKeepImg`） | 结构化路径 |
  * |---|---|---|
  * | 缩进 | 每个 `\n` 后插 `　　` | [EpubParagraph.indentEm]，排版时再拼 |
- * | `<img>` | 保留成 `<img src>` 标签 | 独立 `IMAGE` 段（text 为空） |
- * | 内联图 | 与前后文同一段 | 前后断成三段 |
+ * | `<img>`（独立） | 保留成 `<img src>` 标签 | 独立 `IMAGE` 段（text 为空） |
+ * | `<img>`（行内） | 保留成 `<img src>` 标签 | 占位字符 `袮`（P4-5） |
  * | `<br>` | `\n` | `\n`（`hardBreak`） |
  * | 注音（开了「删除注音」时） | 保留 `<rt>` 文本 | 删掉 `<rt>` |
  *
@@ -19,10 +19,10 @@ package io.legado.app.model.localBook.epubcss
  *
  * 🔴 **硬判据**：两侧的「非空白字符序列」完全一致 —— 一个不差、顺序不变。
  * 这是搜索命中、TTS 偏移、进度定位全部依赖的东西；缩进空格与段边界都是排版产物，
- * 不参与这条判据。
+ * 不参与这条判据。行内图的占位字符两侧也都剔除（压平侧剥标签、结构化侧剥占位符）。
  *
- * 🔵 **软诊断**：段数差异。内联图（`<img>` 夹在两段文字中间）会让结构化侧多断一段，
- * 属已知差异，只记进日志供人工判断。
+ * 🔵 **软诊断**：段数差异。内联图若被误判成独立图会让结构化侧多断一段，
+ * 属可疑信号，只记进日志供人工判断。
  *
  * 但段数**变少**是可疑的：结构化只会把东西切得更碎（内联图、`<br>`），
  * 不会把两段合成一段。所以 [Report.blockDelta] < 0 单列为 [Report.Level.NOTICE] ——
@@ -195,7 +195,10 @@ object EpubConservation {
         while (i < s.length) {
             val cp = s.codePointAt(i)
             i += Character.charCount(cp)
-            if (isLayoutSpace(cp)) continue
+            /* P4-5：行内图占位符不是正文，压平侧对应的 `<img>` 标签已被
+             * [stripImgTags] 剥掉 ⇒ 这里也必须跳过，否则每张行内图都会
+             * 让结构化侧"多一个字"，报出来的全是假差异。 */
+            if (isLayoutSpace(cp) || cp == EpubParagraph.INLINE_IMAGE_PLACEHOLDER_CHAR.code) continue
             out[k++] = cp
         }
         return if (k == out.size) out else out.copyOf(k)

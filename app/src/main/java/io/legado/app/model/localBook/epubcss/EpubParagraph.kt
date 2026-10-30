@@ -68,7 +68,18 @@ data class EpubParagraph(
      * 🔴 首字下沉的字符**已经从 [text] 里摘掉**，放在 [EpubFloat.letter] 里。
      * 需要「文档全文」时用 [fullText]，不要用 [text] —— 否则搜索/守恒会少一个字。
      */
-    val floats: List<EpubFloat> = emptyList()
+    val floats: List<EpubFloat> = emptyList(),
+    /**
+     * 行内图（P4-5）：本段 `text` 里每一个 [INLINE_IMAGE_PLACEHOLDER] 对应的图片 href。
+     *
+     * 顺序与占位符出现顺序**严格一致** —— 排版层是「遇到占位符就从队头取一个」，
+     * 顺序错了会让两张图标互相换位置（且不会有任何报错）。
+     *
+     * 与 [EpubParaType.IMAGE] 的分工：
+     * - 独立图（`<div><img></div>`、`<figure><img><figcaption>`）走 `IMAGE` 段，独占一行；
+     * - **夹在文字中间**的图（`<p>文字<img>文字</p>`）走这里，占据一个字符位随文字断行。
+     */
+    val imageSrcs: List<String> = emptyList()
 ) {
 
     /** 本段被摘出来单独绘制的前置字符（目前只有首字下沉，按顺序拼接） */
@@ -104,6 +115,29 @@ data class EpubParagraph(
 
     /** 图题/图注（跟随图片，不参与正文段距） */
     val isCaption: Boolean get() = role != EpubParaRole.BODY_TEXT
+
+    /** 本段是否含行内图（排版层据此把 `srcList` 传下去） */
+    val hasInlineImage: Boolean get() = imageSrcs.isNotEmpty()
+
+    companion object {
+        /**
+         * 行内图占位字符（U+88AE「袮」）。
+         *
+         * 排版层的「一行」是等距列模型，行内图必须有**宽度**才能参与断行 ⇒ 只能往正文里
+         * 塞一个占位字符，再由 `addCharToLine` 把它换成 `ImageColumn`。
+         *
+         * 🔴 必须与 UI 层 `ChapterProvider.srcReplaceStr` 完全一致：压平路径用它做同一件事，
+         * 而 `CharClass.CjkSpacing` 靠这个码点跳过中西文间距（给占位符加 0.25em 会让
+         * 图片列宽与真实绘制宽度差出一截）。单测 `EpubInlineImageTest` 里有一条断言锁这个等式。
+         *
+         * 选 U+88AE 的理由是它**不存在于任何常用汉字表**，正文里几乎不可能自然出现 ——
+         * 「正文里本来就有这个字」是这套方案唯一的已知假阳性。
+         */
+        const val INLINE_IMAGE_PLACEHOLDER = "\u88AE"
+
+        /** 同上，字符形态（逐字符比较用，避免每次都建 String） */
+        const val INLINE_IMAGE_PLACEHOLDER_CHAR = '\u88AE'
+    }
 }
 
 /**

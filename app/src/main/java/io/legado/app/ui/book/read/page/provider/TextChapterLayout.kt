@@ -1685,9 +1685,11 @@ class TextChapterLayout(
         val kind = para.imageKind
         val bleed = para.bleedEdges
         /* 图标级小图（宽高都 < 80px，与压平路径判据一致）：书里把它们当**行内**图用
-         * （表情、装饰符、脚注小喇叭）。结构化路径还没有行内图通路（要往正文塞占位字符，
-         * 会破坏「text 只含正文」的守恒前提），所以按自然尺寸单独占一行 —— 至少不丢图，
-         * 但**不加段距**，否则一段里三个图标会拉开一整屏。归 P3 补行内图后彻底对齐。 */
+         * （表情、装饰符、脚注小喇叭）。P4-5 起真正夹在文字中间的那些已经走行内图通路
+         * （`EpubParagraph.imageSrcs` → 占位符 → `ImageColumn`），**到不了这个分支**。
+         * 还留在这里的是「独占一段的小图」（`<p><img></p>` 这类没有相邻文字的写法）：
+         * 按自然尺寸单独占一行 —— 至少不丢图，但**不加段距**，
+         * 否则一段里三个图标会拉开一整屏。 */
         val isIcon = size.width in 1 until 80 && size.height in 1 until 80
         /* 🔴 书籍语义优先，阅读器设置只兜底。
          *
@@ -1867,7 +1869,10 @@ class TextChapterLayout(
             imageStyle = imageStyle,
             isTitle = false,
             isFirstLine = true,
-            srcList = null,
+            /* P4-5：行内图。src 顺序与 `text` 里占位符顺序严格一致 ——
+             * `addCharToLine` 是「遇到占位符就从队头取一个」，错位会让两张图标互换，
+             * 且不会有任何报错。 */
+            srcList = if (para.imageSrcs.isEmpty()) null else LinkedList(para.imageSrcs),
             clickList = null,
             // START/JUSTIFY 交给默认装配分支（JUSTIFY 走两端对齐，START 走不拉伸）
             alignMode = para.align,

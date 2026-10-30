@@ -760,6 +760,47 @@ url 真的落到 `EpubParagraph.box.background.imageHref`）
 `(topInset, bottomInset)` 做幂等判断 —— 不判会一直重置
 `ChapterProvider.upViewSize` 的 300ms 防抖计时器，排版永远不落地。
 
+### 28. `P4-5` — 行内图（`<img>` 夹在文字中间）
+
+`§12.3` 剩余缺口之一。改动前 `setTypeStructuredImage` 里留着一句
+「结构化路径还没有行内图通路（要往正文塞占位字符，会破坏守恒前提），归 P3 补行内图后彻底对齐」，
+P4-5 就是把这条补上。
+
+**为什么必须用占位字符**：排版层的一行是**等距列模型**，图片要参与断行就必须有宽度。
+压平路径早就是这么干的（`imgPattern` → `srcReplaceStr`「袮」→ `addCharToLine` 换成
+`ImageColumn`），结构化路径只是把同一套机制接在结构化数据上。
+
+**判定（`EpubParagraphBuilder.isInlineImage`）**
+
+| 输入 | 判定 | 理由 |
+|---|---|---|
+| `<p>文字<img>文字</p>` | 行内 | 本段已有正文 |
+| `<p><img>文字</p>` | 行内 | 同父节点后面还有正文 |
+| `<p><img></p>` / `<div><img></div>` | 独立 `IMAGE` 段 | 没有相邻文字 |
+| `<figure><img><figcaption>x</figcaption></figure>` | 独立 + 图注 | figcaption 是块级，`hasTextAfter` 遇块级即停 |
+| `<img style="display:block">` | 独立 | 作者显式要求另起一块 |
+
+**改动**
+
+- `EpubParagraph.imageSrcs`：与 `text` 里占位符**等长同序**的 src 列表；
+  常量 `INLINE_IMAGE_PLACEHOLDER = "\u88AE"`（单测锁定它与
+  `ChapterProvider.srcReplaceStr` 相等 —— 两边谁改了一边都不会报错，只会「图片变成一个汉字」）
+- `EpubParagraphBuilder`：`img` 分支先判 `float`（P4-3）再判行内，两个都不满足才 `flush()`
+- `TextChapterLayout.setTypeStyledText`：`srcList = LinkedList(para.imageSrcs)`，
+  由 `addCharToLine` 的现成分支换成 `ImageColumn`（顺带 `cacheImage` 落盘，不缺文件）
+- `EpubConservation`：`nonSpaceCodePoints` 跳过占位符 —— 压平侧 `<img>` 标签已被
+  `stripImgTags` 剥掉，不跳就是每张行内图都报「多一个字」
+- `EpubStructuredContent`：新增 `I|src1|src2|...` 行，版本 `#EPUBP4` → `#EPUBP5`
+  （不升版本会命中没有 `I` 行的老缓存 ⇒ 升级后行内图静默消失）
+
+**没做的**：`imgStyleText`（阅读器「图片样式=文字嵌入」）在结构化路径**不参与**判定。
+结构化按 DOM 判行内/独立，比全局设置更准；用户真想要「全部嵌入」时，行内图已经是嵌入的，
+独立图没有相邻文字、嵌入后只会变成一个占位符独占一行（比原样更难看）。
+
+**单测**：`EpubInlineImageTest` 13 项（四类判定 + 占位符与 src 等长同序 + 常量接线 +
+守恒不吃占位符 + 首字下沉不吃占位符 + 落盘往返 + 无 src 不留孤儿占位符），
+`EpubParagraphBuilderTest.img_becomesOwnParagraph` 按新语义改写，全量 **325 全绿**
+
 ## 构建与签名
 
 ```bash
