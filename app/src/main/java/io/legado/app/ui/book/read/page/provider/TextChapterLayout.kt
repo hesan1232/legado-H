@@ -27,6 +27,8 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
+import io.legado.app.model.localBook.epubcss.EpubBox
+import io.legado.app.model.localBook.epubcss.EpubBoxFrame
 import io.legado.app.model.localBook.epubcss.EpubDuokanCompat
 import io.legado.app.model.localBook.epubcss.EpubImageKind
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
@@ -234,7 +236,9 @@ class TextChapterLayout(
         content: BookContent,
         displayTitle: String
     ): List<EpubParagraph>? {
-        content.structured?.let { return dropDuplicatedTitle(it, displayTitle) }
+        /* P4-2：这里**不再**删重复标题。删还是留由 [getTextChapter] 按
+         * 「书里有没有自己的标题」决定 —— 保留原文才能用作者写的标题样式。 */
+        content.structured?.let { return it }
         if (!ReadBookConfig.useStructuredEpub) return null
         if (layoutMode != LayoutMode.PRECISE) return null
         /* P3-0b：门禁从「必须是 EPUB」放宽成「有结构化数据源」。
@@ -253,7 +257,27 @@ class TextChapterLayout(
             defaultAlign = if (textFullJustify) EpubParaAlign.JUSTIFY else EpubParaAlign.START,
             layoutSource = epubLayoutSource
         ) ?: return null
-        return dropDuplicatedTitle(paragraphs, displayTitle)
+        return paragraphs
+    }
+
+    /**
+     * 书本正文自带标题吗？（P4-2 标题归属判据）
+     *
+     * 只看**第一个非图片非分隔线段**：它必须是 `h1`..`h6` 或普通块，
+     * 且文本与章节名一致（[isSameTitle] 的收紧判据）。
+     *
+     * 注意这里**不删任何东西** —— 调用方拿到 true 时保留书里的标题、
+     * 跳过阅读器标题；拿到 false 时仍走老的 `dropDuplicatedTitle`。
+     */
+    private fun structuredOwnsTitle(
+        paragraphs: List<EpubParagraph>,
+        displayTitle: String
+    ): Boolean {
+        val first = paragraphs.firstOrNull {
+            it.type != EpubParaType.IMAGE && it.type != EpubParaType.HR
+        } ?: return false
+        if (first.type != EpubParaType.HEADING && first.type != EpubParaType.BODY) return false
+        return isSameTitle(first.text, displayTitle)
     }
 
     /**
@@ -316,7 +340,30 @@ class TextChapterLayout(
         val isSingleImageStyle = imageStyle.equals(Book.imgStyleSingle, true)
         LineBreakProbe.reset()
 
-        if (titleMode != 2 || bookChapter.isVolume || contents.isEmpty()) {
+        /* 🔴 标题归属（P4-2）：书本正文自带与章节名一致的一级标题时，
+         * **用书里的那个**，不再画阅读器标题。
+         *
+         * 之前是反的：`dropDuplicatedTitle` 删掉书里的 h1、保留阅读器画的纯文本标题。
+         * 对网络小说（正文没有标题）没问题，对 EPUB 是错的 —— 书里的标题带着作者的
+         * 字号、居中、字重、行距，换成阅读器的标题等于把排版还原成 txt。
+         *
+         * 判据仍然是 [isSameTitle]（完全相同，或差异只有标点/空白）：
+         * 只有能确定「这两个是同一个标题」时才反转，否则保持老行为（删书里的留阅读器的），
+         * 免得出现「第一章」+「第一章 xxx」两条标题。
+         */
+        val bookOwnsTitle = structuredParagraphs != null &&
+            layoutMode == LayoutMode.PRECISE &&
+            structuredOwnsTitle(structuredParagraphs, displayTitle)
+        val effectiveParagraphs = when {
+            structuredParagraphs == null -> null
+            bookOwnsTitle -> structuredParagraphs
+            else -> dropDuplicatedTitle(structuredParagraphs, displayTitle)
+        }
+
+        /* P4-2：`!bookOwnsTitle` —— 书里自带标题时不再画阅读器标题。
+         * 卷标题（`isVolume`）与空章节（`contents.isEmpty()`）书里没有正文，
+         * `structuredOwnsTitle` 必然返回 false，所以这两个分支不受影响。 */
+        if ((titleMode != 2 || bookChapter.isVolume || contents.isEmpty()) && !bookOwnsTitle) {
             var firstLine = true
             //标题非隐藏
             displayTitle.splitNotBlank("\n").forEach { text ->
@@ -430,8 +477,8 @@ class TextChapterLayout(
          *  3. 精排模式 —— 结构化只负责「段落样式」，断行靠 preciseSpecs，
          *     另外两态（ZH/STATIC）本就是 A/B 对照用的旧引擎，不该被结构化污染。
          */
-        if (structuredParagraphs != null && layoutMode == LayoutMode.PRECISE) {
-            wordCount = setTypeStructured(book, structuredParagraphs, imageStyle)
+        if (effectiveParagraphs != null && layoutMode == LayoutMode.PRECISE) {
+            wordCount = setTypeStructured(book, effectiveParagraphs, imageStyle)
         } else {
         // ↓ 以下为压平路径，逐行保持原样（刻意不重排缩进，减少 diff 噪音）
         contents.forEach { content ->
@@ -1023,21 +1070,28 @@ class TextChapterLayout(
     /** 悬挂余量上限：双页模式直接禁用（A6/P1-5，避免标点画进另一栏） */
     private val hangLimitEm = if (doublePage) 0f else LineCompressor.HANG_EM
 
+    /**
+     * @param lineWidth 本段可用的行宽。**默认是版心宽度**，只有带盒子的段落
+     *   （P4-2：`padding` / `margin` / `border` 两侧）才传更小的值。
+     *   它是「断行」与「摆放」共用的唯一宽度口径 —— 传了窄宽度却按版心摆放，
+     *   文字会从盒子里溢出去。
+     */
     private suspend fun buildLineSpecs(
         text: String,
         textPaint: TextPaint,
         widthsArray: FloatArray,
         isFirstLine: Boolean,
         indentChars: Int,
+        lineWidth: Float = visibleWidth.toFloat(),
     ): List<LineSpec> = when (layoutMode) {
-        LayoutMode.PRECISE -> preciseSpecs(text, textPaint, widthsArray)
+        LayoutMode.PRECISE -> preciseSpecs(text, textPaint, widthsArray, lineWidth)
 
         /* 旧中文断行（上游默认路径的"中文模式"）：保留下来做 A/B 对比与降级 */
         LayoutMode.ZH -> {
             val (words, widths) = measureTextSplit(text, widthsArray, paint = textPaint)
             val indentSize = if (isFirstLine) indentChars else 0
             val zh = ZhLayout(
-                text, textPaint, visibleWidth, words, widths, indentSize, hangLimitEm
+                text, textPaint, lineWidth.toInt(), words, widths, indentSize, hangLimitEm
             )
             /* A3 探针：DEBUG 下用同一份度量跑一遍新断行器，逐行比字符偏移（章节末汇总一条） */
             LineBreakProbe.compare(zh, words, widths, textPaint, text)
@@ -1051,7 +1105,7 @@ class TextChapterLayout(
 
         LayoutMode.STATIC -> {
             val layout = StaticLayout(
-                text, textPaint, visibleWidth, Layout.Alignment.ALIGN_NORMAL, 0f, 0f, true
+                text, textPaint, lineWidth.toInt(), Layout.Alignment.ALIGN_NORMAL, 0f, 0f, true
             )
             (0 until layout.lineCount).map { i ->
                 val start = layout.getLineStart(i)
@@ -1072,11 +1126,11 @@ class TextChapterLayout(
         text: String,
         textPaint: TextPaint,
         widthsArray: FloatArray,
+        maxWidth: Float = visibleWidth.toFloat(),
     ): List<LineSpec> {
         val (words, widths) = measureTextSplit(text, widthsArray, paint = textPaint)
         if (words.isEmpty()) return listOf(LineSpec(text, words, widths, null))
         val metrics = PaintLineMetrics(textPaint, words, widths)
-        val maxWidth = visibleWidth.toFloat()
         val context = currentCoroutineContext()
         val boxes = LineBreaker(
             metrics = metrics,
@@ -1146,14 +1200,43 @@ class TextChapterLayout(
          * 不传会让 `addCharsToLineFirst` 把正文首字当缩进吃掉（真丢字）。
          */
         indentChars: Int = paragraphIndent.length,
+        /**
+         * 段落盒子（P4-2）。非 null 时：
+         * 1. 行宽扣掉 `margin + padding + border` 的两侧，断行与两端对齐都用窄宽度；
+         * 2. 文字起点右移 `margin.left + border + padding.left`；
+         * 3. 每行挂 [EpubBoxFrame]，绘制层负责画背景/边框。
+         *
+         * 只有结构化路径会传 —— 压平路径没有 DOM，也就没有盒子。
+         */
+        box: EpubBox? = null,
     ) {
+        /* 盒子几何：左侧内缩 = margin + 边框 + padding，右侧同理。
+         * 与 [EpubBox.hasGeometry] 同一个口径，垂直方向不在这里处理（已折进段距）。 */
+        val insetLeft = if (box != null) {
+            (box.margin.leftPx + box.padding.leftPx + box.border.widthPx).toInt()
+        } else {
+            0
+        }
+        val insetRight = if (box != null) {
+            (box.margin.rightPx + box.padding.rightPx + box.border.widthPx).toInt()
+        } else {
+            0
+        }
+        /* 盒子占满版心扣掉 margin 的那块；文字再往里让出边框 + padding */
+        val boxLeft = absStartX + (if (box != null) box.margin.leftPx.toInt() else 0)
+        val boxRight = absStartX + visibleWidth - (if (box != null) box.margin.rightPx.toInt() else 0)
+        val contentStartX = absStartX + insetLeft
+        /* Int 相减仍是 Int：不先 `toFloat()` 就没有 `coerceAtLeast(Float)` 可用 */
+        val lineWidth = (visibleWidth - insetLeft - insetRight).toFloat()
+            .coerceAtLeast(textPaint.textSize * 2f)
+
         val widthsArray = allocateFloatArray(text.length)
         textPaint.getTextWidthsCompat(text, widthsArray, reviewCharWidth)
         /* A4：中西文间距并进字符 advance（只作用于精排；旧两态保持上游宽度，便于逐像素对比） */
         if (layoutMode == LayoutMode.PRECISE) {
             CjkSpacing.apply(text, widthsArray, textPaint.textSize)
         }
-        val specs = buildLineSpecs(text, textPaint, widthsArray, isFirstLine, indentChars)
+        val specs = buildLineSpecs(text, textPaint, widthsArray, isFirstLine, indentChars, lineWidth)
         if (BuildConfig.DEBUG) {
             LineBreakProbe.beatSpecs(
                 specs.size,
@@ -1208,9 +1291,20 @@ class TextChapterLayout(
                簇数在 [LineSpec] 构造时已校验，这里直接用。 */
             val lineCompress = spec.compress
             textLine.text = lineText
+            /* P4-2：盒子帧。首行/末行标记决定这一行画不画上下边框与上下圆角。
+             * 单行段落时两者同时为 true，四个角都生效。 */
+            if (box != null) {
+                textLine.boxFrame = EpubBoxFrame(
+                    box = box,
+                    left = boxLeft.toFloat(),
+                    right = boxRight.toFloat(),
+                    firstLine = lineIndex == 0,
+                    lastLine = lineIndex == specs.lastIndex
+                )
+            }
             val manualStartX = when (alignMode) {
-                EpubParaAlign.CENTER -> (visibleWidth - desiredWidth) / 2
-                EpubParaAlign.END -> visibleWidth - desiredWidth
+                EpubParaAlign.CENTER -> (lineWidth - desiredWidth) / 2
+                EpubParaAlign.END -> lineWidth - desiredWidth
                 else -> null
             }
             if (manualStartX != null) {
@@ -1218,16 +1312,16 @@ class TextChapterLayout(
                  * 拉伸会把居中的说明文字又撑成满行，看起来和普通正文没区别。
                  * `coerceAtLeast(0f)` 防超长行（一行装不下 desiredWidth）被推成负坐标。 */
                 addCharsToLineNatural(
-                    book, absStartX, textLine, words, textPaint,
+                    book, contentStartX, textLine, words, textPaint,
                     manualStartX.coerceAtLeast(0f), false, lineCompress, widths, srcList, clickList,
-                    indentChars
+                    indentChars, lineWidth
                 )
             } else when (lineIndex) {
                 0 if specs.size > 1 && !isTitle && isFirstLine -> {
                     //多行的第一行 非标题
                     addCharsToLineFirst(
-                        book, absStartX, textLine, words, textPaint,
-                        desiredWidth, lineCompress, widths, srcList, clickList, indentChars
+                        book, contentStartX, textLine, words, textPaint,
+                        desiredWidth, lineCompress, widths, srcList, clickList, indentChars, lineWidth
                     )
                 }
                 specs.size - 1 -> {
@@ -1238,14 +1332,14 @@ class TextChapterLayout(
                         (isMiddleTitle || emptyContent || isVolumeTitle
                                 || imageStyle?.uppercase() == Book.imgStyleSingle)
                     ) {
-                        (visibleWidth - desiredWidth) / 2
+                        (lineWidth - desiredWidth) / 2
                     } else {
                         0f
                     }
                     addCharsToLineNatural(
-                        book, absStartX, textLine, words, textPaint,
+                        book, contentStartX, textLine, words, textPaint,
                         startX, !isTitle && lineIndex == 0, lineCompress, widths, srcList, clickList,
-                        indentChars
+                        indentChars, lineWidth
                     )
                 }
                 else -> {
@@ -1255,16 +1349,16 @@ class TextChapterLayout(
                                 || imageStyle?.uppercase() == Book.imgStyleSingle)
                     ) {
                         //标题居中
-                        val startX = (visibleWidth - desiredWidth) / 2
+                        val startX = (lineWidth - desiredWidth) / 2
                         addCharsToLineNatural(
-                            book, absStartX, textLine, words, textPaint,
-                            startX, false, lineCompress, widths, srcList, clickList, indentChars
+                            book, contentStartX, textLine, words, textPaint,
+                            startX, false, lineCompress, widths, srcList, clickList, indentChars, lineWidth
                         )
                     } else {
                         //中间行
                         addCharsToLineMiddle(
-                            book, absStartX, textLine, words, textPaint,
-                            desiredWidth, 0f, lineCompress, widths, srcList, clickList
+                            book, contentStartX, textLine, words, textPaint,
+                            desiredWidth, 0f, lineCompress, widths, srcList, clickList, lineWidth
                         )
                     }
                 }
@@ -1298,11 +1392,35 @@ class TextChapterLayout(
      *
      * @return 章节字数（与压平路径同一算法，读者看到的字数不能因为换了路径而变）
      */
+    /**
+     * 背景图预取（P4-2）。
+     *
+     * 绘制层的 `ImageProvider.getImage` 是**同步且只读**的：它只查本地缓存文件，
+     * 没有就返回内置的错误占位图。正文插图之所以能用，是因为排版时为了算尺寸
+     * 调过 `getImageSize`（内部 `cacheImage` 会真的去下载/解 zip）。
+     * 背景图不参与任何尺寸计算，不预热就永远是占位图 —— 而且错误图会被写进
+     * LRU 缓存，后续绘制一直命中错误图，看起来像「设置没生效」。
+     *
+     * 上限 8 张：一页最多也放不下更多底图，多出来的放弃预热（绘制时再补）。
+     * 任何异常都咽掉：拿不到背景图只影响观感，不能拖垮整章排版。
+     */
+    private suspend fun warmBackgroundImages(book: Book, paragraphs: List<EpubParagraph>) {
+        val hrefs = paragraphs.asSequence()
+            .mapNotNull { it.box?.background?.imageHref?.takeIf { h -> h.isNotBlank() } }
+            .distinct()
+            .take(8)
+            .toList()
+        for (href in hrefs) {
+            runCatching { ImageProvider.getImageSize(book, href, ReadBook.bookSource) }
+        }
+    }
+
     private suspend fun setTypeStructured(
         book: Book,
         paragraphs: List<EpubParagraph>,
         imageStyle: String?,
     ): Int {
+        warmBackgroundImages(book, paragraphs)
         var wordCount = 0
         paragraphs.forEachIndexed { index, para ->
             currentCoroutineContext().ensureActive()
@@ -1469,6 +1587,20 @@ class TextChapterLayout(
         textLine.lineTop = lineTop
         durY = lineTop - paddingTop + height
         textLine.lineBottom = durY + paddingTop
+        /* P4-2：图片容器也可能有底色（`.duokan-image-gallery{background:#f5f5f5}`）——
+         * 图集单元和整页底图就靠它。盒子横向按 margin 内缩，
+         * **纵向不吃 padding**：图片段的可用高度是排版时按图片尺寸算出来的，
+         * 这里再加 padding 会把图挤出页面（要加就得回到上面的尺寸决策里重算，
+         * 那是另一片的活）。 */
+        para.box?.let { b ->
+            textLine.boxFrame = EpubBoxFrame(
+                box = b,
+                left = absStartXf + b.margin.leftPx,
+                right = absStartXf + visibleWidth.toFloat() - b.margin.rightPx,
+                firstLine = true,
+                lastLine = true
+            )
+        }
         textLine.addColumn(
             ImageColumn(start = start, end = start + width, src = src, click = null)
         )
@@ -1537,6 +1669,8 @@ class TextChapterLayout(
              * 书籍可能是 `text-indent:1em`，与阅读器的 2 字符缩进不同；
              * 不传会让断行器把正文首字当缩进簇吃掉。 */
             indentChars = indentCharsOf(para),
+            // P4-2：盒子（背景/边框/内边距）—— 有值就收缩行宽并在绘制层落笔
+            box = para.box,
         )
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm
@@ -1651,13 +1785,15 @@ class TextChapterLayout(
         textWidths: List<Float>,
         srcList: LinkedList<String>?,
         clickList: LinkedList<String?>?,
-        indentChars: Int = paragraphIndent.length
+        indentChars: Int = paragraphIndent.length,
+        /** 本段可用行宽（P4-2 盒子内缩时小于版心），只用于溢出探针 */
+        lineWidth: Float = visibleWidth.toFloat(),
     ) {
         var x = 0f
         if (!textFullJustify) {
             addCharsToLineNatural(
                 book, absStartX, textLine, words, textPaint,
-                x, true, compress, textWidths, srcList, clickList, indentChars
+                x, true, compress, textWidths, srcList, clickList, indentChars, lineWidth
             )
             return
         }
@@ -1684,11 +1820,11 @@ class TextChapterLayout(
             }
             addCharsToLineMiddle(
                 book, absStartX, textLine, text1, textPaint,
-                desiredWidth, x, compress1, textWidths1, srcList, clickList
+                desiredWidth, x, compress1, textWidths1, srcList, clickList, lineWidth
             )
         } else {
             applyRuns(textLine, compress, 0)
-            checkLineWidth(textLine, absStartX, tailInkGap(words, textWidths, compress, textPaint))
+            checkLineWidth(textLine, absStartX, tailInkGap(words, textWidths, compress, textPaint), lineWidth)
         }
     }
 
@@ -1714,13 +1850,15 @@ class TextChapterLayout(
         compress: FloatArray?,
         textWidths: List<Float>,
         srcList: LinkedList<String>?,
-        clickList: LinkedList<String?>?
+        clickList: LinkedList<String?>?,
+        /** 本段可用行宽（P4-2 盒子内缩时小于版心）：两端对齐的余量按它算 */
+        lineWidth: Float = visibleWidth.toFloat(),
     ) {
         if (!textFullJustify) {
             addCharsToLineNatural(
                 book, absStartX, textLine, words, textPaint,
                 startX, false, compress, textWidths, srcList,
-                clickList
+                clickList, paragraphIndent.length, lineWidth
             )
             return
         }
@@ -1731,7 +1869,7 @@ class TextChapterLayout(
         textLine.startX = absStartX + startX
         /* 行宽按**有效宽度**算：自然宽减压缩量，余量（含压缩回补）才是可分配空间 */
         val compressSum = compress?.sum() ?: 0f
-        val residualWidth = visibleWidth - desiredWidth + compressSum
+        val residualWidth = lineWidth - desiredWidth + compressSum
         if (spaceSize > 1) {
             /* 空格对齐：余量只给空格间隙，且跳过被压缩过的空格 */
             val plan = Justify.plan(
@@ -1782,7 +1920,7 @@ class TextChapterLayout(
             }
         }
         applyRuns(textLine, compress, colOffset)
-        checkLineWidth(textLine, absStartX, tailInkGap(words, textWidths, compress, textPaint))
+        checkLineWidth(textLine, absStartX, tailInkGap(words, textWidths, compress, textPaint), lineWidth)
     }
 
     /**
@@ -1805,7 +1943,9 @@ class TextChapterLayout(
         textWidths: List<Float>,
         srcList: LinkedList<String>?,
         clickList: LinkedList<String?>?,
-        indentChars: Int = paragraphIndent.length
+        indentChars: Int = paragraphIndent.length,
+        /** 本段可用行宽（P4-2 盒子内缩时小于版心），只用于溢出探针 */
+        lineWidth: Float = visibleWidth.toFloat(),
     ) {
         val indentLength = indentChars
         var x = startX
@@ -1822,7 +1962,7 @@ class TextChapterLayout(
             }
         }
         applyRuns(textLine, compress, colOffset)
-        checkLineWidth(textLine, absStartX, tailInkGap(words, textWidths, compress, textPaint))
+        checkLineWidth(textLine, absStartX, tailInkGap(words, textWidths, compress, textPaint), lineWidth)
     }
 
     /**
@@ -1883,10 +2023,15 @@ class TextChapterLayout(
      * （真机首轮：`，` 溢出 22px，墨迹实际越界 2px < visibleRect 的 10px 裁剪余量）。
      * 参数 `tailInkGap` 由 [tailInkGap] 算：末簇列宽减去墨迹右界。
      */
-    private fun checkLineWidth(textLine: TextLine, absStartX: Int, tailGap: Float) {
+    private fun checkLineWidth(
+        textLine: TextLine,
+        absStartX: Int,
+        tailGap: Float,
+        lineWidth: Float = visibleWidth.toFloat(),
+    ) {
         if (!BuildConfig.DEBUG) return
         val endX = textLine.lineEnd
-        val limit = absStartX + visibleWidth
+        val limit = absStartX + lineWidth
         if (endX <= limit + 0.5f) return
         /* 声明宽度超了 ⇒ 再看墨迹：墨迹右缘 = 列右缘 − 末簇右侧空白 */
         val inkEnd = endX - tailGap

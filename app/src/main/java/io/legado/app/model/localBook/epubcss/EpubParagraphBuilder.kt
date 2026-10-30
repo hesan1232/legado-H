@@ -279,7 +279,10 @@ class EpubParagraphBuilder(
             imageKind = kind,
             bleedEdges = bleedEdges,
             widthPercent = EpubDuokanCompat.widthPercentOf(style),
-            className = element.className().ifBlank { null }
+            className = element.className().ifBlank { null },
+            /* P4-1：图片容器也可能有底色（`.duokan-image-gallery{background:#f5f5f5}`），
+             * 图集和整页底图就靠它。盒子画在这个图片段的整行范围上。 */
+            box = EpubBox.of(style)
         )
     }
 
@@ -386,7 +389,11 @@ class EpubParagraphBuilder(
                 headingFallback -> 0.8f
                 captionFallback && role == EpubParaRole.IMAGE_SUBTITLE -> 0.1f
                 captionFallback && role == EpubParaRole.IMAGE_MAINTITLE -> 0.3f
-                else -> (style.margin.topPx / paraFontSize).coerceIn(0f, maxSpaceEm)
+                /* P4-1：padding 垂直部分也进段距。盒子背景要把 padding 一起涂上，
+                 * 如果 padding 不占高度，背景块会和文字一样高 —— 那正是「有底色但看起来
+                 * 像没内边距」的原因。margin 早已在这里消费，两者相加不会重复。 */
+                else -> ((style.margin.topPx + style.padding.topPx) / paraFontSize)
+                    .coerceIn(0f, maxSpaceEm)
             },
             spaceAfterEm = when {
                 !spacingFromBook -> 0f
@@ -394,7 +401,8 @@ class EpubParagraphBuilder(
                 headingFallback -> 0.4f
                 captionFallback && role == EpubParaRole.IMAGE_SUBTITLE -> 0.3f
                 captionFallback && role == EpubParaRole.IMAGE_MAINTITLE -> 0.1f
-                else -> (style.margin.bottomPx / paraFontSize).coerceIn(0f, maxSpaceEm)
+                else -> ((style.margin.bottomPx + style.padding.bottomPx) / paraFontSize)
+                    .coerceIn(0f, maxSpaceEm)
             },
             sizeScale = if (layoutSource.useBookFontSize) {
                 (paraFontSize / baseTextSizePx).coerceIn(0.4f, 4f)
@@ -405,7 +413,10 @@ class EpubParagraphBuilder(
             runs = runs,
             className = ctx?.className,
             hardBreak = hardBreak,
-            role = role
+            role = role,
+            /* P4-1：盒子。`padding` 的 em 在 compute 阶段已按本段字号折成 px，
+             * 这里不再乘 `sizeScale`（乘了会二次缩放，块边距比书里写的大一圈）。 */
+            box = EpubBox.of(style)
         )
     }
 

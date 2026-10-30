@@ -48,7 +48,17 @@ data class EpubParagraph(
      *
      * 语义差别只有一条：**段后不再额外加段距**（否则诗句每行都会拉开一个段间距）。
      */
-    val hardBreak: Boolean = false
+    val hardBreak: Boolean = false,
+    /**
+     * 段落盒子（P4-1）：背景色/背景图/边框/圆角/内边距/外边距/透明度。
+     *
+     * null = 这一段没有可见盒子和几何影响（绝大多数正文段都是 null）。
+     * 有值时排版层要为它收缩行宽、绘制层要在文字之前画底与边框。
+     *
+     * 🔴 垂直方向的 margin / padding **不在**这里参与几何计算 ——
+     * 它们已经折进 [spaceBeforeEm] / [spaceAfterEm]，见 [EpubBox.hasGeometry]。
+     */
+    val box: EpubBox? = null
 ) {
 
     val isImage: Boolean get() = type == EpubParaType.IMAGE

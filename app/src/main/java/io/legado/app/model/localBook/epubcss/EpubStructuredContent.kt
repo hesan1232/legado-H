@@ -36,13 +36,24 @@ import java.net.URLEncoder
  * 否则老缓存会被新代码按新语义解读，表现为「改了代码但真机没变」。
  * P2-7 新增 `kind|bleed|widthPct|role` 四个字段 ⇒ 版本 `#EPUBP1` → `#EPUBP2`
  * （老缓存直接读不出来 = 命中不到，自动重算，正是我们要的）。
+ * P4-1 新增可选的 `B|` 行（段落盒子）⇒ 版本 `#EPUBP2` → `#EPUBP3`。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP2"
+    const val HEADER = "#EPUBP3"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
+
+    /**
+     * 段落盒子行，紧跟在若干 `R` 行之后。
+     *
+     * 🔴 **独立成行而不是塞进 `P` 行**的理由：绝大多数段落没有盒子，
+     * 塞进 `P` 行要占 20 个空字段（每段多 40 字节，一本 300 章的书能多出几百 KB），
+     * 而且 `P` 行的字段顺序一旦变动，所有老字段的下标都会漂移。
+     * 独立行只在有盒子时出现，老格式读起来也还是原样。
+     */
+    private const val KIND_BOX = "B"
 
     /** 编码后的第一行之后必须跟一行 `#base=`，用于诊断「缓存是不是按另一个字号算的」 */
     private const val BASE_PREFIX = "#base="
@@ -84,6 +95,33 @@ object EpubStructuredContent {
                     .append(run.link.enc())
                     .append('\n')
             }
+            paragraph.box?.let { box ->
+                sb.append(KIND_BOX).append('|')
+                    .append(box.backgroundColor?.toString().orEmpty()).append('|')
+                    .append(box.background.imageHref.enc()).append('|')
+                    .append(box.background.repeat.name).append('|')
+                    .append(box.background.size.encType()).append('|')
+                    .append(box.background.size.widthOrAuto().encSize()).append('|')
+                    .append(box.background.size.heightOrAuto().encSize()).append('|')
+                    .append(box.background.position.xPercent.num()).append('|')
+                    .append(box.background.position.yPercent.num()).append('|')
+                    .append(box.border.color?.toString().orEmpty()).append('|')
+                    .append(box.border.widthPx.num()).append('|')
+                    .append(box.borderRadius.topLeftPx.num()).append('|')
+                    .append(box.borderRadius.topRightPx.num()).append('|')
+                    .append(box.borderRadius.bottomRightPx.num()).append('|')
+                    .append(box.borderRadius.bottomLeftPx.num()).append('|')
+                    .append(box.padding.leftPx.num()).append('|')
+                    .append(box.padding.topPx.num()).append('|')
+                    .append(box.padding.rightPx.num()).append('|')
+                    .append(box.padding.bottomPx.num()).append('|')
+                    .append(box.margin.leftPx.num()).append('|')
+                    .append(box.margin.topPx.num()).append('|')
+                    .append(box.margin.rightPx.num()).append('|')
+                    .append(box.margin.bottomPx.num()).append('|')
+                    .append(box.opacity.num())
+                    .append('\n')
+            }
         }
         return sb.toString()
     }
@@ -118,7 +156,13 @@ object EpubStructuredContent {
                 parseRun(lines[i])?.let { runs += it }
                 i++
             }
-            parseParagraph(fields, text, runs)?.let { result += it }
+            // P4-1：盒子行可选，且只出现在 R 行之后（位置固定，不需要前缀扫描）
+            val box = if (i < lines.size && lines[i].startsWith("$KIND_BOX|")) {
+                parseBox(lines[i]).also { i++ }
+            } else {
+                null
+            }
+            parseParagraph(fields, text, runs, box)?.let { result += it }
         }
         return result
     }
@@ -126,7 +170,8 @@ object EpubStructuredContent {
     private fun parseParagraph(
         fields: List<String>,
         text: String,
-        runs: List<EpubRun>
+        runs: List<EpubRun>,
+        box: EpubBox?
     ): EpubParagraph? {
         // fields[0] == "P"，之后 11 个字段（P2-7 起 15 个）
         if (fields.size < 16) return null
@@ -157,10 +202,69 @@ object EpubStructuredContent {
                 role = runCatching { EpubParaRole.valueOf(fields[15]) }
                     .getOrDefault(EpubParaRole.BODY_TEXT),
                 text = text,
-                runs = runs
+                runs = runs,
+                box = box
             )
         }.getOrNull()
     }
+
+    /**
+     * 解析 `B|` 盒子行。
+     *
+     * **坏数据一律返回 null**（= 这一段没有盒子），不抛异常：
+     * 丢盒子只影响观感，丢段落才是丢内容。字段少一个就整体放弃，
+     * 不做「读一半」——半个盒子（有底色没边框）比没有盒子更难排查。
+     */
+    private fun parseBox(line: String): EpubBox? {
+        val f = line.split('|')
+        if (f.size < 24) return null
+        return runCatching {
+            EpubBox(
+                backgroundColor = f[1].toIntOrNull(),
+                background = EpubBackground(
+                    imageHref = f[2].dec(),
+                    repeat = runCatching { EpubBackgroundRepeat.valueOf(f[3]) }
+                        .getOrDefault(EpubBackgroundRepeat.Repeat),
+                    size = decBgSize(f[4], f[5], f[6]),
+                    position = EpubBackgroundPosition(
+                        xPercent = f[7].toFloatOrNull() ?: 0.5f,
+                        yPercent = f[8].toFloatOrNull() ?: 0.5f
+                    )
+                ),
+                border = EpubBorderValue(
+                    color = f[9].toIntOrNull(),
+                    widthPx = f[10].toFloatOrNull() ?: 0f
+                ),
+                borderRadius = EpubBorderRadius(
+                    topLeftPx = f[11].toFloatOrNull() ?: 0f,
+                    topRightPx = f[12].toFloatOrNull() ?: 0f,
+                    bottomRightPx = f[13].toFloatOrNull() ?: 0f,
+                    bottomLeftPx = f[14].toFloatOrNull() ?: 0f
+                ),
+                padding = EpubEdgeValue(
+                    leftPx = f[15].toFloatOrNull() ?: 0f,
+                    topPx = f[16].toFloatOrNull() ?: 0f,
+                    rightPx = f[17].toFloatOrNull() ?: 0f,
+                    bottomPx = f[18].toFloatOrNull() ?: 0f
+                ),
+                margin = EpubEdgeValue(
+                    leftPx = f[19].toFloatOrNull() ?: 0f,
+                    topPx = f[20].toFloatOrNull() ?: 0f,
+                    rightPx = f[21].toFloatOrNull() ?: 0f,
+                    bottomPx = f[22].toFloatOrNull() ?: 0f
+                ),
+                opacity = f[23].toFloatOrNull() ?: 1f
+            )
+        }.getOrNull()
+    }
+
+    private fun decBgSize(type: String, w: String, h: String): EpubBackgroundSize =
+        when (type) {
+            "cover" -> EpubBackgroundSize.Cover
+            "contain" -> EpubBackgroundSize.Contain
+            "explicit" -> EpubBackgroundSize.Explicit(w.decSize(), h.decSize())
+            else -> EpubBackgroundSize.Auto
+        }
 
     private fun parseRun(line: String): EpubRun? {
         val f = line.split('|')
@@ -239,5 +343,34 @@ object EpubStructuredContent {
     private fun String.dec(): String? {
         if (isEmpty()) return null
         return runCatching { URLDecoder.decode(this, "UTF-8") }.getOrDefault(this)
+    }
+
+    /* ---------------- 背景尺寸的编解码 ---------------- */
+
+    /** `EpubBackgroundSize` 是 sealed interface（没有 `name`），得自己映射类型串 */
+    private fun EpubBackgroundSize.encType(): String = when (this) {
+        EpubBackgroundSize.Auto -> "auto"
+        EpubBackgroundSize.Cover -> "cover"
+        EpubBackgroundSize.Contain -> "contain"
+        is EpubBackgroundSize.Explicit -> "explicit"
+    }
+
+    private fun EpubBackgroundSize.widthOrAuto(): EpubSizeValue =
+        (this as? EpubBackgroundSize.Explicit)?.width ?: EpubSizeValue.Auto
+
+    private fun EpubBackgroundSize.heightOrAuto(): EpubSizeValue =
+        (this as? EpubBackgroundSize.Explicit)?.height ?: EpubSizeValue.Auto
+
+    /** 单字符前缀 + 数值：`a`=auto / `p12.5`=px / `q0.6`=百分比（存 0..1） */
+    private fun EpubSizeValue.encSize(): String = when (this) {
+        EpubSizeValue.Auto -> "a"
+        is EpubSizeValue.Px -> "p" + value.num()
+        is EpubSizeValue.Percent -> "q" + value.num()
+    }
+
+    private fun String.decSize(): EpubSizeValue = when (firstOrNull()) {
+        'p' -> EpubSizeValue.Px(substring(1).toFloatOrNull() ?: 0f)
+        'q' -> EpubSizeValue.Percent(substring(1).toFloatOrNull() ?: 0f)
+        else -> EpubSizeValue.Auto
     }
 }

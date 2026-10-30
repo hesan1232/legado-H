@@ -1,9 +1,15 @@
 package io.legado.app.ui.book.read.page.entities
 
 import android.annotation.SuppressLint
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Paint.FontMetrics
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Build
 import android.text.TextPaint
 import androidx.annotation.Keep
@@ -11,7 +17,12 @@ import io.legado.app.help.PaintPool
 import io.legado.app.help.book.isImage
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
+import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
+import io.legado.app.model.localBook.epubcss.EpubBackgroundRepeat
+import io.legado.app.model.localBook.epubcss.EpubBackgroundSize
+import io.legado.app.model.localBook.epubcss.EpubBoxFrame
+import io.legado.app.model.localBook.epubcss.EpubSizeValue
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextPage.Companion.emptyTextPage
 import io.legado.app.ui.book.read.page.entities.column.BaseColumn
@@ -87,6 +98,18 @@ data class TextLine(
         }
     var textPage: TextPage = emptyTextPage
     var isLeftLine = true
+
+    /**
+     * 段落盒子帧（P4-2）。
+     *
+     * 一个盒子通常跨多行，每行只持有「自己覆盖到的那一段」：
+     * [EpubBoxFrame.firstLine] / [lastLine] 决定这一行画不画上下边框与上下圆角。
+     * null = 这一段没有盒子（绝大多数正文段），绘制直接短路。
+     *
+     * 🔴 只能是 `var`，不能进构造参数：行是断行阶段逐个造出来的，
+     * 造出来之后才知道自己是盒子的第几行。
+     */
+    var boxFrame: EpubBoxFrame? = null
 
     fun addColumn(column: BaseColumn) {
         if (column !is TextColumn) {
@@ -181,6 +204,11 @@ data class TextLine(
     }
 
     private fun drawTextLine(view: ContentTextView, canvas: Canvas) {
+        /* P4-2：先画底再画字。盒子背景必须压在文字下面，
+         * 且要在 `canvasRecorder` 录制范围内 —— 放在 `draw()` 外面会让滚动时
+         * 盒子参与每帧重绘（背景图还要重新算 shader）。 */
+        drawParagraphBox(canvas)
+
         if (checkFastDraw()) {
             fastDrawTextLine(view, canvas)
         } else {
@@ -265,6 +293,189 @@ data class TextLine(
                 canvas.drawRect(column.start, 0f, column.end, height, view.selectedPaint)
             }
         }
+    }
+
+    /**
+     * 绘制段落盒子（P4-2）：背景色 / 背景图 / 边框 / 圆角 / 透明度。
+     *
+     * ## 坐标系
+     *
+     * `TextPage.drawPage` 已经把画布平移到本行顶部，所以行内坐标是
+     * `x ∈ [frame.left, frame.right]`、`y ∈ [0, height]`。
+     * 盒子在**行间是无缝的**：上一行的 `lineBottom` 就是下一行的 `lineTop`，
+     * 所以「每行各画一块矩形」拼出来的就是完整盒子 —— 这也是为什么
+     * 不需要为盒子单独建一个绘制对象。
+     *
+     * ## 圆角怎么跨行
+     *
+     * 背景用 [Path.addRoundRect] 的**分角半径**版本：首行给上两角、末行给下两角、
+     * 中间行全 0。这样每行各自是合法的圆角矩形，拼起来视觉连续。
+     * 单行盒子（首行即末行）四个角都生效，等价于普通 `drawRoundRect`。
+     *
+     * 边框不能这么干（`Style.STROKE` 会把每行的上下边都描一遍，行间出现横线），
+     * 所以逐边画直线：左右每行都画，上边只在首行、下边只在末行，
+     * 圆角处额外补 90° 圆弧。
+     *
+     * ## 明确不画
+     *
+     * `box-shadow`、`outline`、`background-clip` 不进白名单；
+     * `float` 绕排属 P4-3（这里只画整行宽的盒子）。
+     */
+    private fun drawParagraphBox(canvas: Canvas) {
+        val frame = boxFrame ?: return
+        val box = frame.box
+        if (!box.isVisible) return
+        val left = frame.left
+        val right = frame.right
+        val h = height
+        if (h <= 0f || right <= left + 0.5f) return
+
+        val paint = PaintPool.obtain()
+        paint.isAntiAlias = true
+        val alpha = (box.opacity.coerceIn(0f, 1f) * 255f).toInt()
+
+        val radius = box.borderRadius
+        val rTL = if (frame.firstLine) radius.topLeftPx else 0f
+        val rTR = if (frame.firstLine) radius.topRightPx else 0f
+        val rBL = if (frame.lastLine) radius.bottomLeftPx else 0f
+        val rBR = if (frame.lastLine) radius.bottomRightPx else 0f
+
+        /* ---------------- 背景 ---------------- */
+        val hasColor = box.backgroundColor != null
+        val shader = if (!box.background.imageHref.isNullOrEmpty()) {
+            backgroundShader(frame)
+        } else {
+            null
+        }
+        if (hasColor || shader != null) {
+            val rect = RectF(left, 0f, right, h)
+            if (rTL > 0f || rTR > 0f || rBL > 0f || rBR > 0f) {
+                val path = Path()
+                path.addRoundRect(
+                    rect,
+                    floatArrayOf(rTL, rTL, rTR, rTR, rBR, rBR, rBL, rBL),
+                    Path.Direction.CW
+                )
+                paint.style = Paint.Style.FILL
+                if (shader != null) {
+                    paint.shader = shader
+                    paint.alpha = alpha
+                    canvas.drawPath(path, paint)
+                    paint.shader = null
+                } else if (hasColor) {
+                    paint.color = box.backgroundColor!!
+                    paint.alpha = alpha
+                    canvas.drawPath(path, paint)
+                }
+            } else {
+                paint.style = Paint.Style.FILL
+                if (shader != null) {
+                    paint.shader = shader
+                    paint.alpha = alpha
+                    canvas.drawRect(rect, paint)
+                    paint.shader = null
+                } else if (hasColor) {
+                    paint.color = box.backgroundColor!!
+                    paint.alpha = alpha
+                    canvas.drawRect(rect, paint)
+                }
+            }
+        }
+
+        /* ---------------- 边框 ---------------- */
+        val bw = box.border.widthPx
+        if (bw > 0f) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = bw
+            paint.color = box.border.color ?: 0xFF000000.toInt()
+            paint.alpha = alpha
+            val half = bw / 2f
+            // 左右贯穿本行（接缝在行间，视觉上连续）
+            canvas.drawLine(left + half, 0f, left + half, h, paint)
+            canvas.drawLine(right - half, 0f, right - half, h, paint)
+            if (frame.firstLine) {
+                canvas.drawLine(left + half, half, right - half, half, paint)
+            }
+            if (frame.lastLine) {
+                canvas.drawLine(left + half, h - half, right - half, h - half, paint)
+            }
+            // 圆角弧：把直线端点让出来，避免弧与直线重叠加粗
+            if (rTL > 0f && frame.firstLine) {
+                canvas.drawArc(left, 0f, left + rTL * 2f, rTL * 2f, 180f, 90f, false, paint)
+            }
+            if (rTR > 0f && frame.firstLine) {
+                canvas.drawArc(right - rTR * 2f, 0f, right, rTR * 2f, 270f, 90f, false, paint)
+            }
+            if (rBL > 0f && frame.lastLine) {
+                canvas.drawArc(left, h - rBL * 2f, left + rBL * 2f, h, 90f, 90f, false, paint)
+            }
+            if (rBR > 0f && frame.lastLine) {
+                canvas.drawArc(right - rBR * 2f, h - rBR * 2f, right, h, 0f, 90f, false, paint)
+            }
+        }
+
+        PaintPool.recycle(paint)
+    }
+
+    /**
+     * 背景图 shader。
+     *
+     * 图片走 [ImageProvider.getImage]，和正文插图共用同一个 LRU 与同一套
+     * 「epub zip / 书源缓存目录」寻址 —— 不新开缓存，也不在这里做网络请求。
+     * 首次未命中会返回内置的错误占位图，下一次绘制（用户翻回来）就能命中。
+     *
+     * 🔴 拿不到 book 时返回 null（不画背景图），不要抛异常：
+     * 预览/排版探针等场景下 `ReadBook.book` 可能为空，抛出去会整页白屏。
+     */
+    private fun backgroundShader(frame: EpubBoxFrame): BitmapShader? {
+        val book = ReadBook.book ?: return null
+        val href = frame.box.background.imageHref ?: return null
+        val w = frame.width.toInt().coerceAtLeast(1)
+        val hh = height.toInt().coerceAtLeast(1)
+        val bitmap = runCatching { ImageProvider.getImage(book, href, w, hh) }.getOrNull()
+            ?: return null
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+
+        val repeat = when (frame.box.background.repeat) {
+            EpubBackgroundRepeat.NoRepeat -> Shader.TileMode.CLAMP
+            EpubBackgroundRepeat.RepeatX -> Shader.TileMode.REPEAT
+            EpubBackgroundRepeat.RepeatY -> Shader.TileMode.REPEAT
+            EpubBackgroundRepeat.Repeat -> Shader.TileMode.REPEAT
+        }
+        /* 横向平铺、纵向不平铺时用 CLAMP 会拉出竖条，所以 RepeatX/RepeatY
+         * 只能近似成 REPEAT —— 中文字里这两者在正文盒子上几乎不出现，
+         * 为了不引入第二种绘制路径（逐块 drawBitmap），这里选择近似。 */
+        val shader = BitmapShader(bitmap, repeat, repeat)
+        val matrix = Matrix()
+        val bw = bitmap.width.toFloat()
+        val bh = bitmap.height.toFloat()
+        val boxW = frame.width
+        val boxH = height
+        val scale = when (val size = frame.box.background.size) {
+            is EpubBackgroundSize.Cover -> maxOf(boxW / bw, boxH / bh)
+            is EpubBackgroundSize.Contain -> minOf(boxW / bw, boxH / bh)
+            is EpubBackgroundSize.Explicit -> {
+                val sw = (size.width as? EpubSizeValue.Px)?.value
+                val sh = (size.height as? EpubSizeValue.Px)?.value
+                when {
+                    sw != null && sw > 0f -> sw / bw
+                    sh != null && sh > 0f -> sh / bh
+                    else -> 1f
+                }
+            }
+
+            else -> 1f
+        }
+        matrix.setScale(scale, scale)
+        val scaledW = bw * scale
+        val scaledH = bh * scale
+        val pos = frame.box.background.position
+        matrix.postTranslate(
+            (boxW - scaledW) * pos.xPercent,
+            (boxH - scaledH) * pos.yPercent
+        )
+        shader.setLocalMatrix(matrix)
+        return shader
     }
 
     /**
