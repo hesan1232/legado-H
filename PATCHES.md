@@ -519,6 +519,44 @@
   debug 签名已验，dex 断言 9 个符号全在）
 - **未做**：行内图（正文内图标仍单独占一行）、脚注点击、首字下沉 —— 见任务清单 §12.3
 
+### 23. `P3-0a` — 书源原始 HTML 采集（`.rh` 旁路，未接排版）
+
+书源 CSS 的第一片。**只采集，不消费**：压平文本一个字符都不改，产品行为零变化。
+目的是把「书源 CSS 值不值得吃」的判断放到真实数据上（见任务清单 §13.5 的侦察表）。
+
+- **新增** `help/book/RawContentStore.kt`（191 行）：`looksLikeHtml` gate + `normalize` + `join`
+  - gate 只认**含块级标签**的正文。实测 2940 个有正文规则的书源：`@html` 占 56%、
+    `@text/@textNodes` 占 20%、其余 24% 是 `$.data.content` 这类 JSON API（纯文本）。
+    纯文本灌进 `Jsoup.parseBodyFragment` 会被 builder 折叠空白 ⇒ 整章塌成一段
+  - 净化三件事：`img` 相对路径绝对化（`data-src`/`data-original`/`data-lazy-src`… 优先于 `src`，
+    与 `HtmlFormatter.formatImagePattern` 的优先级对齐）；`a[href]` 绝对化且保留 `#fn1` 页内锚点；
+    删 `script`/`noscript`。**`<style>` 与 `class` 必须留** —— 那是整个 P3-0 的输入
+- **新增** `BookContent.ParsedPage`：原来的 `Pair<String, List<String>>` 加不下第三个返回值
+- **改** `BookContent` 私有 `analyzeContent`：在 `formatKeepImg` **之前**旁路采集（CSS 只在这个时刻还在）；
+  `restoreUseHtml` 把 `{usehtml_N}` 占位符换回原文并**剥掉 `<usehtml>` 壳**
+  （不剥壳 ⇒ Jsoup 造个未知元素 ⇒ `isBlockElement` 判成块 ⇒ 白多一层段）
+- **成对约束**：每页都采到才写整章（`rawList.size == contentList.size`）。
+  半份 raw 会让上半章有样式、下半章没有，比整体降级更难看
+- **改** `BookHelp`：`saveRawContent`/`getRawContent`/`delRawContent`/`clearStructuredCache`。
+  落盘 `00012-<md5>.rh`，与 `.nb`、`.st<四维>` 同目录并列
+- 🔴 **失效链修复**：`delContent` 原来是「只删 `.nb`」，而「重新获取正文」正是走它
+  ⇒ `.rh` 与 `.st` 全是旧的 ⇒ **结构化路径显示旧章节，用户以为修好了**。
+  现在三件套一起删，并 `EpubParagraphCache.removeChapter`（内存 LRU 也要清）
+- **改** 三个手改正文的出口（`ContentEditDialog` / `ReadBookViewModel.saveContent` / `reverseContent`）：
+  删 raw 让精排降级。重写成 `<p>` 会丢掉用户没看到的 class/style，反而制造半样式章节
+- **开关**：复用 `useStructuredEpub`，不新加项。用户打开它的意图就是「我要精排」，
+  而 raw 是精排的唯一原料，两者必须同生同灭
+- **体积闸**：单页 2 MB、整章 8 MB。防的是「翻页书拼出几十兆」，不是防恶意
+- **侦察**：Debug 版每章一条 `原始HTML <书名>/<章节> <字节>B style=N class=M`；
+  Release 版被 `BuildConfig.DEBUG` 挡住（dex 里已确认不含该串，证明零成本）
+- **验证**：单测 **270 项全绿**（`tests=270 failures=0 errors=0`，新增 12 项；
+  其中 `epubcss` 包 204 项 —— 上一批记的「203 项」是当时只统计了这个包，全量口径一直是 258+）；
+  ⚠️ 本批出的是**首个 release 包**（前几批都是 debug 包）：
+  `legado_app_3.26.103015.apk` **19.43 MiB**（R8 + 资源压缩后的正常体积，debug 包 37 MiB 不可比）；
+  签名 V1/V2/V3 通过；dex 断言 `保存原始正文失败` 在、`原始HTML` 不在
+- **R8 说明**：`clearStructuredCache` 在 release dex 里被删掉了 —— 它当前**没有调用者**，
+  R8 连字符串一起消除，属预期。P3-0d 接 UI 后会自动回来，别按「符号缺失」去查
+
 ## 构建与签名
 
 ```bash

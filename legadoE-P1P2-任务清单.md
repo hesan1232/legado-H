@@ -622,3 +622,69 @@ d 片收益撑不起 c 片复杂度 —— 这个判断要在写 loader 之前�
 
 `hr` 与竖排提示本批已补齐（见 §12.1 末两行）。
 
+
+---
+
+## 十三、P3-0a 书源原始 HTML 采集（2026-10-30）
+
+按 §11.5.6 的分片施工，本批**只做采集**：不接排版、不加 UI、不改压平文本的任何一个字符。
+目标是把「书源 CSS 到底值不值得吃」的判断建立在真实数据上，而不是先写 loader 再看。
+
+### 13.1 落地清单
+
+| 项 | 交付 | 判据 |
+|---|---|---|
+| 新 `RawContentStore`（help/book，191 行） | `looksLikeHtml` gate + `normalize` 净化 + `join` 拼接 | 纯文本/超限不采；img 绝对化；`<style>`/`class` 保留 |
+| gate | 只认含**块级**标签的正文（`p/div/br/h1-6/li/table/figure/pre/hr` 等） | 20% 的 `@text` 与 24% 的 JSON API 纯文本不会被灌进 Jsoup 塌成一段 |
+| 净化 | `img` 相对路径绝对化（`data-src`/`data-original`/`data-lazy-src`… 优先于 `src`）；`a[href]` 绝对化、页内锚点保留；删 `script`/`noscript`；**`style` 与 `class` 必须留** | 与 `HtmlFormatter.formatImagePattern` 的 `data-*` 优先级一致，避免 raw 与压平指向不同的图 |
+| 采集时机 | `BookContent` 私有 `analyzeContent` 里、`formatKeepImg` **之前** | 这是 CSS 还在的唯一时刻 |
+| `<usehtml>` 还原 | `restoreUseHtml`：占位符换回原文 + 剥掉 `<usehtml>` 壳 | 不剥壳的话 Jsoup 会造个未知元素，被 `isBlockElement` 判成块，白多一层段 |
+| 成对约束 | 每页都采到才写整章（`rawList.size == contentList.size`） | 半份 raw 会让上半章有样式下半章没有，比整体降级更难看 |
+| 落盘 | `BookHelp.saveRawContent` → `00012-<md5>.rh` | 与 `.nb`、`.st<四维>` 同目录并列，互不覆盖 |
+| 失效链 | `delContent` 改为三件套：`.nb` + `.rh` + 该章全部 `.st*`，并 `EpubParagraphCache.removeChapter` | 「重新获取正文」现在真的会重新算；原来只删 `.nb`，结构化路径读旧桶 ⇒ 点了没反应 |
+| 手改出口 | `ContentEditDialog` / `ReadBookViewModel.saveContent` / `reverseContent` 删 raw | 改完文本与 DOM 已不对应，删掉让精排降级，而不是重写成 `<p>` 制造半样式章节 |
+| 清理能力 | `BookHelp.clearStructuredCache(book)`：删全部 `.rh` + `.st` | UI 入口留 P3-0d，能力先备好 |
+| 侦察日志 | Debug 版每章一条 `原始HTML <书名>/<章节> <字节>B style=N class=M` | 真机打开开关读几章，logcat 就能判断这个源有没有值得吃的 CSS；Release 版被 `BuildConfig.DEBUG` 挡住 |
+| 单测 | `RawContentStoreTest` 11 项 + `EpubParagraphCacheTest` 1 项 | 含端到端：raw 带站点 CSS 直达到 `EpubParagraphBuilder`，`text-indent:2em` 生效 |
+
+### 13.2 与 §11.5 计划的偏差
+
+1. **`ContentRule.css` 字段没加**。它属于 P3-0b 的注入位，本批不消费它，加了就是死字段。
+   b 片一次加（字段 + 编辑器 + 层叠位）比现在分两次改 `ContentRule` 干净。
+2. **`<usehtml>` 做了还原**，而 §11.5 只提到「去标签保内容」。实际必须两步都做：
+   占位符不还原 ⇒ raw 里是 `{usehtml_0}` 文本；壳不剥 ⇒ 多一层块。
+3. **`script`/`noscript` 删了，`iframe`/`form` 没删**。§11.5 原打算删一批非正文标签，
+   但每多删一类就多一处「压平路径保留了、结构化没保留」的守恒差异。本批只删
+   `formatKeepImg` 也删的 `script`，其余留给 b 片按真实样本决定。
+4. **`clearStructuredCache` 的匹配用 `contains(".st")`** 而不是正则：
+   md5 是 16 位 hex、不可能含 `.`，所以不会误伤 `.nb`；写正则反而更难一眼看懂。
+
+### 13.3 三个设计取舍
+
+1. **开关复用 `useStructuredEpub`，没有新加一项**。用户打开它的意图就是「我要精排」，
+   而 raw 是精排的唯一原料 —— 两者必须同生同灭，否则会出现「开关开了但没数据、
+   要等重新获取」的哑状态。代价是关掉开关不会立刻删已采的 raw（要等 P3-0d 的清理入口）。
+2. **体积闸设两道**：单页 2 MB、整章 8 MB。不是防恶意，是防「翻页书拼出几十兆」
+   这种真实形态 —— 采集是旁路，宁可放弃也不能卡住正文获取。
+3. **`ParsedPage` 取代 `Pair`**。加第三个返回值时位置参数就没法读了；具名类型也让
+   「raw 为什么是 null」这件事在类型上自解释。
+
+### 13.4 验证
+
+- 单测 **270 项全绿**（`tests=270 failures=0 errors=0`，新增 12 项；`epubcss` 包 204 项。
+  上一批记的「203 项」是当时只统计了 `epubcss` 包，全量口径一直是 258+）
+- `assembleAppRelease` 出包 `legado_app_3.26.103015.apk`（19.43 MiB，release 签名 V1/V2/V3 通过；这是首个 release 包，此前几批是 debug 包 37 MiB，体积不可比）
+
+### 13.5 留给真机的侦察（P3-0b 的决策输入）
+
+打开「按书籍样式排版」→ 读 3~5 个 `@html` 书源的章节 → 看 logcat 里
+`原始HTML … style=N class=M`：
+
+| 观察结果 | 结论 |
+|---|---|
+| `style` 普遍为 0，`class` 有值 | 站点 CSS 在外链 `<link>` 里（本方案**刻意不做**远程抓取）⇒ b 片只能靠书源级 `.css` 手写，收益取决于书源作者 |
+| `style` 有值但内容是全局 reset / `@media` | 对正文排版无实质影响 ⇒ **c 片（接排版）可以先不做**，只保留 a 片的数据 |
+| `style` 里有 `.content p{…}` 这类正文选择器 | 值得做 b/c 片 |
+
+同时可以人工看 `Android/data/io.legado.app(.release)/files/book_cache/<书>/00012-*.rh`：
+DOM 是否完整、img 是否为绝对 URL、`<style>` 在不在。
