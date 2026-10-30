@@ -15,8 +15,9 @@ package io.legado.app.ui.book.read.page.provider
  *  2. **行尾收进**：行尾禁首标点的右侧空白压掉（≤0.25em − gap）→ 墨迹贴齐版心右缘，每行都生效；
  *  3. **余量**：还差一点时再让 ≤0.25em（声明性出血）。
  *
- * 🔴 出血上限 0.25em 是硬约束：`ContentTextView.onDraw` 按 `ChapterProvider.visibleRect` 裁剪，
- * 而 visibleRect 只比版心宽 10px。超过就被切成半个字，比均缩更难看。
+ * 🔴 出血上限 0.25em 是硬约束：单页模式下 `ContentTextView.onDraw` 的裁剪区比版心宽 10px
+ * （P4-4 起裁剪放开到整页，但**横向上界仍然是屏幕边缘**，而实际可用的视觉余量还是按
+ * `visibleRect` 的 10px 算 —— 超过 10px 的出血会贴着屏幕边缘或压到页边距外面）。
  * 双页模式下右列的右缘就是屏幕中线（`visibleRect` 的 +10px 不足以覆盖），A6 直接把余量降到 0
  * （`hangLimitEm = 0`）—— 宁可少压一点，也不要让标点画进另一栏。
  *

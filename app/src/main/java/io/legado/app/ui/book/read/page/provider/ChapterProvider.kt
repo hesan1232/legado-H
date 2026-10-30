@@ -70,6 +70,21 @@ object ChapterProvider {
     var visibleWidth = 0
         private set
 
+    /**
+     * 渲染视图顶部被页眉盖住的高度（px，P4-4）。
+     *
+     * 渲染视图（`ContentTextView`）铺满整个阅读页面，页眉页脚是**叠在上层的
+     * View**。正文坐标原点仍在内容视图左上角，绘制时整体下移 [contentTopInset] ——
+     * 所以内容视图坐标里的 `y = 0` 是「页眉下边缘」，`y = -contentTopInset` 才是屏幕顶部。
+     * 出血图靠这个负坐标画进状态栏。
+     */
+    var contentTopInset = 0
+        private set
+
+    /** 渲染视图底部被页脚 + 导航栏盖住的高度（px，P4-4），语义同上 */
+    var contentBottomInset = 0
+        private set
+
     @JvmStatic
     var visibleHeight = 0
         private set
@@ -280,19 +295,29 @@ object ChapterProvider {
 
     /**
      * 更新View尺寸
+     *
+     * @param topInset 渲染视图顶部被页眉盖住的高度（px）。P4-4 起渲染视图铺满整个页面，
+     *   正文区域从 `topInset + paddingTop` 开始 ⇒ 排版用的逻辑高度必须扣掉它。
+     *   出血图/全屏背景则利用这段空间画到状态栏里。
+     * @param bottomInset 底部被页脚 + 导航栏盖住的高度（px），同上。
      */
-    fun upViewSize(width: Int, height: Int) {
+    fun upViewSize(width: Int, height: Int, topInset: Int = 0, bottomInset: Int = 0) {
         if (width <= 0 || height <= 0) {
             return
         }
-        if (width != viewWidth || height != viewHeight) {
+        contentTopInset = topInset.coerceAtLeast(0)
+        contentBottomInset = bottomInset.coerceAtLeast(0)
+        /* 逻辑高度：扣掉页眉页脚。`viewHeight` 是「正文排版可用高度」的唯一来源，
+         * 保持它与 P4-4 之前完全一致 ⇒ 分页结果一个字都不变。 */
+        val logicHeight = (height - contentTopInset - contentBottomInset).coerceAtLeast(1)
+        if (width != viewWidth || logicHeight != viewHeight) {
             if (width == viewWidth) {
                 upViewSizeRunnable = handler.postDelayed(300) {
                     upViewSizeRunnable = null
-                    notifyViewSizeChange(width, height)
+                    notifyViewSizeChange(width, logicHeight)
                 }
             } else {
-                notifyViewSizeChange(width, height)
+                notifyViewSizeChange(width, logicHeight)
             }
         } else if (upViewSizeRunnable != null) {
             handler.removeCallbacks(upViewSizeRunnable!!)

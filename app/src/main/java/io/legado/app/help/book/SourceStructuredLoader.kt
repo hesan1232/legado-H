@@ -85,7 +85,12 @@ object SourceStructuredLoader {
         layoutSource: EpubLayoutSource
     ): List<EpubParagraph>? {
         if (raw.isBlank()) return null
-        val html = if (css.isNullOrBlank()) raw else "$raw\n<style>\n$css\n</style>"
+        /* 书源 css 里的 `url(...)` 必须先绝对化：CSS 的相对地址基准是「样式表文件」，
+         * 而书源 css 没有文件 —— 它只存在于数据库里。不处理的话
+         * `background:url(bg.jpg)` 会被 `ImageProvider` 当成一个不存在的相对路径，
+         * 表现为「书源作者写了背景图，阅读器一片空白」。 */
+        val absoluteCss = absolutizeCssUrls(css, baseHref)
+        val html = if (absoluteCss.isNullOrBlank()) raw else "$raw\n<style>\n$absoluteCss\n</style>"
 
         /* `parseBodyFragment`：raw 本来就只是正文片段（`normalize` 取的是 `doc.body().html()`），
          * 用 `parse` 会造出 `<html><head><body>` 三层容器，builder 会给它多算一层块。 */
@@ -126,6 +131,41 @@ object SourceStructuredLoader {
         if (origin.isNullOrBlank()) return@runCatching null
         appDb.bookSourceDao.getBookSource(origin)?.getContentRule()?.css
     }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** `url(...)` / `url('...')` / `url("...")` */
+    private val cssUrlRegex = Regex(
+        """url\(\s*(['"]?)([^'")]+)\1\s*\)""",
+        setOf(RegexOption.IGNORE_CASE)
+    )
+
+    /**
+     * 把书源 css 里的 `url(...)` 绝对化（P3-0b 补强）。
+     *
+     * 四种情况：
+     * - `data:` ⇒ 原样（内联图片，没有地址可拼）
+     * - `http(s)://` ⇒ 原样
+     * - `//host/path` ⇒ 补 `https:`（协议相对地址，站点里很常见）
+     * - 其余 ⇒ 以章节 URL 为基准解析（`url(bg.jpg)` 相对章节页）
+     *
+     * 解析失败就原样返回，绝不因为一条背景图把整章 css 丢掉。
+     */
+    fun absolutizeCssUrls(css: String?, baseHref: String): String? {
+        if (css.isNullOrBlank()) return css
+        return runCatching {
+            val base = java.net.URL(baseHref)
+            cssUrlRegex.replace(css) { match ->
+                val raw = match.groupValues[2].trim()
+                val absolute = when {
+                    raw.isEmpty() -> raw
+                    raw.startsWith("data:", true) -> raw
+                    raw.startsWith("http://", true) || raw.startsWith("https://", true) -> raw
+                    raw.startsWith("//") -> "https:$raw"
+                    else -> java.net.URL(base, raw).toString()
+                }
+                "url($absolute)"
+            }
+        }.getOrDefault(css)
+    }
 
     /**
      * 书源 css 的缓存桶指纹。

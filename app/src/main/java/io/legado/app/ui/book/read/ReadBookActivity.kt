@@ -243,6 +243,11 @@ class ReadBookActivity : BaseReadBookActivity(),
     override val pageFactory get() = binding.readView.pageFactory
     override val pageDelegate get() = binding.readView.pageDelegate
     override val headerHeight: Int get() = binding.readView.curPage.headerHeight
+
+    /* P4-4：渲染视图铺满整页后，触摸坐标换算与排版高度补偿都用这两个偏移，
+     * 而不是 headerHeight（它多含一个 vwRoot.paddingTop）。 */
+    override val contentTopOffset: Int get() = binding.readView.curPage.contentTopOffset
+    override val contentBottomOffset: Int get() = binding.readView.curPage.contentBottomOffset
     override val imgBgPaddingStart: Int get() = binding.readView.curPage.imgBgPaddingStart
     private val nextPageDebounce by lazy { Debounce { keyPage(PageDirection.NEXT) } }
     private val prevPageDebounce by lazy { Debounce { keyPage(PageDirection.PREV) } }

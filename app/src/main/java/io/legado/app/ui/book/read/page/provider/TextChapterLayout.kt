@@ -1720,10 +1720,19 @@ class TextChapterLayout(
         }
         if (width <= 0f) return
         var height = naturalH * width / naturalW
-        // 高度上限：出血顶到底时可用高度也变大（页眉页脚也被图盖住）
-        val maxHeight = contentHeight +
-            (if (bleedTop) paddingTop.toFloat() else 0f) +
-            (if (bleedBottom) paddingBottom.toFloat() else 0f)
+        /* 高度上限：出血顶到底时可用高度也变大（页眉页脚/状态栏/导航栏也被图盖住）。
+         * P4-4 起渲染视图铺满整页，所以可用高度要把上下被页眉页脚盖住的那两段加回来。 */
+        val topBleedExtra = if (bleedTop) {
+            paddingTop.toFloat() + ChapterProvider.contentTopInset.toFloat()
+        } else {
+            0f
+        }
+        val bottomBleedExtra = if (bleedBottom) {
+            paddingBottom.toFloat() + ChapterProvider.contentBottomInset.toFloat()
+        } else {
+            0f
+        }
+        val maxHeight = contentHeight + topBleedExtra + bottomBleedExtra
         if (height > maxHeight) {
             width *= maxHeight / height
             height = maxHeight
@@ -1748,7 +1757,17 @@ class TextChapterLayout(
         // `absStartX`/`paddingTop` 都是 Int（px），这里先转 Float 再参与几何计算
         val absStartXf = absStartX.toFloat()
         val paddingTopF = paddingTop.toFloat()
-        val lineTop = if (bleedTop) 0f else durY + paddingTopF
+        /* 🔴 P4-4：上出血要画进「状态栏 + 页眉」那一带。
+         *
+         * 内容视图的 `y = 0` 是页眉下边缘，`y = -contentTopInset` 才是屏幕顶端 ——
+         * 所以「顶到屏幕」在本坐标系里就是负值。改造前这里写 0f，等于顶到页眉下方，
+         * 状态栏那一条永远是背景色（用户看到的「空白」）。
+         * 左右同理：`slotLeft` 的下限是 0（内容视图左边缘 = 屏幕左边缘）。 */
+        val lineTop = if (bleedTop) {
+            -ChapterProvider.contentTopInset.toFloat()
+        } else {
+            durY + paddingTopF
+        }
         val slotLeft = if (bleedLeft) (absStartXf - paddingLeft).coerceAtLeast(0f) else absStartXf
         // 出血时"槽"就是图本身（宽度已含页边距），否则槽是版心
         val slotWidth = if (bleed != 0) width else contentWidth

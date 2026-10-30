@@ -791,3 +791,75 @@ JSON 列）的用途。代价是每次读要 parse 一次 JSON；目录最多几
   3. 圆角卡片（`.card{background:#f5f5f5;border-radius:8px;padding:1em}`）
   4. 图片段底色（`.duokan-image-gallery{background:#f5f5f5}`）
   5. EPUB 章节开头不再出现两条标题
+
+## 十六、P4-3 float 绕排 + P4-4 全屏渲染层（2026-10-30）
+
+### 16.1 为什么这两片必须一起做
+
+`float` 决定「文字怎么绕开图片/首字」，全屏渲染层决定「图片能画到哪儿」。
+分开做会得到一个假象：绕排生效了，但出血图仍然被裁在版心附近 ——
+用户看到的还是「旁边空一块、上面空一条」。所以这一轮一次改完，一起验。
+
+### 16.2 P4-3 绕排（`EpubFloat`）
+
+| 层 | 改动 | 判据 |
+|---|---|---|
+| CSS | `EpubComputedStyle.floatValue` + `::first-letter` 保留成带标记规则 | 首字规则不进普通匹配，整段字号不变 |
+| 构建 | 浮动 `img` 不打断段落；`duokan-drop-caps-style` / `::first-letter` 生成首字 | 一段仍是 1 段；`text` 少 1 字、`fullText` 不少 |
+| 断行 | `LineBreaker.widthAt(lineIndex)` | 前 2 行窄、第 3 行恢复满宽 |
+| 摆放 | `ParagraphFlow.insetAt/widthAt`，缩进列从 `insetX` 起 | 绕排区不压图、缩进不叠在大字上 |
+| 绘制 | `TextLine.drawParagraphFloat` | 图与大字都在首行画一次 |
+| 落盘 | `#EPUBP4` + `F\|` 行 | 往返不丢字段 |
+
+**守恒红线**：首字从 `text` 摘出后，`EpubConservation`、`joinText`、字数统计全部改用
+`fullText`。否则「首字下沉」会被判成丢字 —— 而丢字会连带搜索命中、TTS 偏移、进度定位。
+
+### 16.3 P4-4 全屏渲染层
+
+改造前的事实（先核对再动手）：
+
+- 页眉页脚是 `ll_header` / `ll_footer` 两个 **Android View**，不在渲染引擎里
+- 渲染层 `ContentTextView` 被约束在它们之间 ⇒ 出血图上限 = 渲染视图边界
+- `onDraw` 里 `clipRect(visibleRect)` 又向内收了 10px ⇒ 连边界都到不了
+- 结论：状态栏那一条**不可能**有图，必然是背景色（用户看到的就是这个）
+
+改法：渲染层铺满整页 + 页眉页脚叠上层 + 坐标原点保持在正文区域。
+
+**分页结果必须不变**：`ChapterProvider.viewHeight = h - topInset - bottomInset`，
+逻辑高度与改造前逐像素相同。这是这次改动唯一的回归红线 ——
+如果真机发现分页变了（每页行数不同），先查这两个 inset 有没有算错。
+
+### 16.4 书源正文 CSS：现在到底怎么给
+
+**已经在跑（P3-0b），不是待做项**。链路：
+
+```
+书源 ruleContent.css
+  → SourceStructuredLoader.buildFromHtml（拼成 <style> 追加到 raw HTML 末尾）
+  → Jsoup.parseBodyFragment
+  → EpubStyleComputer.collectRules（站点内联 <style> 也在这里收）
+  → EpubParagraphBuilder（算成段落）
+  → 精排
+```
+
+- **填在哪**：书源编辑 → 正文规则 → 「正文样式(CSS)」输入框（`rule_content_css`）
+- **怎么生效**：直接塞进 HTML 当 `<style>`，走与 EPUB 完全同一条 CSS 引擎
+- **层叠顺序**：多看合成规则 → 站点自己的 `<style>` → 书源 css（同特异度书源赢）
+- **改完即时生效**：缓存桶名含 css 散列（`cssCacheTag`），不需要清缓存
+- **本轮补强**：`url(...)` 绝对化 —— 书源 css 没有「样式表所在目录」，
+  `background:url(bg.jpg)` 现在按章节 URL 解析，`//host/x.png` 补 `https:`
+- **能力边界**：不抓外链 `<link rel=stylesheet>`（会让排版随网络/防盗链随机变化）；
+  纯文本正文（`@text`，占 76%）没有 DOM 结构，css 只能作用于 `p`/`img` 这类通用标签；
+  想要真正的结构化排版，书源必须给 `@html`
+
+### 16.5 真机待验（累计 12 项）
+
+P4 遗留 5 项（背景图卷首 / 引用块左边框 / 圆角卡片 / 图片段底色 / 不再双标题）＋
+
+6. 首字下沉：`::first-letter{float:left;font-size:3em}` 与 `duokan-two-line-caps` 各一本
+7. 图文混排：`<img style="float:left;width:40%">` 后接长段，文字应绕在右侧
+8. 右浮动：`float:right` 的图应贴右、文字绕左侧
+9. 上出血：`duokan-bleed` 图片应顶到状态栏（页眉文字压在图上）
+10. 全屏图：`duokan-page-fullscreen` 应铺满整页，页脚区也被覆盖
+11. 普通页面回归：页眉页脚位置、点击命中、长按选词、翻页动画都不能变
+12. 书源 css：随便找个书源填 `p{text-indent:0;line-height:1.9}`，改完立刻该生效

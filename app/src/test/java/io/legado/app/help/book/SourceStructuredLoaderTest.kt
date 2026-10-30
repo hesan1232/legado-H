@@ -173,4 +173,46 @@ class SourceStructuredLoaderTest {
         assertEquals("", SourceStructuredLoader.cssCacheTag(null))
         assertEquals("", SourceStructuredLoader.cssCacheTag("  "))
     }
+
+    // ---------- 书源 css 里的 url() 绝对化 ----------
+
+    @Test
+    fun absolutizeCssUrls_handlesFourCases() {
+        val base = "https://m.example.com/ch/1.html"
+        val css = """
+            .a{background:url(bg.jpg)}
+            .b{background:url('https://cdn.x.com/a.png')}
+            .c{background:url("//cdn.x.com/b.png")}
+            .d{background:url(data:image/png;base64,AAA)}
+            .e{background:url(/img/c.png)}
+        """.trimIndent()
+        val out = SourceStructuredLoader.absolutizeCssUrls(css, base)!!
+        assertTrue("相对路径要按章节 URL 解析", out.contains("url(https://m.example.com/ch/bg.jpg)"))
+        assertTrue("绝对地址不动", out.contains("url(https://cdn.x.com/a.png)"))
+        assertTrue("协议相对补 https", out.contains("url(https://cdn.x.com/b.png)"))
+        assertTrue("data URL 不动", out.contains("url(data:image/png;base64,AAA)"))
+        assertTrue("根路径补 origin", out.contains("url(https://m.example.com/img/c.png)"))
+    }
+
+    @Test
+    fun absolutizeCssUrls_survivesBadBase() {
+        val css = ".a{background:url(bg.jpg)}"
+        // 章节 URL 坏掉时不能把整条 css 丢了（那会让书源作者写的所有样式失效）
+        assertEquals(css, SourceStructuredLoader.absolutizeCssUrls(css, "not a url"))
+        assertNull(SourceStructuredLoader.absolutizeCssUrls(null, "https://a.com/x.html"))
+    }
+
+    @Test
+    fun cssUrl_actuallyReachesParagraphBox() {
+        val paras = build(
+            raw = """<p class="bg">有背景的正文</p>""",
+            css = """.bg{background-image:url(bg.jpg);background-color:#ffeecc}"""
+        )
+        val para = paras!!.single()
+        assertEquals(
+            "背景图 href 必须是绝对地址，否则 ImageProvider 找不到",
+            "https://m.example.com/ch/bg.jpg",
+            para.box?.background?.imageHref
+        )
+    }
 }

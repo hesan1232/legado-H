@@ -95,7 +95,9 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (!isMainView) return
-        ChapterProvider.upViewSize(w, h)
+        /* P4-4：渲染视图铺满整页，页眉页脚叠在上层 ⇒ 排版高度必须扣掉它们。
+         * 逻辑高度与改造前逐像素一致（`h - top - bottom`），所以分页结果不变。 */
+        ChapterProvider.upViewSize(w, h, callBack.contentTopOffset, callBack.contentBottomOffset)
         textPage.format()
     }
 
@@ -106,7 +108,19 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
             canvas.translate(0f, scrollY.toFloat())
         }
         check(!visibleRect.isEmpty) { "visibleRect 为空" }
-        canvas.clipRect(visibleRect)
+        /* 🔴 P4-4：裁剪放到整个渲染视图（= 整页），然后把画布平移到「正文区域」原点。
+         *
+         * 改造前这里是 `clipRect(visibleRect)` —— 它向内收 10px，加上渲染视图本身被
+         * 约束在页眉页脚之间，出血图只能画到版心附近，**到不了状态栏**（用户看到的就是
+         * 「出血图/全屏背景上面空一条」）。放开裁剪 + 平移之后：
+         * - 正文坐标不变（原点仍是正文区域左上角），画出来还是原位；
+         * - 出血图用负 y 画进页眉/状态栏，用超出逻辑高度的 y 画进页脚/导航栏。
+         * 正文不会因为放开裁剪而画歪：它的坐标本来就落在版心内。 */
+        canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
+        val topInset = ChapterProvider.contentTopInset
+        if (topInset != 0) {
+            canvas.translate(0f, topInset.toFloat())
+        }
         drawPage(canvas)
     }
 
@@ -621,13 +635,13 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
 
     private fun upSelectedStart(x: Float, y: Float, top: Float) {
         callBack.run {
-            upSelectedStart(x + imgBgPaddingStart, y + headerHeight, top + headerHeight)
+            upSelectedStart(x + imgBgPaddingStart, y + contentTopOffset, top + contentTopOffset)
         }
     }
 
     private fun upSelectedEnd(x: Float, y: Float) {
         callBack.run {
-            upSelectedEnd(x + imgBgPaddingStart, y + headerHeight)
+            upSelectedEnd(x + imgBgPaddingStart, y + contentTopOffset)
         }
     }
 
@@ -770,6 +784,18 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     }
 
     interface CallBack {
+        /**
+         * 内容视图顶部相对页面顶部的偏移（px，P4-4）。
+         *
+         * 改造前这个值是 `headerHeight`（含 `vwRoot.paddingTop`），渲染视图被约束在
+         * 页眉下方；现在渲染视图铺满整页，偏移只剩「状态栏 + 页眉」。
+         */
+        val contentTopOffset: Int
+
+        /** 内容视图底部被页脚 + 导航栏盖住的高度（px，P4-4） */
+        val contentBottomOffset: Int
+
+        /** 含 `vwRoot.paddingTop` 的旧口径（留声/长截屏等外部调用仍在用） */
         val headerHeight: Int
         val imgBgPaddingStart: Int
         val pageFactory: TextPageFactory

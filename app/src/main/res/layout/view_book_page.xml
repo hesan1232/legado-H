@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  阅读页视图层级（P4-4 起）
+
+  🔴 顺序就是 z 序：**先声明的画在下面**。
+  渲染层 `content_text_view` 必须铺满整个页面并排在最前，页眉页脚叠在它上面 ——
+  这样出血图 / 全屏背景才能画到状态栏与页脚下面的物理边缘，
+  而正文仍然排版在被页眉页脚夹住的「正文区域」里（由 ChapterProvider 的
+  contentTopInset / contentBottomInset 扣出来，分页结果与改造前一致）。
+-->
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -7,6 +16,13 @@
     android:layout_height="match_parent"
     android:background="@color/background"
     android:orientation="vertical">
+
+    <io.legado.app.ui.book.read.page.ContentTextView
+        android:id="@+id/content_text_view"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
 
     <FrameLayout
         android:id="@+id/vw_status_bar"
@@ -69,14 +85,6 @@
         android:background="@color/divider"
         android:visibility="invisible"
         app:layout_constraintTop_toBottomOf="@id/ll_header" />
-
-    <io.legado.app.ui.book.read.page.ContentTextView
-        android:id="@+id/content_text_view"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        app:layout_constraintBottom_toTopOf="@id/vw_bottom_divider"
-        app:layout_constraintTop_toBottomOf="@id/vw_top_divider" />
 
     <View
         android:id="@+id/vw_bottom_divider"

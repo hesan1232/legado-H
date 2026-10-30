@@ -640,6 +640,89 @@ P3-0 的第二片：让书源（不是 EPUB）也能吃 CSS。原料来自 #23 �
   `warmBackgroundImages` 这类**方法名找不到是正常的**（R8 内联进调用点），
   要拿稳定锚点验，别按类名查
 
+### 26. `P4-3` — `float` 绕排（图文混排 + 首字下沉）
+
+`float` 从 P2-1 起就在 CSS 白名单里，但**没有任何一行代码读它** ——
+`toComputedStyle` 只把值塞进 `rawDeclarations`，`EpubComputedStyle` 连字段都没有。
+后果与 P4-1 同型：书里写了绕排，阅读器当没写。Reeden 文档也明确「不支持这批书排版会塌」。
+
+**模型**（新增 `epubcss/EpubFloat.kt`）
+- `EpubFloat`：`side` / `imageSrc` / `letter` / `letterSizePx` / `letterRows` / `widthPx·heightPx·widthPercent`
+- `EpubFloatFrame`：排版期解出的几何（`left·width·height·rows·letterSizePx`）
+- `EpubParagraph.floats`；`fullText = leadingLetter + text`
+
+**CSS 层**
+- `EpubComputedStyle.floatValue`（**不继承**，缺省 None）；`EpubStyleComputer.toFloatSide()`
+  额外认 `inline-start/end`（多看导出常见）
+- `EpubCss.Rule.firstLetter`：`::first-letter` / `:first-letter` 不再整条作废，
+  剥成宿主选择器 + 打标记。`matchRules` 显式跳过它 ——
+  不跳会把「首字 3em」套到整段上，整段正文变成 3 倍字号
+
+**构建层**
+- 浮动 `<img>` **不打断段落**（CSS 里 float 不产生段界），挂到正在累积的那一段；
+  段里没文字时退化成普通图片段（不能丢图）
+- `duokan-drop-caps-style: duokan-two/three-line-caps` → 首字下沉（只给行数，字号由行高反推）
+- `::first-letter{float:left;font-size:3em}` → 首字下沉（只给字号，行数由字号反推）
+- 🔴 首字**从 `text` 里摘掉**（不摘会与左侧大字重叠成双字），
+  偏移同步左移 `runs`；守恒与字数统计改用 `fullText`
+- 首字下沉段在书没显式声明 `text-indent` 时强制零缩进
+
+**排版层**
+- `LineBreaker(widthAt: (lineIndex) -> Float)`：逐行可用宽度。
+  **不能**用「拆两段各自断行」近似 —— 那样绕排区最后一行的剩余空间会被整段丢弃
+- `TextChapterLayout.ParagraphFlow`：`insetAt(line)` / `widthAt(line)`
+- `resolveFloatFrames`：宽度依次取 作者 px → 百分比 → 量图；高度同理；
+  `rows = ceil(h / 行高)`（上限 8）；高度按整行对齐
+- 绕排只走精排：ZH/STATIC 的宽度是构造期常量，有 `float` 时直接切 PRECISE
+- `addCharsToLineFirst` 的缩进列从 `insetX` 起画（否则两个全角空格压在大字底下）
+
+**绘制层**（`TextLine.drawParagraphFloat`）
+- 浮动图走 `ImageProvider.getImage`（与正文插图共用 LRU）；
+  首字用 `TextPaint(contentPaint)` 复制后设 `frame.letterSizePx`，
+  基线 `frame.height - descent`（字符底缘贴障碍底部）
+- 障碍挂在**首行**（跨 N 行只画一次）
+
+**落盘**：`#EPUBP3` → `#EPUBP4`，新增可选 `F|side|img|letter|size|rows|w|h|wpct` 行
+
+**验证**：单测 `EpubFloatTest` 11 项（CSS 标记 / 不污染整段 / 浮动图不打断段落 /
+首字摘取 / 单字段落不摘 / 落盘往返 / 坏 F 行只丢绕排 / 逐行宽度 / 无绕排零影响），
+全量 **305 全绿**
+
+**明确不做**：多障碍轮廓求交（矩形模型够用）、`clear`、行内图（要往正文塞占位字符，
+破坏守恒前提）、`box-shadow`
+
+### 27. `P4-4` — 全屏渲染层（出血/全屏图覆盖状态栏）+ 书源 css `url()` 绝对化
+
+用户问「页眉页脚是否在渲染引擎里」「出血图/全屏背景能覆盖全屏吗，不能状态栏空白」。
+
+**核对结论（改造前）**
+- 页眉页脚**不在**渲染引擎里：`ll_header` / `ll_footer` 是两个 ConstraintLayout + `BatteryView`，
+  渲染层 `ContentTextView` 被约束在它们之间
+- 因此出血图上限 = 渲染视图边界；再叠加 `canvas.clipRect(visibleRect)`（内含 -10px 余量），
+  连渲染视图边界都到不了 ⇒ 状态栏那条**必然**是背景色
+
+**改法：渲染层铺满整页，页眉页脚叠在上层**
+- `view_book_page.xml`：`content_text_view` 改为 `top/bottom → parent`，并**移到最前**
+  （XML 顺序即 z 序，后声明的画在上面）
+- `PageView.contentTopOffset` = 状态栏 + 页眉；`contentBottomOffset` = 页脚 + 导航栏。
+  🔴 触摸换算改用它们而**不是** `headerHeight` —— 后者多含 `vwRoot.paddingTop`，
+  多减一次会让点击整体上移一个刘海高度
+- `ChapterProvider.upViewSize(w, h, topInset, bottomInset)`：`viewHeight` 取 `h - top - bottom`，
+  **逻辑高度与改造前逐像素一致** ⇒ 分页结果不变
+- `ContentTextView.onDraw`：`clipRect(0,0,w,h)` + `translate(0, topInset)`。
+  正文坐标原点仍是正文区域左上角，所以正文不移位；出血元素用负 y / 超出逻辑高度画进页眉页脚带
+- `setTypeStructuredImage`：`bleedTop` 时 `lineTop = -contentTopInset`；
+  `maxHeight` 的上下出血余量加上 `contentTopInset` / `contentBottomInset`
+
+**书源 css `url()` 绝对化**（`SourceStructuredLoader.absolutizeCssUrls`）
+- 书源 css 只存在于数据库，没有「样式表所在目录」可作基准 ⇒
+  `background:url(bg.jpg)` 会被 `ImageProvider` 当成不存在的相对路径
+- 四种情况：`data:` 原样 / `http(s)` 原样 / `//host` 补 `https:` / 其余按**章节 URL** 解析
+- 解析失败原样返回（一条背景图不能把整章 css 丢掉）
+
+**单测**：`SourceStructuredLoaderTest` 新增 3 项（四类 url / 坏 baseHref 不丢 css /
+url 真的落到 `EpubParagraph.box.background.imageHref`）
+
 ## 构建与签名
 
 ```bash

@@ -59,9 +59,32 @@ class PageView(context: Context) : FrameLayout(context) {
 
     val headerHeight: Int
         get() {
+            return contentTopOffset + binding.vwRoot.paddingTop
+        }
+
+    /**
+     * 内容视图顶部相对本页面顶部的偏移（px，P4-4）。
+     *
+     * 渲染视图铺满整页后，它自己的 `y = 0` 就在「状态栏 + 页眉」下方 ——
+     * 触摸坐标从页面坐标转内容坐标时只需要减这一个值。
+     *
+     * 🔴 不能再用 [headerHeight]：它含 `vwRoot.paddingTop`（刘海/挖孔留白），
+     * 而渲染视图本来就从 padding 内开始，多减一次会让点击整体上移一个刘海的高度，
+     * 表现为「点的字和选中的字差一行」。
+     */
+    val contentTopOffset: Int
+        get() {
             val h1 = if (binding.vwStatusBar.isGone) 0 else binding.vwStatusBar.height
             val h2 = if (binding.llHeader.isGone) 0 else binding.llHeader.height
-            return h1 + h2 + binding.vwRoot.paddingTop
+            return h1 + h2
+        }
+
+    /** 内容视图底部被页脚 + 导航栏盖住的高度（px，P4-4） */
+    val contentBottomOffset: Int
+        get() {
+            val f = if (binding.llFooter.isGone) 0 else binding.llFooter.height
+            val n = if (binding.vwNavigationBar.isGone) 0 else binding.vwNavigationBar.height
+            return f + n
         }
     val imgBgPaddingStart: Int
         get() {
@@ -407,7 +430,7 @@ class PageView(context: Context) : FrameLayout(context) {
      * @return true:已处理, false:未处理
      */
     fun onClick(x: Float, y: Float): Boolean {
-        return binding.contentTextView.click(x - imgBgPaddingStart, y - headerHeight)
+        return binding.contentTextView.click(x - imgBgPaddingStart, y - contentTopOffset)
     }
 
     /**
@@ -417,7 +440,7 @@ class PageView(context: Context) : FrameLayout(context) {
         x: Float, y: Float,
         select: (textPos: TextPos) -> Unit,
     ) {
-        return binding.contentTextView.longPress(x - imgBgPaddingStart, y - headerHeight, select)
+        return binding.contentTextView.longPress(x - imgBgPaddingStart, y - contentTopOffset, select)
     }
 
     /**
@@ -427,7 +450,7 @@ class PageView(context: Context) : FrameLayout(context) {
         x: Float, y: Float,
         select: (textPos: TextPos) -> Unit,
     ) {
-        return binding.contentTextView.selectText(x - imgBgPaddingStart, y - headerHeight, select)
+        return binding.contentTextView.selectText(x - imgBgPaddingStart, y - contentTopOffset, select)
     }
 
     fun getCurVisiblePage(): TextPage {
@@ -444,7 +467,7 @@ class PageView(context: Context) : FrameLayout(context) {
     }
 
     fun selectStartMove(x: Float, y: Float) {
-        binding.contentTextView.selectStartMove(x - imgBgPaddingStart, y - headerHeight)
+        binding.contentTextView.selectStartMove(x - imgBgPaddingStart, y - contentTopOffset)
     }
 
     fun selectStartMoveIndex(
@@ -460,7 +483,7 @@ class PageView(context: Context) : FrameLayout(context) {
     }
 
     fun selectEndMove(x: Float, y: Float) {
-        binding.contentTextView.selectEndMove(x - imgBgPaddingStart, y - headerHeight)
+        binding.contentTextView.selectEndMove(x - imgBgPaddingStart, y - contentTopOffset)
     }
 
     fun selectEndMoveIndex(
