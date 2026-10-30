@@ -123,6 +123,18 @@
         <item>系统断行</item>
     </string-array>
 
+    <string-array name="epub_layout_source_title">
+        <item>跟随书籍样式</item>
+        <item>混合（字号跟设置）</item>
+        <item>跟随阅读设置</item>
+    </string-array>
+
+    <string-array name="epub_layout_source_value">
+        <item>BOOK</item>
+        <item>MIXED</item>
+        <item>SETTINGS</item>
+    </string-array>
+
     <string-array name="layout_mode_value">
         <item>precise</item>
         <item>zh</item>

@@ -852,6 +852,9 @@
     <string name="reverse_content">Reverse content</string>
     <string name="debug">Debug</string>
     <string name="crash_log">Crash log</string>
+    <string name="structured_epub">按书籍样式排版（EPUB）</string>
+    <string name="structured_epub_summary">读取书里的 CSS：段落缩进、对齐、段距、标题字号、图注与出血图。关闭时与旧版本完全一致</string>
+    <string name="epub_layout_source">书籍样式来源</string>
     <string name="layout_mode">Layout engine</string>
     <string name="use_zh_layout">Custom Chinese line feed</string>
     <string name="image_style">Style of Images</string>

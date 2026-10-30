@@ -70,5 +70,21 @@ enum class EpubLayoutSource {
             MIXED.ordinal -> MIXED
             else -> BOOK
         }
+
+        /**
+         * 从偏好设置里的**字符串**还原。
+         *
+         * 与 `layoutMode` 同一个坑：`NameListPreference` 只能存字符串，而
+         * `Context.getPrefInt` 读字符串会抛 `ClassCastException` —— 那会崩在排版协程里
+         * （用户看到的是白屏），所以读侧必须用 `getPrefString` + 本方法。
+         *
+         * 兼容两种历史写法：枚举名（`BOOK`/`SETTINGS`/`MIXED`）与序号（`0`/`1`/`2`）。
+         * 认不出来一律落 [BOOK]，理由同 [of]。
+         */
+        fun fromPref(value: String?): EpubLayoutSource {
+            if (value.isNullOrBlank()) return BOOK
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) }?.let { return it }
+            return of(value.trim().toIntOrNull() ?: BOOK.ordinal)
+        }
     }
 }

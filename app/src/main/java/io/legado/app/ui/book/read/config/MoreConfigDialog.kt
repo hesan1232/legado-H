@@ -135,6 +135,12 @@ class MoreConfigDialog : BasePrefDialogFragment() {
                 PreferKey.textFullJustify,
                 PreferKey.textBottomJustify,
                 PreferKey.layoutMode,
+                /* P2：结构化 EPUB 开关与样式来源都要**立即重排**。
+                 * 两者的产出都落在章节缓存里（桶名带三态与字号），切了不重排的话，
+                 * 用户看到的是「点了开关但排版没变」—— 这正是 P2-6 缓存四维要解决的问题，
+                 * 但缓存对了还得有人触发重新排版。 */
+                PreferKey.useStructuredEpub,
+                PreferKey.epubLayoutSource,
                 PreferKey.adaptSpecialStyle-> {
                     postEvent(EventBus.UP_CONFIG, arrayListOf(5))
                 }

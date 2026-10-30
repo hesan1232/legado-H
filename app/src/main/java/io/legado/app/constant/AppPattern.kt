@@ -16,6 +16,23 @@ object AppPattern {
     //匹配自定义html格式字符串
     val useHtmlRegex = Regex("<usehtml>.*?</usehtml>", RegexOption.DOT_MATCHES_ALL) //.包含换行
 
+    /**
+     * `<style>`/`<script>` **整块**（含内容）。
+     *
+     * 🔴 为什么必须整块删：`HtmlFormatter` 的格式化只剥标签、不剥文本
+     * （`notImgHtmlRegex` 只匹配 `<...>`），所以正文里内联的
+     * `<style>p{text-indent:2em}</style>` 会变成正文里的一行
+     * `p{text-indent:2em}` —— 用户看到的是「书源返回的 CSS 变成乱码」。
+     * 有的书源用 `@html:` 取整段 HTML，或者站点把样式写在正文容器里，都会踩到。
+     *
+     * 反向引用 `\1` 保证开闭标签同名（`<style>…</script>` 这种畸形串不乱删）。
+     * 惰性量词 + `[\s\S]` 是因为 CSS 常带换行，`.` 默认不匹配换行。
+     */
+    val styleScriptRegex = Regex(
+        "<(style|script)\\b[^>]*>[\\s\\S]*?</\\1\\s*>",
+        RegexOption.IGNORE_CASE
+    )
+
     //dataURL图片类型
     val dataUriRegex = Regex("^data:.*?;base64,(.*)")
     //提取标题中的段评

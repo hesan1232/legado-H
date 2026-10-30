@@ -76,6 +76,25 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
+    <!-- P2：结构化 EPUB（按书里的 CSS 排段落）。默认关，关掉时逐字节等于旧行为 -->
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="false"
+        android:key="useStructuredEpub"
+        android:summary="@string/structured_epub_summary"
+        android:title="@string/structured_epub"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
+    <!-- P2-6：书籍样式的优先来源三态。只在上面那项打开时有意义 -->
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="BOOK"
+        android:entries="@array/epub_layout_source_title"
+        android:entryValues="@array/epub_layout_source_value"
+        android:key="epubLayoutSource"
+        android:title="@string/epub_layout_source"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="true"
         android:key="textFullJustify"

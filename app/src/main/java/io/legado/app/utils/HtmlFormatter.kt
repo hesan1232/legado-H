@@ -1,5 +1,6 @@
 package io.legado.app.utils
 
+import io.legado.app.constant.AppPattern
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import java.net.URL
 import java.util.regex.Pattern
@@ -36,7 +37,14 @@ object HtmlFormatter {
 
     fun formatKeepImg(html: String?, redirectUrl: URL? = null): String {
         html ?: return ""
-        val keepImgHtml = format(html, notImgHtmlRegex)
+        /* 🔴 `<style>`/`<script>` 要**整块**删掉再压平：本类的格式化只剥标签不剥文本，
+         * 正文里内联的 CSS 会原样变成一行正文（`p{text-indent:2em}` 显示给读者看）。
+         * 书源用 `@html:` 取整段 HTML 时最常踩这个；本地 MOBI 同理。
+         *
+         * 放在这里而不是各个调用点：`formatKeepImg` 是正文压平的唯一出口
+         * （书源 / EPUB / MOBI / JS 桥都是它），漏一个就等于留一个脏数据源。 */
+        val stripped = AppPattern.styleScriptRegex.replace(html, "")
+        val keepImgHtml = format(stripped, notImgHtmlRegex)
 
         //正则的“|”处于顶端而不处于（）中时，具有类似||的熔断效果，故以此机制简化原来的代码
         val matcher = formatImagePattern.matcher(keepImgHtml)

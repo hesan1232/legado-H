@@ -388,18 +388,106 @@ P2-5/6/9 只是给这条链加断言、加维度、加基准），补丁台账�
 4. 章末以独占页图结尾的章节：**不能多出空白页**
 5. 切换本书样式三态后图注/出血仍正确（验落盘 `#EPUBP2` 缓存桶）
 
-### 10.6 怎么在真机上打开这个开关（灰度默认关，目前没有 UI 入口）
+### 10.6 怎么在真机上打开这个开关
+
+> **已过时（2026-10-30 起）**：设置入口已做，见 §11.1。下面保留 adb 方式用于「不改 UI 快速对拍」。
+
+**正常路径**：阅读界面 → 设置 → 「按书籍样式排版（EPUB）」打开 → 「书籍样式来源」选
+跟书 / 混合 / 跟设置。改完**立即重排**（`MoreConfigDialog` 里走 `UP_CONFIG[5]`）。
+
+**adb 路径**（免点界面，适合脚本化对比）：
 
 ```bash
-# debug 包名 io.legado.app.debug，默认 prefs 文件名 = <包名>_preferences.xml
 adb shell am force-stop io.legado.app.debug
 adb shell run-as io.legado.app.debug sh -c \
-  'sed -i "s#</map>#<boolean name=\"useStructuredEpub\" value=\"true\" /></map>#" \
+  'sed -i "s#</map>#<boolean name=\"useStructuredEpub\" value=\"true\" /><string name=\"epubLayoutSource\">BOOK</string></map>#" \
    shared_prefs/io.legado.app.debug_preferences.xml'
 adb shell am start -n io.legado.app.debug/io.legado.app.ui.main.MainActivity
-# 关掉：把 value 改回 false（或清应用数据）
 ```
 
+- 🔴 `epubLayoutSource` 存的是**枚举名**（`BOOK`/`SETTINGS`/`MIXED`），不是数字 ——
+  写数字也能读（`fromPref` 兼容旧序号），但 UI 回显会落到第一项
 - 开关只影响 EPUB + 精排（`LayoutMode.PRECISE`）；关着时走压平路径，与改造前逐字节相同
-- 改完设置要**重开章节**（结构化结果是按章缓存在 `BookHelp`，key 含字号/三态/缩进/对齐）
+- 改完设置要**重开章节**（结构化结果按章缓存在 `BookHelp`，桶名含字号/三态/缩进/对齐）
+
+---
+
+## 十一、设置入口 + 书源 CSS（2026-10-30）
+
+### 11.1 本轮改动
+
+| 项 | 交付 |
+|---|---|
+| 灰度开关 UI 入口 | `pref_config_read.xml` 新增「按书籍样式排版（EPUB）」开关与「书籍样式来源」三态，位置紧跟 `layoutMode`；改完立即重排（`UP_CONFIG[5]`） |
+| 三态读侧修正 | `EpubLayoutSource.fromPref(String?)`：`NameListPreference` 存字符串，原来的 `getPrefInt` 会 `ClassCastException` 崩在排版协程 |
+| 书源 `<style>` 污染 | `HtmlFormatter.formatKeepImg` 压平前整块删 `<style>`/`<script>`（含内容） |
+| 单测 | 197 项全绿（新增 6 项 `HtmlFlatStripTest` + 2 项 `fromPref`） |
+
+### 11.2 书源「CSS 变成乱码」的机制
+
+`HtmlFormatter.format` 的正则链：
+
+```kotlin
+wrapHtmlRegex  "</?(?:div|p|br|hr|h\d|article|dd|dl)[^>]*>"  -> "
+"   // 结构变段界
+notImgHtmlRegex "</?(?!img)[a-zA-Z]+(?=[ >])[^<>]*>"          -> ""     // 只剥标签
+```
+
+`notImgHtmlRegex` 匹配的是 `<...>` 本身，**标签里的内容一个字符都不动**。于是：
+
+```
+<p>甲</p><style>p{text-indent:2em}</style><p>乙</p>
+⇒ ＼n　　甲＼n　　p{text-indent:2em}＼n　　乙＼n
+```
+
+读者看到正文中间多出一行 `p{text-indent:2em}`。触发条件：书源用 `@html:` 取整段 HTML，
+或站点把 `<style>` 写在正文容器里（番茄/晋江类站点常见）。
+
+修法是在 `formatKeepImg` 入口删（书源 / EPUB / MOBI / JS 桥四处共用这一个出口），
+而不是各调用点各写一遍。⚠️ 未闭合的 `<style>` 仍会漏 —— 找不到闭合标签时不猜，硬删会吃正文。
+
+**已缓存的章节不受益**：脏数据已压平存盘，需「重新获取正文」。这是内容层修复，不是渲染层。
+
+### 11.3 书源结构化（P3-0）的可行路径与代价
+
+**现状为什么拿不到 CSS**：三层截断，缺一不可
+
+1. `analyzeContent` 里 `HtmlFormatter.formatKeepImg` 把除 `img` 外所有标签剥掉 ⇒ `class`/
+   `style=`/`<style>` 全丢（**这是唯一的信息源，丢了就无解**）
+2. `BookHelp.saveContent` 只存压平文本，没有原始 HTML
+3. 排版层 `resolveStructuredParagraphs` 要求 `book.isEpub`（`isLocal && .epub`）
+
+**要真生效，四处改造**（估计 400~600 行 + 1 个新批次）
+
+| # | 改造 | 说明 |
+|---|---|---|
+| a | `ContentRule.css: String? = null` | 书源级样式表。`ContentRule` 走 Gson 存 `ruleContent` 列，**加字段不需要 Room 迁移** |
+| b | raw HTML 旁路存盘 | `analyzeContent` 里 `formatKeepImg` **之前**的 content 另存一份（`<folder>/<file>.rh`），只在开关打开时写。体积约纯文本 3~5 倍 |
+| c | `SourceStructuredLoader` | raw → Jsoup → 复用 `EpubStyleComputer` + `EpubParagraphBuilder`（这两个类**不依赖 zip**，只要 `loadCss` 回调）。CSS 来源：raw 里的 `<style>`、`style=""`、`ContentRule.css` |
+| d | 放开 `isEpub` 门禁 | 改成「有结构化数据源」，书源侧走 c |
+
+**三个语义冲突（比工程量更麻烦，必须先定策略）**
+
+1. **替换净化**：现在是对**压平文本**按行跑正则（`ContentProcessor`）。结构化后输入变了。
+   折中：把规则逐段应用到 `EpubParagraph.text` 上 —— 单行内正则仍生效，跨行的（含 `\n` 的
+   正则、`reSegment`）失效。必须在设置里说清楚
+2. **简繁转换**：同 1，可对段落 text 跑
+3. **段落边界语义变了**：书源现在是「一行一段」，结构化后是「一个 DOM 块一段」。
+   对排版是改善，但用户看到的段落数会变 —— 属于可感知变化，要写进升级说明
+
+**不建议做的事**
+
+- 抓远程 `<link rel=stylesheet>`：多一次网络、防盗链、404 都会让排版随机变化，
+  且书源已有净化规则会与站点 CSS 打架
+- 给书源做「HTML 级 CSS」而不保留 raw：`class` 已丢，选择器无从谈起
+
+**结论**：书源 CSS 不是「接一条线」，是把「书源正文管道」从**文本流**改成**DOM 流**。
+建议单独一批（P3-0），先做 a+b+c（`<style>` + 内联 style，不碰净化），d 跟着开关灰度。
+
+### 11.4 顺带发现（未改）
+
+- `EpubStructuredContent.cacheSuffix` 是四维（字号 + 三态 + 缩进 + 对齐），但**不含
+  `book.getDelTag(Book.rubyTag)`** —— 用户改「删除注音」后不会换桶，要等缓存自然失效
+- 结构化缓存桶无回收：换字号/三态各留一整套全章缓存，`BookHelp` 只在删书时清目录
+- 图表/表格（`<table>`）在结构化路径被当普通块，没有列模型
 

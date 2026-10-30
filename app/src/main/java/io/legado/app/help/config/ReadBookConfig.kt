@@ -259,9 +259,13 @@ object ReadBookConfig {
      *
      * 🔴 只在 [useStructuredEpub] 打开时生效；关闭时这一项完全不被读。
      * 默认 [EpubLayoutSource.BOOK]：打开开关的人多半就是为了「按书排」。
+     *
+     * 🔴 存的是**枚举名**（`BOOK`/`SETTINGS`/`MIXED`，由 `pref_config_read.xml` 的
+     * `NameListPreference` 写入），必须用 `getPrefString` 读 —— 早先这里写的是
+     * `getPrefInt`，一旦从设置界面选中过就会 `ClassCastException` 崩在排版协程里。
      */
     val epubLayoutSource: EpubLayoutSource
-        get() = EpubLayoutSource.of(appCtx.getPrefInt(PreferKey.epubLayoutSource, 0))
+        get() = EpubLayoutSource.fromPref(appCtx.getPrefString(PreferKey.epubLayoutSource))
 
     var hideStatusBar = appCtx.getPrefBoolean(PreferKey.hideStatusBar)
     var hideNavigationBar = appCtx.getPrefBoolean(PreferKey.hideNavigationBar)

@@ -440,6 +440,39 @@
   `hr` 真绘制（无列类型）、脚注体系（P3-1）
 - **书源联动**：无
 
+### 21. `P2-UI` — 结构化 EPUB 设置入口 + 书源 `<style>` 文本污染修复
+
+- **文件**（改 6 + 新增 1 测试）：
+  - `res/xml/pref_config_read.xml`：`layoutMode` 之后新增 `useStructuredEpub`（Switch）与
+    `epubLayoutSource`（NameList，BOOK/MIXED/SETTINGS）
+  - `res/values{,-zh}/strings.xml` + `res/values{,-zh}/arrays.xml`：标题/说明/三态数组
+  - `ReadBookConfig.kt`：`epubLayoutSource` 改用 `getPrefString` + 新增的 `EpubLayoutSource.fromPref`
+  - `epubcss/EpubLayoutSource.kt`：新增 `fromPref(String?)`（认枚举名，兼容旧序号，垃圾值落 BOOK）
+  - `MoreConfigDialog.kt`：两个 key 并入 `layoutMode` 那一支 ⇒ `UP_CONFIG[5]` 立即重排
+  - `constant/AppPattern.kt`：新增 `styleScriptRegex`
+  - `utils/HtmlFormatter.kt`：`formatKeepImg` 压平前**整块**删 `<style>`/`<script>`
+  - 新增单测 `utils/HtmlFlatStripTest.kt`（6 项）
+- **🔴 为什么 `epubLayoutSource` 必须用 `getPrefString`**：`NameListPreference` 只能存字符串，
+  而原来的读法 `getPrefInt(key, 0)` 遇到字符串会抛 `ClassCastException`。这个值是在
+  **排版协程**里读的（`resolveStructuredParagraphs` → `ReadBookConfig.epubLayoutSource`），
+  一旦崩就是整章白屏，不是设置页报错 —— 用户完全看不出原因。三态枚举新增 `fromPref`
+  同时兼容「枚举名」与「早期序号」两种历史写法，认不出来一律落 BOOK（理由同 `of(Int)`）
+- **🔴 书源 CSS 变成正文乱码（本次修的真 bug）**：`HtmlFormatter.format` 的
+  `notImgHtmlRegex` 只匹配 `<...>`，**只剥标签、不剥文本**。所以书源用 `@html:` 取整段
+  HTML、或站点把样式写在正文容器里时，`<style>p{text-indent:2em}</style>` 会压平成
+  正文里的一行 `p{text-indent:2em}`。修在 `formatKeepImg` 入口（正文压平的唯一出口，
+  书源 / EPUB / MOBI / JS 桥四处共用），而不是各调用点各写一遍
+- **`styleScriptRegex` 用反向引用 `\1`**：保证开闭标签同名，`<style>…</script>` 这种畸形串
+  不会从 `<style>` 一路删到后面。⚠️ **未闭合的 `<style>` 仍会漏**（找不到 `</style>` 就不匹配），
+  这种书源产出本身已经坏了，不做「删到结尾」的猜测（会吃掉正文）
+- **已缓存章节不受益**：脏数据是压平后存盘的（`book_cache/<folder>/<file>`），修复只作用于
+  新抓取的章节。用户需「重新获取正文」或等缓存清理 —— 这是**内容**层的修复，不是渲染层
+- **验证**：单测 **197 项全绿**（`tests=197 failures=0 errors=0`）；新增 6 项钉住：
+  CSS 块整块删除 / 多行带属性 / script 块 / 大小写标签 / 畸形配对不吞正文 / 无样式不改写
+- **未做（书源结构化，见任务清单 §11.3）**：书源正文的结构化排版（需要 raw HTML 旁路存盘）
+- **书源联动**：书源作者若想让正文排版生效，目前仍只能用 `<usehtml>` + `[newpage]`；
+  `ContentRule.css` 字段与 raw HTML 通道待 P3
+
 ## 构建与签名
 
 ```bash

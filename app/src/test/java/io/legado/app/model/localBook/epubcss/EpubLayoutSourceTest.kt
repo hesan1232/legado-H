@@ -200,4 +200,24 @@ class EpubLayoutSourceTest {
         assertEquals(EpubLayoutSource.BOOK, EpubLayoutSource.of(99))
         assertEquals(EpubLayoutSource.BOOK, EpubLayoutSource.of(-1))
     }
+
+    @Test
+    fun fromPref_readsEnumNameCaseInsensitively() {
+        // 设置界面存的是枚举名（NameListPreference 只能存字符串）
+        assertEquals(EpubLayoutSource.BOOK, EpubLayoutSource.fromPref("BOOK"))
+        assertEquals(EpubLayoutSource.SETTINGS, EpubLayoutSource.fromPref("settings"))
+        assertEquals(EpubLayoutSource.MIXED, EpubLayoutSource.fromPref("Mixed"))
+    }
+
+    @Test
+    fun fromPref_acceptsLegacyOrdinalAndGarbage() {
+        // 兼容早期按序号写进 prefs 的版本，以及「用户手改 / 未知值」
+        assertEquals(EpubLayoutSource.SETTINGS, EpubLayoutSource.fromPref("1"))
+        assertEquals(EpubLayoutSource.MIXED, EpubLayoutSource.fromPref(" 2 "))
+        assertEquals(EpubLayoutSource.BOOK, EpubLayoutSource.fromPref(null))
+        assertEquals(EpubLayoutSource.BOOK, EpubLayoutSource.fromPref(""))
+        assertEquals(EpubLayoutSource.BOOK, EpubLayoutSource.fromPref("whatever"))
+        assertEquals(EpubLayoutSource.BOOK, EpubLayoutSource.fromPref("42"))
+    }
+
 }
