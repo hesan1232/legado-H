@@ -491,3 +491,41 @@ notImgHtmlRegex "</?(?!img)[a-zA-Z]+(?=[ >])[^<>]*>"          -> ""     // 只�
 - 结构化缓存桶无回收：换字号/三态各留一整套全章缓存，`BookHelp` 只在删书时清目录
 - 图表/表格（`<table>`）在结构化路径被当普通块，没有列模型
 
+---
+
+## 十二、P2-10 缓存治理 / 断行开关 / 解析缓存 / 日志分级 / 分隔线 + 竖排（2026-10-30）
+
+### 12.1 落地清单
+
+| 项 | 交付 | 判据 |
+|---|---|---|
+| 缓存桶回收 | `BookHelp.pruneStructuredBuckets`：同章只留最近 2 个桶（按 `lastModified`） | 只删前缀 `00012-<md5>.st` 的兄弟文件，正文 `.nb` 与别的章一个都不碰 |
+| 内存 LRU | `epubcss/EpubParagraphCache`（新）：章粒度、默认 4 章、`LinkedHashMap(accessOrder)` | 键含 bookUrl+chapterUrl+bucket 三维，纯 JVM 可测（7 项） |
+| 注音进桶 | `cacheSuffix(..., delRuby)`；`StructuredContentLoader` 传 `book.getDelTag(Book.rubyTag)` | 删注音后不再读旧桶（原缺陷：改了设置要等缓存自然失效） |
+| 断行开关 | 「预收紧断行」`preShrink`：`PreferKey` + `ReadBookConfig` + `pref_config_read.xml` + strings + `MoreConfigDialog` 重排 | 默认 false = 与系统断行等价；开起来每行多 1~2 字、页码变小 |
+| CSS 解析缓存 | `EpubFile.cssRulesCache` + `EpubStyleComputer.loadParsedCss` | 同一本书 `style.css` 只 `parseRules` 一次（换书实例重建 ⇒ 不会串书） |
+| 日志分级 | 守恒 `Level.OK` 由 `AppLog.put` 改成 `putDebug` | 每章一条 OK 会把 `BROKEN` 挤出 100 条上限的日志列表 |
+| 分隔线 | `TextChapterLayout.setTypeStructuredRule`：造一行 `TextHtmlColumn(HR_PLACE_STR)` | 复用压平路径的 3px 横线绘制；行内保留 `HR_PLACE_CHAR` 防位置少 1 |
+| 竖排提示 | builder 扫规则表得 `verticalWriting`；`EpubFile.hintVerticalWritingOnce` 每本书一次 toast | `writing-mode` 不在可继承表 ⇒ 逐元素查会漏 `html/body` 选择器 |
+
+### 12.2 本轮的设计取舍
+
+1. **桶保留 2 个而不是 1 个**：读者经常来回切字号/三态对比排版，只留一个等于每次切换都
+   全章重算；`lastModified` 排序的「最近两个」正好覆盖 A/B。
+2. **LRU 按章计而不是按字节**：一章 3000 段约 0.3~1 MB，4 章 2~4 MB，与一屏 bitmap 同量级；
+   阅读器自身的 `TextPage` 也只缓存当前章与前后各一章。
+3. **`delRuby=false` 不改老桶名**：语义没变，让老缓存继续命中，避免升级后整本重算。
+4. **解析缓存放实例上**：`getEFile` 换书重建实例 ⇒ 生命周期天然正确，不用手写失效逻辑。
+5. **`preShrink` 默认仍关**：它会改变断行决策 ⇒ 页码分布变化（同 G-5 的规矩：影响页码的
+   开关不替用户默认打开）。
+
+### 12.3 仍缺的三项（结构化路径，归 P3）
+
+| 缺口 | 为什么不在本批做 |
+|---|---|
+| 行内图（`imgStyleText` 的正文内图标） | 真行内图要给图片分配一个占位字符（压平路径用 `srcReplaceStr`），意味着 `EpubParagraph.text` 里会出现非正文内容 ⇒ 与「text 只含正文」的守恒前提冲突，得同时改 builder 的 run 模型、`EpubConservation` 的压平对照与断行器的列装配，是 P3 量级 |
+| 脚注点击（`duokan-footnote`） | 需要把脚注文本带进段落、再在排版层挂点击与弹窗；还要处理「脚注在文末锚点」的第二种形态 |
+| 首字下沉（`duokan-drop-caps`） | 要跨行的浮动字形区域，`TextLine` 只有等距列模型，属版面结构改造 |
+
+`hr` 与竖排提示本批已补齐（见 §12.1 末两行）。
+

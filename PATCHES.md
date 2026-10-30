@@ -473,6 +473,52 @@
 - **书源联动**：书源作者若想让正文排版生效，目前仍只能用 `<usehtml>` + `[newpage]`；
   `ContentRule.css` 字段与 raw HTML 通道待 P3
 
+### 22. `P2-10` — 缓存治理 + 断行开关 + 解析缓存 + 日志分级 + 分隔线/竖排
+
+- **文件**（新增 2 + 改 8）：
+  - `epubcss/EpubParagraphCache.kt`（新）：进程内 LRU（章为粒度，默认 4，`LinkedHashMap(accessOrder)`）
+  - `BookHelp.kt`：`saveStructuredCache` 写完后 `pruneStructuredBuckets`（同章只留最近 2 个桶）
+  - `epubcss/EpubStructuredContent.kt`：`cacheSuffix` 增加 `delRuby` 维（默认 false 不改老桶名）
+  - `StructuredContentLoader.kt`：LRU 命中最前，落盘命中/现算后回填 LRU；传 `delRuby`
+  - `epubcss/EpubStyleComputer.kt`：新增可选 `loadParsedCss`，`parsedCssOf` 优先走它
+  - `EpubFile.kt`：`cssRulesCache`（按 zip 路径缓存**解析后**规则）；守恒 OK 改 `putDebug`；
+    竖排检测 + 每本书一次提示
+  - `epubcss/EpubParagraphBuilder.kt`：`verticalWriting`（扫描规则表里的 `writing-mode: vertical*`）
+  - `TextChapterLayout.kt`：`setTypeStructuredRule`（`<hr>` 真画线）；`preciseSpecs` 传 `preShrink`
+  - `PreferKey` / `ReadBookConfig` / `pref_config_read.xml` / `strings{,-zh}` / `MoreConfigDialog`：
+    「预收紧断行」设置项
+  - 单测：`EpubParagraphCacheTest`（新，7 项）+ builder 竖排 3 项 + StyleComputer 解析缓存 1 项
+    + StructuredContent 注音桶 1 项
+- **🔴 桶回收只删同章兄弟**：前缀 `00012-<md5>.st`。放宽一个字符就是把用户的**正文**缓存
+  （`<md5>.nb`）删掉 —— 缓存治理的注释里必须写死这条，否则后来人「顺手」就能改坏
+- **🔴 保留 2 个而不是 1 个**：来回切字号/三态是常见操作（对比两种排版），只留一个等于每次
+  切换都全章重算；按 `lastModified` 排序，「最近两个」正好覆盖 A/B
+- **🔴 内存 LRU 不用 `android.util.LruCache`**：本地单测里它是 not mocked 的空壳，一调就抛。
+  自写 `LinkedHashMap(accessOrder = true)` + `@Synchronized`，内容是纯 JVM 可测的
+- **🔴 键必须含 bookUrl**：EPUB 模板的 zip 内路径高度重复（`OEBPS/Text/ch1.xhtml`），
+  少一维就是**串书显示**——比性能问题严重得多
+- **`delRuby` 进桶但不改老桶名**：删注音改的是 builder 输入（文本不同），必须分桶；
+  而 `false` 分支保持 `s20bi2J` 原样 ⇒ 老缓存继续命中，不必全量重算
+- **解析缓存放实例上而不是全局**：`getEFile` 换书时整个实例重建，天然避免「A 书 style.css
+  命中 B 书」。缓存的是 `order` 未重排的原始规则，`collectRules` 末尾 `copy(order = index)`
+  生成新表，不会污染层叠顺序
+- **守恒 OK 改 `putDebug`**：`AppLog.put` 进日志列表（上限 100），每章一条会把真正的
+  `BROKEN` 挤出去 —— 而 `BROKEN` 是这层唯一需要人看的信号。`putDebug` 还受
+  `AppConfig.recordLog` 控制，默认不写
+- **`<hr>` 复用既有绘制分支**：`TextHtmlColumn(charData = HR_PLACE_STR)` 在
+  `drawText` 里就是 `drawRect(0..3px)`。造一行、一个列即可，不必新增列类型；
+  行里仍保留一个 `HR_PLACE_CHAR`，否则 `chapterPosition` 会从这行起全体少 1
+  （进度条与跳转偏移、选中复制取不到该行）
+- **竖排只提示不排版**：`writing-mode` 不在可继承属性表里，逐元素查会漏掉写在 `html`/`body`
+  选择器上的情况 ⇒ 直接扫规则表。提示走 `AppLog.put(toast = true)`，每本书一次
+- **`preShrink` 默认仍为 false**：它会改变断行决策 ⇒ 页码分布变化。只提供开关，
+  并把 key 挂进 `MoreConfigDialog` 的「整章重排」分支（只重绘不会生效）
+- **验证**：单测 **203 项全绿**（`tests=203 failures=0 errors=0`，新增 12 项：
+  `EpubParagraphCacheTest` 7 + builder 竖排 3 + StyleComputer 解析缓存 1 + 注音桶 1）；
+  书源全量回归 90/90 `OK_ALL_GREEN`；出包 `legado_app_3.26.103014.apk`（37.13 MiB，
+  debug 签名已验，dex 断言 9 个符号全在）
+- **未做**：行内图（正文内图标仍单独占一行）、脚注点击、首字下沉 —— 见任务清单 §12.3
+
 ## 构建与签名
 
 ```bash

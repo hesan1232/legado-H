@@ -12,6 +12,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.localBook.epubcss.EpubConservation
+import io.legado.app.model.localBook.epubcss.EpubCss
 import io.legado.app.model.localBook.epubcss.EpubLayoutSource
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParagraph
@@ -138,6 +139,12 @@ class EpubFile(var book: Book) {
             }
             return field
         }
+
+    /** 本次会话里是否见过竖排声明（见 [EpubParagraphBuilder.verticalWriting]） */
+    private var verticalWritingSeen = false
+
+    /** 竖排提示是否已经给过（每本书只提示一次，翻章不再弹） */
+    private var verticalHinted = false
 
     init {
         upBookCover(true)
@@ -405,7 +412,21 @@ class EpubFile(var book: Book) {
             if (flatHtml != null) verifyConservation(chapter, flatHtml, paragraphs, res.href)
             result += paragraphs
         }
+        hintVerticalWritingOnce()
         return result.ifEmpty { null }
+    }
+
+    /**
+     * 竖排降级提示（每本书一次）。
+     *
+     * 竖排（`writing-mode: vertical-rl`）的排版器没有实现，当前只能横排显示 ——
+     * 这是**已知降级**，不提示的话用户会以为是渲染坏了（字序/换行全和纸书不一样）。
+     * 走 `AppLog.put(toast = true)`：既弹一次 toast，也留一条日志供排查。
+     */
+    private fun hintVerticalWritingOnce() {
+        if (!verticalWritingSeen || verticalHinted) return
+        verticalHinted = true
+        AppLog.put("《${book.name}》是竖排书，当前按横排显示", toast = true)
     }
 
     /**
@@ -430,7 +451,9 @@ class EpubFile(var book: Book) {
             EpubConservation.Level.NOTICE -> AppLog.put(
                 "P2-5 段数减少《${chapter.title}》$href ${report.summary()}（字符一致，非丢字）"
             )
-            EpubConservation.Level.OK -> AppLog.put(
+            /* OK 只是心跳：**必须走 putDebug**。曾经用 `AppLog.put`（Level.OK 也进错误列表），
+             * 每章一条会把真正的 BROKEN 挤出日志页 —— 而那才是唯一需要人看的信号。 */
+            EpubConservation.Level.OK -> AppLog.putDebug(
                 "P2-5 守恒 ${report.summary()}《${chapter.title}》$href"
             )
         }
@@ -463,19 +486,36 @@ class EpubFile(var book: Book) {
         val computer = EpubStyleComputer(
             baseTextSizePx = baseTextSizePx,
             baseTextColor = baseTextColor,
-            loadCss = ::loadCssResource
+            loadCss = ::loadCssResource,
+            loadParsedCss = ::loadParsedCss
         )
-        return EpubParagraphBuilder(
+        val builder = EpubParagraphBuilder(
             baseTextSizePx = baseTextSizePx,
             baseTextColor = baseTextColor,
             defaultIndentEm = defaultIndentEm,
             defaultAlign = defaultAlign,
             layoutSource = layoutSource
-        ).build(body, computer, baseHref)
+        )
+        val paragraphs = builder.build(body, computer, baseHref)
+        if (builder.verticalWriting) verticalWritingSeen = true
+        return paragraphs
     }
 
     /** 样式表缓存：一章里多本 css 会被多个元素重复命中，不缓存等于反复解压 zip */
     private val cssResourceCache = HashMap<String, String>()
+
+    /**
+     * **解析后**的规则缓存（按 zip 内路径）。
+     *
+     * 只有原文缓存（[cssResourceCache]）省的是解压与解码，`EpubCss.parseRules` 每章仍要
+     * 重跑一遍正则与括号扫描 —— 一本 500 章的 epubs 就是 500 次同样的解析。
+     * 放在实例上而不是全局：`getEFile` 换书时整个实例重建，缓存随之失效，
+     * 不会出现「A 书的 style.css 命中 B 书」。
+     *
+     * 🔴 缓存的是 `order` 尚未重排的原始规则；`collectRules` 末尾会用
+     * `copy(order = index)` 生成新表，所以复用不会被上一次的层叠顺序污染。
+     */
+    private val cssRulesCache = HashMap<String, List<EpubCss.Rule>>()
 
     private fun loadCssResource(baseHref: String, href: String): String {
         val path = EpubPath.resolve(baseHref, href.substringBefore('#').trim())
@@ -485,6 +525,14 @@ class EpubFile(var book: Book) {
         }.getOrDefault("")
         cssResourceCache[path] = css
         return css
+    }
+
+    private fun loadParsedCss(baseHref: String, href: String): List<EpubCss.Rule> {
+        val path = EpubPath.resolve(baseHref, href.substringBefore('#').trim())
+        cssRulesCache[path]?.let { return it }
+        val rules = EpubCss.parseRules(loadCssResource(baseHref, href))
+        if (rules.isNotEmpty()) cssRulesCache[path] = rules
+        return rules
     }
 
     private fun getImage(href: String): InputStream? {

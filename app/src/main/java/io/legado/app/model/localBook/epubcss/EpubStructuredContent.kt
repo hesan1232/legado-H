@@ -207,10 +207,19 @@ object EpubStructuredContent {
         baseTextSizePx: Float,
         source: EpubLayoutSource,
         defaultIndentEm: Float = 2f,
-        defaultAlign: EpubParaAlign = EpubParaAlign.JUSTIFY
+        defaultAlign: EpubParaAlign = EpubParaAlign.JUSTIFY,
+        /**
+         * 「删除注音」开关（`Book.getDelTag(Book.rubyTag)`）。
+         *
+         * 它直接改 builder 的输入（`<rt>/<rp>` 删不删），产出文本不同 ⇒ 必须进桶，
+         * 否则用户关掉「删除注音」后仍读到删过注音的缓存，症状是「设置了没反应」。
+         * 默认 false 时**不改变既有桶名**（老缓存的格式和当时一致，可继续命中）。
+         */
+        delRuby: Boolean = false
     ): String =
         "s${baseTextSizePx.toInt()}${source.cacheTag}" +
-            "i${defaultIndentEm.toInt()}${defaultAlign.name.first()}"
+            "i${defaultIndentEm.toInt()}${defaultAlign.name.first()}" +
+            (if (delRuby) "r" else "")
 
     /** 稳定输出：去掉浮点尾巴（`2.0` 而不是 `2.0000001`），也让缓存 diff 更可读 */
     private fun Float.num(): String {

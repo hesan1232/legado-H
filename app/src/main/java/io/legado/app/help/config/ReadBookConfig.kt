@@ -275,6 +275,18 @@ object ReadBookConfig {
      */
     var layoutMode: LayoutMode = LayoutMode.of(appCtx.getPrefString(PreferKey.layoutMode))
 
+    /**
+     * 预收紧断行（A4 的 `LineBreaker.preShrink`）。默认 false。
+     *
+     * false：断行只看自然宽度 ⇒ 每行容量与系统断行相同，压缩只能"事后吸收溢出"。
+     * true：判断"这簇放不下"之前先试装一次，压缩后能收进版心就真塞进去 ⇒ 每行多 1~2 字、
+     * 行数更少、页码更小（Reeden 的做法）。
+     *
+     * 🔴 默认关是**有意**的：它会改变断行决策 ⇒ 页码分布变化（同 G-5）。
+     * 只提供开关，不替用户改手感。
+     */
+    val preShrink: Boolean get() = appCtx.getPrefBoolean(PreferKey.preShrink, false)
+
 
     val config get() = if (shareLayout) shareConfig else durConfig
 

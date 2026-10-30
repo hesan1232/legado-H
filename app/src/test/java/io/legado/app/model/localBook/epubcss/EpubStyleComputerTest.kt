@@ -367,4 +367,32 @@ class EpubStyleComputerTest {
         // 后者（body 内的 style）order 更大 ⇒ 后者胜
         assertTrue(rules[1].order > rules[0].order)
     }
+
+    @Test
+    fun parsedCssLoader_takesPrecedenceOverRawLoader() {
+        // P2-10：给了解析好的规则就不必再读原文 + 重新 parseRules。
+        // 这条同时也是「缓存接错线」的守卫：一旦有人把 loadCss 又直接拿去解析，
+        // rawCalls 会变成 1，书里的样式会被走另一条路覆盖。
+        var rawCalls = 0
+        var parsedCalls = 0
+        val document = Jsoup.parse(
+            "<html><head><link href='a.css' rel='stylesheet'/></head><body><p>x</p></body></html>"
+        )
+        val parsed = EpubCss.parseRules("p{text-indent:1em}")
+        val computer = EpubStyleComputer(
+            baseTextSizePx = BASE_TEXT_SIZE,
+            baseTextColor = BASE_TEXT_COLOR,
+            loadCss = { _, _ -> rawCalls++; "p{text-indent:9em}" },
+            loadParsedCss = { _, _ -> parsedCalls++; parsed }
+        )
+        val rules = computer.collectRules(document.body(), "OEBPS/Text/ch1.xhtml")
+            .filter { it.selector == "p" }
+        assertEquals(1, parsedCalls)
+        assertEquals(0, rawCalls)
+        assertEquals(
+            "1em",
+            rules.single().declarations.first { it.name == "text-indent" }.value
+        )
+    }
+
 }

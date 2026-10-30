@@ -1081,6 +1081,9 @@ class TextChapterLayout(
             tick = { if (!context.isActive) throw CancellationException("排版已取消") },
             foldAlways = true,
             hangLimitEm = hangLimitEm,
+            /* A4 预收紧（设置项，默认关）。开了会改变断行决策 ⇒ 页码分布变化，
+             * 所以只在用户显式打开时生效，且 `MoreConfigDialog` 里挂的是「整章重排」。 */
+            preShrink = ReadBookConfig.preShrink,
         ).breakAll()
         if (BuildConfig.DEBUG) {
             val errs = LineBoxInvariants.check(boxes, 0, words.size, maxWidth, metrics)
@@ -1316,9 +1319,14 @@ class TextChapterLayout(
                 }
 
                 EpubParaType.HR -> {
-                    /* 分隔线暂无专用绘制列（`TextLine` 只有文字/图片/Html 三种列），
-                     * 只留垂直空间把上下文分开。真画线要新增列类型，归 P3。 */
-                    durY += contentPaintTextHeight * 0.8f
+                    /* 分隔线：压平路径把它变成 `HR_PLACE_CHAR` 一个字符 + 一条
+                     * `TextHtmlColumn(HR_PLACE_STR)` 画 3px 横线。结构化路径没有那个字符
+                     * （`<hr>` 在压平里是块级 ⇒ 只剩 `\n`），所以在这里**自己造一行**：
+                     * 一个横跨版心的 Html 列，行文本仍记一个占位字符 —— 页码/进度按行文本
+                     * 偏移计算，行里一个字符都没有会让 `chapterPosition` 少算一位。 */
+                    setTypeStructuredRule(para)
+                    stringBuilder.append(HR_PLACE_CHAR)
+                    pendingTextPage.lines.lastOrNull()?.isParagraphEnd = true
                 }
 
                 else -> {
@@ -1516,6 +1524,47 @@ class TextChapterLayout(
              * 不传会让断行器把正文首字当缩进簇吃掉。 */
             indentChars = indentCharsOf(para),
         )
+        if (para.spaceAfterEm > 0f) {
+            durY += textHeight * para.spaceAfterEm
+        }
+    }
+
+    /**
+     * 结构化分隔线（`<hr>`，P2-10）。
+     *
+     * 压平路径的 `<hr>` 会变成一个占位字符 + 一条 `TextHtmlColumn(HR_PLACE_STR)`，
+     * [io.legado.app.ui.book.read.page.entities.column.TextHtmlColumn.drawText] 遇见它
+     * 就在列区间里画 3px 横线。这里**直接造一行**走同一个绘制分支：
+     * 不加图片列、不加新列类型，也不用改绘制层。
+     *
+     * 🔴 行里保留一个占位字符（[HR_PLACE_CHAR]）：`chapterPosition` / `pagePosition`
+     * 是按「行文本在章节里的偏移」累加的，行里一个字符都没有会让后续所有行的位置少 1，
+     * 表现是进度条与跳转略微偏移、选中复制取不到这一行。
+     */
+    private suspend fun setTypeStructuredRule(para: EpubParagraph) {
+        val textHeight = contentPaintTextHeight
+        if (para.spaceBeforeEm > 0f) {
+            durY += textHeight * para.spaceBeforeEm
+        }
+        val textLine = TextLine()
+        prepareNextPageIfNeed(durY + textHeight)
+        val start = absStartX.toFloat()
+        val end = start + visibleWidth.toFloat()
+        textLine.text = HR_PLACE_CHAR
+        textLine.addColumn(
+            TextHtmlColumn(
+                start = start,
+                end = end,
+                charData = HR_PLACE_STR,
+                mTextSize = contentPaint.textSize,
+                mTextColor = contentPaint.color,
+                linkUrl = null
+            )
+        )
+        calcTextLinePosition(textPages, textLine, stringBuilder.length)
+        textLine.upTopBottom(durY, textHeight, contentPaintFontMetrics)
+        pendingTextPage.addLine(textLine)
+        durY += textHeight * lineSpacingExtra
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm
         }

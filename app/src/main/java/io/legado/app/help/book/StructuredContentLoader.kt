@@ -7,6 +7,7 @@ import io.legado.app.model.localBook.EpubFile
 import io.legado.app.model.localBook.epubcss.EpubLayoutSource
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParagraph
+import io.legado.app.model.localBook.epubcss.EpubParagraphCache
 import io.legado.app.model.localBook.epubcss.EpubStructuredContent
 
 /**
@@ -34,13 +35,22 @@ object StructuredContentLoader {
         if (baseTextSizePx <= 0f) return null
         return runCatching {
             val bucket = EpubStructuredContent.cacheSuffix(
-                baseTextSizePx, layoutSource, defaultIndentEm, defaultAlign
+                baseTextSizePx, layoutSource, defaultIndentEm, defaultAlign,
+                /* 「删除注音」直接改 builder 的输入（`<rt>/<rp>` 删不删），产出文本不同 ⇒
+                 * 必须进桶。否则改这个设置后仍命中旧桶，表现为「设置了没反应」。 */
+                delRuby = book.getDelTag(Book.rubyTag)
             )
 
-            // ① 缓存命中（decode 对坏数据返回空列表 ⇒ 视为未命中，重新生成）
+            // ⓪ 进程内 LRU：翻回读过的章节不必再读文件 + 反序列化
+            EpubParagraphCache.get(book.bookUrl, chapter.url, bucket)?.let { return it }
+
+            // ① 磁盘缓存命中（decode 对坏数据返回空列表 ⇒ 视为未命中，重新生成）
             BookHelp.getStructuredCache(book, chapter, bucket)?.let { raw ->
                 val decoded = EpubStructuredContent.decode(raw)
-                if (decoded.isNotEmpty()) return decoded
+                if (decoded.isNotEmpty()) {
+                    EpubParagraphCache.put(book.bookUrl, chapter.url, bucket, decoded)
+                    return decoded
+                }
             }
 
             // ② 从 zip 现算
@@ -49,6 +59,7 @@ object StructuredContentLoader {
                 defaultIndentEm, defaultAlign, layoutSource
             ) ?: return null
             if (built.isEmpty()) return null
+            EpubParagraphCache.put(book.bookUrl, chapter.url, bucket, built)
 
             // ③ 回写（失败不影响本次阅读）
             BookHelp.saveStructuredCache(

@@ -284,4 +284,19 @@ class EpubStructuredContentTest {
         assertEquals("a.jpg", back[0].imageSrc)
     }
 
+
+    @Test
+    fun cacheSuffix_bucketsByRubyFlag() {
+        // 「删除注音」改的是 builder 的输入（<rt>/<rp> 删不删），产出文本不同 ⇒ 必须进桶。
+        // 但不删时**不改变老桶名**：老缓存是同一个语义，继续命中才不必全量重算。
+        val off = EpubStructuredContent.cacheSuffix(
+            20f, EpubLayoutSource.BOOK, 2f, EpubParaAlign.JUSTIFY, delRuby = false
+        )
+        val on = EpubStructuredContent.cacheSuffix(
+            20f, EpubLayoutSource.BOOK, 2f, EpubParaAlign.JUSTIFY, delRuby = true
+        )
+        assertEquals("s20bi2J", off)
+        assertNotEquals(off, on)
+    }
+
 }

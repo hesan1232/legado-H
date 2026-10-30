@@ -58,6 +58,12 @@ object BookHelp {
     private const val cacheFolderName = "book_cache"
     private const val cacheImageFolderName = "images"
     private const val cacheEpubFolderName = "epub"
+
+    /**
+     * 每章保留几个结构化缓存桶（见 [pruneStructuredBuckets]）。
+     * 2 个 = 当前 + 上一次，够用户来回对比字号/三态，又不至于让缓存无上限增长。
+     */
+    private const val STRUCTURED_BUCKET_KEEP = 2
     private val downloadImages = ConcurrentHashMap<String, Mutex>()
 
     val cachePath = FileUtils.getPath(downloadDir, cacheFolderName)
@@ -224,9 +230,37 @@ object BookHelp {
                 book.getFolderName(),
                 bookChapter.getFileName("st$bucket")
             ).writeText(content)
+            pruneStructuredBuckets(book, bookChapter)
         }.onFailure {
             // 缓存写不进去只影响下次启动速度，不能影响这次阅读
             AppLog.put("保存结构化章节缓存失败 ${book.name} ${bookChapter.title}", it)
+        }
+    }
+
+    /**
+     * 桶回收：同一章只保留最近 [STRUCTURED_BUCKET_KEEP] 个。
+     *
+     * 桶名是四维（字号 + 三态 + 缩进 + 对齐），读者试几次字号就能堆出十几套**全章**缓存，
+     * 而原来只在删书时清目录 —— 用户看不到、也删不掉，只能看着存储一直涨。
+     *
+     * 保留 2 个而不是 1 个：来回切字号/三态是常见操作（对比两种排版），留一个就意味着
+     * 每次切换都全章重算。按 `lastModified` 排序，「最近用过的两个」正好覆盖 A/B 对比。
+     *
+     * 🔴 只删**同一章**的兄弟文件（前缀 `00012-<md5>.st`），正文缓存 `<md5>.nb` 与
+     * 别的章节一个都不碰 —— 这里的匹配一旦放宽就是删用户的正文，不是删缓存。
+     */
+    private fun pruneStructuredBuckets(book: Book, bookChapter: BookChapter) {
+        runCatching {
+            val dir = downloadDir.getFile(cacheFolderName, book.getFolderName())
+            if (!dir.isDirectory) return
+            // `getFileName("st")` = "00012-<md5>.st"，正是所有桶的公共前缀
+            val prefix = bookChapter.getFileName("st")
+            dir.listFiles()
+                ?.asSequence()
+                ?.filter { it.isFile && it.name.startsWith(prefix) }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(STRUCTURED_BUCKET_KEEP)
+                ?.forEach { it.delete() }
         }
     }
 

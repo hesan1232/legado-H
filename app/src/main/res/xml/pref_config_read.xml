@@ -76,6 +76,15 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
+    <!-- A4 预收紧断行：默认关（与系统断行等价），开起来每行多 1~2 字、页码变小 -->
+    <io.legado.app.lib.prefs.SwitchPreference
+        android:defaultValue="false"
+        android:key="preShrink"
+        android:summary="@string/pre_shrink_summary"
+        android:title="@string/pre_shrink"
+        app:iconSpaceReserved="false"
+        app:isBottomBackground="true" />
+
     <!-- P2：结构化 EPUB（按书里的 CSS 排段落）。默认关，关掉时逐字节等于旧行为 -->
     <io.legado.app.lib.prefs.SwitchPreference
         android:defaultValue="false"

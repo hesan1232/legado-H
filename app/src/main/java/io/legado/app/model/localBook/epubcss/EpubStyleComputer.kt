@@ -27,9 +27,20 @@ class EpubStyleComputer(
     private val baseTextSizePx: Float,
     private val baseTextColor: Int,
     private val loadCss: (baseHref: String, href: String) -> String,
-    private val resolveHref: (baseHref: String, href: String) -> String = EpubPath::resolve
+    private val resolveHref: (baseHref: String, href: String) -> String = EpubPath::resolve,
+    /**
+     * 样式表的**解析结果**来源（可选）。给定时优先用它，`loadCss` 只在缺省时兜底。
+     *
+     * 存在的理由：`EpubCss.parseRules` 每章都要重跑一遍正则与括号扫描，
+     * 而同一本书的 `style.css` 是恒定不变的 —— 按 (书, 路径) 缓存解析结果能直接省掉这部分。
+     * 缓存策略归调用方（进程内外、生命周期都由它知道），本层只负责「有就用」。
+     */
+    private val loadParsedCss: ((baseHref: String, href: String) -> List<EpubCss.Rule>)? = null
 ) {
 
+    /** 取一本样式表的规则：优先走调用方的解析缓存，其次现解析 */
+    private fun parsedCssOf(baseHref: String, href: String): List<EpubCss.Rule> =
+        loadParsedCss?.invoke(baseHref, href) ?: EpubCss.parseRules(loadCss(baseHref, href))
     /**
      * 收集整章可见的规则：`<head>` 里的 `<style>`/`<link>` + 文档体内联的 `<style>`。
      *
@@ -49,7 +60,7 @@ class EpubStyleComputer(
         }
         root.ownerDocument()?.head()?.select("link[href][rel~=stylesheet]")?.forEach { link ->
             link.attr("href").trim().takeIf { it.isNotBlank() }?.let { href ->
-                rules += EpubCss.parseRules(loadCss(baseHref, href))
+                rules += parsedCssOf(baseHref, href)
             }
         }
         root.select("style").forEach { style ->
@@ -57,7 +68,7 @@ class EpubStyleComputer(
         }
         root.select("link[href][rel~=stylesheet]").forEach { link ->
             link.attr("href").trim().takeIf { it.isNotBlank() }?.let { href ->
-                rules += EpubCss.parseRules(loadCss(baseHref, href))
+                rules += parsedCssOf(baseHref, href)
             }
         }
         return rules.mapIndexed { index, rule -> rule.copy(order = index) }

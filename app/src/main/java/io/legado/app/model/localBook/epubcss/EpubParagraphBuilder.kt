@@ -103,6 +103,17 @@ class EpubParagraphBuilder(
     private lateinit var baseHref: String
     private lateinit var rootStyle: EpubComputedStyle
 
+    /**
+     * 本书是否声明了竖排（`writing-mode: vertical-*` / `-epub-writing-mode`）。
+     *
+     * 🔴 竖排**排不出来**（版心、断行、绘制全按横排写的），只能横排显示并提示用户一次。
+     * 检测放在规则表而不是逐元素计算样式上：`writing-mode` 不在可继承表里
+     * （[EpubStyleComputer.inheritableProperties]），只看单个元素会漏掉写在 `html`/`body`
+     * 选择器上的情况；而「样式表里出现过 vertical」对判断「这本书是竖排书」已经够用。
+     */
+    var verticalWriting: Boolean = false
+        private set
+
     fun build(
         root: Element,
         computer: EpubStyleComputer,
@@ -116,6 +127,11 @@ class EpubParagraphBuilder(
         stack.clear()
 
         val rules = computer.collectRules(root, baseHref)
+        verticalWriting = rules.any { rule ->
+            rule.declarations.any { d ->
+                d.name.endsWith("writing-mode") && d.value.trim().startsWith("vertical", true)
+            }
+        }
         matched = computer.matchRules(root, rules)
         // 根样式：不继承任何外部样式，字号锚在 baseTextSizePx
         val parentStyle = EpubComputedStyle(fontSizePx = baseTextSizePx)

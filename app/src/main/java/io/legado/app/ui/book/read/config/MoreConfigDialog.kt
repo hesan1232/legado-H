@@ -141,6 +141,8 @@ class MoreConfigDialog : BasePrefDialogFragment() {
                  * 但缓存对了还得有人触发重新排版。 */
                 PreferKey.useStructuredEpub,
                 PreferKey.epubLayoutSource,
+                /* A4 预收紧断行：改变了断行决策 ⇒ 必须整章重排，只重绘不会生效 */
+                PreferKey.preShrink,
                 PreferKey.adaptSpecialStyle-> {
                     postEvent(EventBus.UP_CONFIG, arrayListOf(5))
                 }

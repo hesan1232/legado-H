@@ -133,6 +133,11 @@ object PreferKey {
     const val exportUseReplace = "exportUseReplace"
     /** A6：排版引擎三态（precise/zh/static），默认 precise */
     const val layoutMode = "layoutMode"
+    /**
+     * A4 预收紧断行（`LineBreaker.preShrink`）。
+     * 默认 false = 与系统断行决策等价；true 时先试装一簇，每行多塞 1~2 个字。
+     */
+    const val preShrink = "preShrink"
     const val brightness = "brightness"
     const val nightBrightness = "nightBrightness"
     const val expandTextMenu = "expandTextMenu"

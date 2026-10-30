@@ -463,4 +463,46 @@ class EpubParagraphBuilderTest {
         assertEquals(0.1f, subtitle.spaceBeforeEm, 0.001f)
     }
 
+
+    // ---------- P2-10：竖排检测（只降级提示，不试图排版） ----------
+
+    @Test
+    fun verticalWriting_detectedFromStylesheet() {
+        // 竖排书写（日文/繁体纸书）用 writing-mode 声明，写在 body/html 上；
+        // 排版器只支持横排 ⇒ 必须能被检出并提示，否则用户以为渲染坏了
+        val doc = Jsoup.parse(
+            "<html><head><style>body{writing-mode:vertical-rl}</style></head>" +
+                "<body><p>竖排正文</p></body></html>"
+        )
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val builder = EpubParagraphBuilder(baseTextSizePx = baseSize)
+        builder.build(doc.body(), computer, "")
+        assertTrue(builder.verticalWriting)
+    }
+
+    @Test
+    fun verticalWriting_detectedFromPrefixedProperty() {
+        // `-epub-writing-mode` 是老 EPUB2 的写法，同样是竖排
+        val doc = Jsoup.parse(
+            "<html><head><style>html{-epub-writing-mode:vertical-rl}</style></head>" +
+                "<body><p>x</p></body></html>"
+        )
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val builder = EpubParagraphBuilder(baseTextSizePx = baseSize)
+        builder.build(doc.body(), computer, "")
+        assertTrue(builder.verticalWriting)
+    }
+
+    @Test
+    fun horizontalWriting_notFlagged() {
+        val doc = Jsoup.parse(
+            "<html><head><style>body{writing-mode:horizontal-tb}</style></head>" +
+                "<body><p>x</p></body></html>"
+        )
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val builder = EpubParagraphBuilder(baseTextSizePx = baseSize)
+        builder.build(doc.body(), computer, "")
+        assertFalse(builder.verticalWriting)
+    }
+
 }

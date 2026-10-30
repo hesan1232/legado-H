@@ -1,0 +1,101 @@
+package io.legado.app.model.localBook.epubcss
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * 进程内 LRU（P2-10）的判据。
+ *
+ * 这一层的失败方式是**沉默的性能问题**：淘汰策略写错不会报错，只会让命中率变成 0
+ * （等于没做）或者让键串了（把 A 章的内容当成 B 章显示 —— 那才是灾难）。
+ * 所以键的每一维都要有独立用例。
+ */
+class EpubParagraphCacheTest {
+
+    private val book = "file:///sdcard/book.epub"
+    private val chapter1 = "OEBPS/Text/ch1.xhtml"
+    private val chapter2 = "OEBPS/Text/ch2.xhtml"
+
+    private fun paras(text: String) = listOf(
+        EpubParagraph(type = EpubParaType.BODY, text = text)
+    )
+
+    @Before
+    fun setUp() {
+        EpubParagraphCache.setCapacity(2)
+        EpubParagraphCache.clear()
+    }
+
+    @After
+    fun tearDown() {
+        EpubParagraphCache.setCapacity(EpubParagraphCache.DEFAULT_CAPACITY)
+        EpubParagraphCache.clear()
+    }
+
+    @Test
+    fun putThenGet_returnsSameInstance() {
+        val value = paras("第一段")
+        EpubParagraphCache.put(book, chapter1, "s20bi2J", value)
+        assertEquals(value, EpubParagraphCache.get(book, chapter1, "s20bi2J"))
+    }
+
+    @Test
+    fun missing_returnsNull() {
+        assertNull(EpubParagraphCache.get(book, chapter1, "s20bi2J"))
+    }
+
+    @Test
+    fun evictsLeastRecentlyUsed() {
+        EpubParagraphCache.put(book, chapter1, "a", paras("甲"))
+        EpubParagraphCache.put(book, chapter2, "a", paras("乙"))
+        // 读一次 chapter1 ⇒ 它的「最近使用」顺序被刷新
+        assertNotNull(EpubParagraphCache.get(book, chapter1, "a"))
+        // 第三个进来，该淘汰的是 chapter2 而不是 chapter1
+        EpubParagraphCache.put(book, chapter1, "b", paras("丙"))
+        assertEquals(2, EpubParagraphCache.size())
+        assertNotNull(EpubParagraphCache.get(book, chapter1, "a"))
+        assertNull(EpubParagraphCache.get(book, chapter2, "a"))
+    }
+
+    @Test
+    fun bucketIsPartOfKey() {
+        // 同一章不同桶（字号/三态/缩进/对齐不同）产出互不兼容，绝不能互相命中
+        EpubParagraphCache.put(book, chapter1, "s20bi2J", paras("20号字"))
+        EpubParagraphCache.put(book, chapter1, "s24bi2J", paras("24号字"))
+        assertEquals("20号字", EpubParagraphCache.get(book, chapter1, "s20bi2J")!!.single().text)
+        assertEquals("24号字", EpubParagraphCache.get(book, chapter1, "s24bi2J")!!.single().text)
+    }
+
+    @Test
+    fun chapterIsPartOfKey() {
+        EpubParagraphCache.put(book, chapter1, "a", paras("第一章"))
+        EpubParagraphCache.put(book, chapter2, "a", paras("第二章"))
+        assertEquals("第一章", EpubParagraphCache.get(book, chapter1, "a")!!.single().text)
+        assertEquals("第二章", EpubParagraphCache.get(book, chapter2, "a")!!.single().text)
+    }
+
+    @Test
+    fun bookIsPartOfKey() {
+        // 两本书的 zip 内路径完全一样（`OEBPS/Text/ch1.xhtml` 是模板默认路径），
+        // 键里少了 bookUrl 就会串书 —— 显示另一本书的正文
+        EpubParagraphCache.put(book, chapter1, "a", paras("甲书"))
+        EpubParagraphCache.put("file:///sdcard/other.epub", chapter1, "a", paras("乙书"))
+        assertEquals("甲书", EpubParagraphCache.get(book, chapter1, "a")!!.single().text)
+        assertEquals(
+            "乙书",
+            EpubParagraphCache.get("file:///sdcard/other.epub", chapter1, "a")!!.single().text
+        )
+    }
+
+    @Test
+    fun emptyList_notCached() {
+        // 空列表是「这一章没有内容」的降级信号，缓存它等于把降级固化下来
+        EpubParagraphCache.put(book, chapter1, "a", emptyList())
+        assertEquals(0, EpubParagraphCache.size())
+        assertNull(EpubParagraphCache.get(book, chapter1, "a"))
+    }
+}
