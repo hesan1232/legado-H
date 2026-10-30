@@ -1,0 +1,245 @@
+package io.legado.app.model.localBook.epubcss
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 结构化章节落盘编码的判据。
+ *
+ * 这层的失败方式是**静默**的：编码错了会得到「能读但样式全丢」的段落，
+ * 阅读器照常显示，只是没有精排 —— 所以必须有往返用例钉住每个字段。
+ */
+class EpubStructuredContentTest {
+
+    private fun sample(): List<EpubParagraph> = listOf(
+        EpubParagraph(
+            type = EpubParaType.BODY,
+            text = "第一段正文，含粗体。",
+            indentEm = 2f,
+            align = EpubParaAlign.JUSTIFY,
+            spaceBeforeEm = 0f,
+            spaceAfterEm = 0.5f,
+            sizeScale = 1f,
+            className = "duokan-note",
+            runs = listOf(EpubRun(start = 3, end = 6, bold = true))
+        ),
+        EpubParagraph(
+            type = EpubParaType.HEADING,
+            text = "第一章",
+            level = 1,
+            indentEm = 0f,
+            align = EpubParaAlign.CENTER,
+            spaceBeforeEm = 0.8f,
+            spaceAfterEm = 0.4f,
+            sizeScale = 2f,
+            color = 0xFFFF0000.toInt()
+        ),
+        EpubParagraph(
+            type = EpubParaType.IMAGE,
+            text = "",
+            align = EpubParaAlign.CENTER,
+            spaceBeforeEm = 0.3f,
+            spaceAfterEm = 0.3f,
+            imageSrc = "OEBPS/Images/pic 1.jpg",
+            className = "duokan-image-single"
+        )
+    )
+
+    @Test
+    fun roundTrip_keepsEveryField() {
+        val raw = EpubStructuredContent.encode(sample(), 20f)
+        val back = EpubStructuredContent.decode(raw)
+        assertEquals(3, back.size)
+
+        val p0 = back[0]
+        assertEquals(EpubParaType.BODY, p0.type)
+        assertEquals("第一段正文，含粗体。", p0.text)
+        assertEquals(2f, p0.indentEm, 0.001f)
+        assertEquals(EpubParaAlign.JUSTIFY, p0.align)
+        assertEquals(0.5f, p0.spaceAfterEm, 0.001f)
+        assertEquals("duokan-note", p0.className)
+        assertEquals(1, p0.runs.size)
+        assertEquals(3, p0.runs[0].start)
+        assertEquals(6, p0.runs[0].end)
+        assertTrue(p0.runs[0].bold)
+
+        val p1 = back[1]
+        assertEquals(EpubParaType.HEADING, p1.type)
+        assertEquals(1, p1.level)
+        assertEquals(EpubParaAlign.CENTER, p1.align)
+        assertEquals(2f, p1.sizeScale, 0.001f)
+        assertEquals(0xFFFF0000.toInt(), p1.color!!)
+
+        val p2 = back[2]
+        assertEquals(EpubParaType.IMAGE, p2.type)
+        assertEquals("OEBPS/Images/pic 1.jpg", p2.imageSrc)
+        assertEquals("duokan-image-single", p2.className)
+        assertEquals("", p2.text)
+    }
+
+    @Test
+    fun hardBreakSurvivesRoundTrip() {
+        val paras = listOf(
+            EpubParagraph(
+                type = EpubParaType.BODY,
+                text = "第一行",
+                hardBreak = true,
+                spaceAfterEm = 0f
+            )
+        )
+        val back = EpubStructuredContent.decode(EpubStructuredContent.encode(paras, 20f))
+        assertTrue(back[0].hardBreak)
+    }
+
+    @Test
+    fun textWithPipeAndSpaces_survives() {
+        // 正文里出现 `|` 不能破坏行式结构（正文行是按位置读的，不靠分隔符）
+        val paras = listOf(EpubParagraph(type = EpubParaType.BODY, text = "a|b  c|d"))
+        val back = EpubStructuredContent.decode(EpubStructuredContent.encode(paras, 20f))
+        assertEquals("a|b  c|d", back[0].text)
+    }
+
+    @Test
+    fun classNameWithSemicolon_survives() {
+        // 自由文本字段走 URL 编码
+        val paras = listOf(
+            EpubParagraph(type = EpubParaType.BODY, text = "x", className = "a|b;c")
+        )
+        val back = EpubStructuredContent.decode(EpubStructuredContent.encode(paras, 20f))
+        assertEquals("a|b;c", back[0].className)
+    }
+
+    @Test
+    fun textStartingWithRunPrefix_isNotMisparsed() {
+        // 正文行是按位置读的：即使正文以 "R|" 开头也不会被当 run 行
+        val paras = listOf(EpubParagraph(type = EpubParaType.BODY, text = "R|1|2"))
+        val back = EpubStructuredContent.decode(EpubStructuredContent.encode(paras, 20f))
+        assertEquals(1, back.size)
+        assertEquals("R|1|2", back[0].text)
+    }
+
+    @Test
+    fun joinText_concatenatesWithoutSeparator() {
+        val text = EpubStructuredContent.joinText(sample())
+        assertEquals("第一段正文，含粗体。第一章", text)
+    }
+
+    @Test
+    fun missingHeader_yieldsEmpty() {
+        assertTrue(EpubStructuredContent.decode("P|BODY|0|2.0|J|0|0|1||0||\n正文").isEmpty())
+    }
+
+    @Test
+    fun truncatedFile_keepsLeadingParagraphs() {
+        // 写到一半被 kill：已经完整的段落要能读出来，不能整章打不开
+        val raw = EpubStructuredContent.encode(sample(), 20f)
+        // 在第二个段落的元数据行中间截断 → 第一段完整、第二段残缺
+        val cut = raw.indexOf("P|HEADING") + 6
+        assertTrue(cut > 0)
+        val back = EpubStructuredContent.decode(raw.substring(0, cut))
+        assertEquals(1, back.size)
+        assertEquals("第一段正文，含粗体。", back[0].text)
+    }
+
+    @Test
+    fun garbageLines_skipped() {
+        val raw = buildString {
+            append(EpubStructuredContent.HEADER).append('\n')
+            append("#base=20.0\n")
+            append("这不是元数据行\n")
+            append("P|BODY|0|2.0|JUSTIFY|0|0.5|1.0||0||\n")
+            append("正文\n")
+            append("P|BROKEN\n")
+            append("脏数据\n")
+        }
+        val back = EpubStructuredContent.decode(raw)
+        assertEquals(1, back.size)
+        assertEquals("正文", back[0].text)
+    }
+
+    @Test
+    fun unknownAlign_fallsBackInsteadOfDroppingParagraph() {
+        /* 枚举名改名/加值后，老缓存里的 align 会失效。
+         * 那种情况必须退化成默认对齐**继续显示** —— 丢整段等于丢正文（守恒破坏），
+         * 而这一段在正文里是可见的缺口。 */
+        val raw = buildString {
+            append(EpubStructuredContent.HEADER).append('\n')
+            append("P|BODY|0|2.0|NO_SUCH_ALIGN|0|0.5|1.0||0||\n")
+            append("正文\n")
+        }
+        val back = EpubStructuredContent.decode(raw)
+        assertEquals(1, back.size)
+        assertEquals("正文", back[0].text)
+        assertEquals(EpubParaAlign.JUSTIFY, back[0].align)
+    }
+
+    @Test
+    fun unknownType_isDropped() {
+        val raw = buildString {
+            append(EpubStructuredContent.HEADER).append('\n')
+            append("P|NOT_A_TYPE|0|2.0|JUSTIFY|0|0.5|1.0||0||\n")
+            append("正文\n")
+        }
+        assertTrue(EpubStructuredContent.decode(raw).isEmpty())
+    }
+
+    @Test
+    fun cacheSuffix_bucketsBySize() {
+        assertEquals("s20bi2J", EpubStructuredContent.cacheSuffix(20f, EpubLayoutSource.BOOK))
+        assertEquals("s20bi2J", EpubStructuredContent.cacheSuffix(20.4f, EpubLayoutSource.BOOK))
+        assertEquals("s24bi2J", EpubStructuredContent.cacheSuffix(24f, EpubLayoutSource.BOOK))
+    }
+
+    @Test
+    fun cacheSuffix_bucketsByLayoutSource() {
+        // 🔴 三态共用缓存会「切了开关但排版不变」：同一字号下三个桶必须互不相同
+        val book = EpubStructuredContent.cacheSuffix(20f, EpubLayoutSource.BOOK)
+        val settings = EpubStructuredContent.cacheSuffix(20f, EpubLayoutSource.SETTINGS)
+        val mixed = EpubStructuredContent.cacheSuffix(20f, EpubLayoutSource.MIXED)
+        assertEquals(3, setOf(book, settings, mixed).size)
+    }
+
+    @Test
+    fun cacheSuffix_bucketsByIndentAndAlign() {
+        // 🔴 SETTINGS 态缩进/对齐来自阅读器设置，不进 key = 改设置读到旧缓存。
+        // BOOK/MIXED 态运行时这两值恒为书籍常量，key 里多这两个维度不会多出桶。
+        val base = EpubStructuredContent.cacheSuffix(20f, EpubLayoutSource.SETTINGS)
+        assertNotEquals(
+            base,
+            EpubStructuredContent.cacheSuffix(20f, EpubLayoutSource.SETTINGS, 4f)
+        )
+        assertNotEquals(
+            base,
+            EpubStructuredContent.cacheSuffix(20f, EpubLayoutSource.SETTINGS, 2f, EpubParaAlign.START)
+        )
+    }
+
+    @Test
+    fun headerIsVersioned() {
+        // 改段落语义必须升版本，否则老缓存会被新代码按新语义解读
+        assertEquals("#EPUBP1", EpubStructuredContent.HEADER)
+    }
+
+    @Test
+    fun emptyInput_roundTripsToEmpty() {
+        val raw = EpubStructuredContent.encode(emptyList(), 20f)
+        assertTrue(EpubStructuredContent.decode(raw).isEmpty())
+    }
+
+    @Test
+    fun nullLink_staysNull() {
+        val paras = listOf(
+            EpubParagraph(
+                type = EpubParaType.BODY,
+                text = "链接",
+                runs = listOf(EpubRun(0, 2, underline = true, link = null))
+            )
+        )
+        val back = EpubStructuredContent.decode(EpubStructuredContent.encode(paras, 20f))
+        assertNull(back[0].runs[0].link)
+        assertTrue(back[0].runs[0].underline)
+    }
+}

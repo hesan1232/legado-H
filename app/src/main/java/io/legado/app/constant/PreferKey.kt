@@ -83,6 +83,17 @@ object PreferKey {
     const val readBodyToLh = "readBodyToLh"
     const val textFullJustify = "textFullJustify"
     const val textBottomJustify = "textBottomJustify"
+    /**
+     * 结构化 EPUB 排版（P2 批次总开关）。
+     * 默认 false：关闭时读、排、缓存全走老路径，与改造前逐字节相同。
+     */
+    const val useStructuredEpub = "useStructuredEpub"
+    /**
+     * 书籍样式优先来源（P2-6）：0=跟随书籍 / 1=跟随设置 / 2=混合。
+     * 存整数而不是枚举名 —— 越界值由 `EpubLayoutSource.of` 兜到「跟随书籍」，
+     * 回滚版本或装过别的分支时不会崩。
+     */
+    const val epubLayoutSource = "epubLayoutSource"
     const val adaptSpecialStyle = "adaptSpecialStyle"
     const val autoReadSpeed = "autoReadSpeed"
     const val barElevation = "barElevation"

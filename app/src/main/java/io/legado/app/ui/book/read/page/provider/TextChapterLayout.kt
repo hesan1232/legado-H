@@ -18,13 +18,18 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.StructuredContentLoader
 import io.legado.app.help.book.getBookSource
+import io.legado.app.help.book.isEpub
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LayoutMode
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
+import io.legado.app.model.localBook.epubcss.EpubParaAlign
+import io.legado.app.model.localBook.epubcss.EpubParaType
+import io.legado.app.model.localBook.epubcss.EpubParagraph
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
@@ -107,6 +112,8 @@ class TextChapterLayout(
     private val stringBuilder = StringBuilder()
 
     private val paragraphIndent = ReadBookConfig.paragraphIndent
+    /** P2-6 三态：本实例创建时取一次，同一章内不会因用户中途改设置而前后不一致 */
+    private val epubLayoutSource = ReadBookConfig.epubLayoutSource
     private val titleMode = ReadBookConfig.titleMode
     private val layoutMode = ReadBookConfig.layoutMode
     private val isMiddleTitle = ReadBookConfig.isMiddleTitle
@@ -210,6 +217,85 @@ class TextChapterLayout(
     }
 
     /**
+     * 取本章的结构化段落（P2-3 读侧）。
+     *
+     * 三道门都过了才返回非空，任一不过就返回 null 走压平路径：
+     * 1. 上层已注入（[BookContent.structured]，留给预热场景）；
+     * 2. 灰度开关 `ReadBookConfig.useStructuredEpub` 打开；
+     * 3. 当前是精排模式 + 本书是 EPUB。
+     *
+     * 🔴 本方法会**阻塞 IO**（读缓存文件，未命中时还要解压 zip 算一遍），
+     * 只能从排版协程调用 —— [getTextChapter] 运行在 `executeContext = IO` 里。
+     */
+    private fun resolveStructuredParagraphs(
+        content: BookContent,
+        displayTitle: String
+    ): List<EpubParagraph>? {
+        content.structured?.let { return dropDuplicatedTitle(it, displayTitle) }
+        if (!ReadBookConfig.useStructuredEpub) return null
+        if (layoutMode != LayoutMode.PRECISE) return null
+        if (!book.isEpub) return null
+        val paragraphs = StructuredContentLoader.load(
+            book = book,
+            chapter = bookChapter,
+            baseTextSizePx = contentPaint.textSize,
+            baseTextColor = ReadBookConfig.textColor,
+            /* 阅读器缩进以全角空格个数表达（`　　` ⇒ 2em）。传给 builder 是为了
+             * `SETTINGS` 态能覆盖书籍的 `text-indent` —— 三态的「跟设置」必须真的
+             * 用用户设的缩进，而不是「作者没写才用」。 */
+            defaultIndentEm = paragraphIndent.length.toFloat(),
+            defaultAlign = if (textFullJustify) EpubParaAlign.JUSTIFY else EpubParaAlign.START,
+            layoutSource = epubLayoutSource
+        ) ?: return null
+        return dropDuplicatedTitle(paragraphs, displayTitle)
+    }
+
+    /**
+     * 去掉正文开头与章节标题重复的那一段。
+     *
+     * 🔴 为什么必须有：`Book.getDelTag(Book.hTag)` 的默认值是 false（`delTag` 初始 0），
+     * 所以 EPUB 正文里的 `<h1>` **不会**被 `getBody` 删掉。压平路径靠
+     * `ContentProcessor.getContent` 的 removeSameTitle 正则把它裁掉；结构化路径
+     * 不经过 ContentProcessor —— 不在这里补一刀，真机上会看到标题画两遍
+     * （一次是 `displayTitle`，一次是正文里的 h1 段）。
+     *
+     * 判据刻意收紧：只认「完全相同」或「差异部分全是标点/空白」。
+     * 宁可偶尔留一个重复标题，也不能把正常的正文首段吃掉 ——
+     * 「第一章」与正文首段「第一章的少年」只是前缀相同，不能算重复。
+     */
+    private fun dropDuplicatedTitle(
+        paragraphs: List<EpubParagraph>,
+        displayTitle: String
+    ): List<EpubParagraph> {
+        if (paragraphs.isEmpty()) return paragraphs
+        val index = paragraphs.indexOfFirst {
+            it.type != EpubParaType.IMAGE && it.type != EpubParaType.HR
+        }
+        if (index < 0) return paragraphs
+        val first = paragraphs[index]
+        if (first.type != EpubParaType.HEADING && first.type != EpubParaType.BODY) return paragraphs
+        if (!isSameTitle(first.text, displayTitle)) return paragraphs
+        return ArrayList(paragraphs).apply { removeAt(index) }
+    }
+
+    /** 去空白后比较，并允许其一是一方的「前缀 + 纯标点后缀」 */
+    private fun isSameTitle(first: String, title: String): Boolean {
+        val f = first.filterNot { it.isWhitespace() }
+        val t = title.filterNot { it.isWhitespace() }
+        if (f.isEmpty() || t.isEmpty()) return false
+        if (f == t) return true
+        if (f.startsWith(t)) {
+            val rest = f.substring(t.length)
+            if (rest.all { !it.isLetterOrDigit() }) return true
+        }
+        if (t.startsWith(f) && f.length >= 2) {
+            val rest = t.substring(f.length)
+            if (rest.all { !it.isLetterOrDigit() }) return true
+        }
+        return false
+    }
+
+    /**
      * 获取拆分完的章节数据
      */
     private suspend fun getTextChapter(
@@ -219,6 +305,7 @@ class TextChapterLayout(
         bookContent: BookContent,
     ) {
         val contents = bookContent.textList
+        val structuredParagraphs = resolveStructuredParagraphs(bookContent, displayTitle)
         val imageStyle = book.getImageStyle()
         val isSingleImageStyle = imageStyle.equals(Book.imgStyleSingle, true)
         LineBreakProbe.reset()
@@ -330,6 +417,17 @@ class TextChapterLayout(
         val sb = StringBuffer()
         var isSetTypedImage = false
         var wordCount = 0
+        /* ---------------- P2-4 结构化 / 压平 二选一 ----------------
+         * 条件三项缺一不可：
+         *  1. 有结构化数据（[resolveStructuredParagraphs] 已经过开关与降级判断）；
+         *  2. 灰度开关打开（`ReadBookConfig.useStructuredEpub`，默认关）；
+         *  3. 精排模式 —— 结构化只负责「段落样式」，断行靠 preciseSpecs，
+         *     另外两态（ZH/STATIC）本就是 A/B 对照用的旧引擎，不该被结构化污染。
+         */
+        if (structuredParagraphs != null && layoutMode == LayoutMode.PRECISE) {
+            wordCount = setTypeStructured(book, structuredParagraphs, imageStyle)
+        } else {
+        // ↓ 以下为压平路径，逐行保持原样（刻意不重排缩进，减少 diff 噪音）
         contents.forEach { content ->
             currentCoroutineContext().ensureActive()
             if (adaptSpecialStyle) {
@@ -496,6 +594,7 @@ class TextChapterLayout(
             pendingTextPage.lines.last().isParagraphEnd = true
             stringBuilder.append("\n")
         }
+        } // end else：压平路径
         val chapterWordCount = StringUtils.wordCountFormat(wordCount.toString())
         bookChapter.wordCount = chapterWordCount
         appDb.bookChapterDao.upWordCount(bookChapter.bookUrl, bookChapter.url, chapterWordCount)
@@ -923,13 +1022,14 @@ class TextChapterLayout(
         textPaint: TextPaint,
         widthsArray: FloatArray,
         isFirstLine: Boolean,
+        indentChars: Int,
     ): List<LineSpec> = when (layoutMode) {
         LayoutMode.PRECISE -> preciseSpecs(text, textPaint, widthsArray)
 
         /* 旧中文断行（上游默认路径的"中文模式"）：保留下来做 A/B 对比与降级 */
         LayoutMode.ZH -> {
             val (words, widths) = measureTextSplit(text, widthsArray, paint = textPaint)
-            val indentSize = if (isFirstLine) paragraphIndent.length else 0
+            val indentSize = if (isFirstLine) indentChars else 0
             val zh = ZhLayout(
                 text, textPaint, visibleWidth, words, widths, indentSize, hangLimitEm
             )
@@ -1013,7 +1113,30 @@ class TextChapterLayout(
         emptyContent: Boolean = false,
         isVolumeTitle: Boolean = false,
         srcList: LinkedList<String>? = null,
-        clickList: LinkedList<String?>?
+        clickList: LinkedList<String?>?,
+        /**
+         * 整段强制对齐（P2-4 结构化段落的 `text-align`）。
+         *
+         * 与 `isTitle` 的居中**不共用**：标题居中只作用于「单行/最后一行」，
+         * 多行标题的中间行仍走两端对齐；结构化段落要求每一行都按同一规则摆，
+         * 且不拉伸（拉伸会把居中的说明文字又撑成满行）。
+         */
+        alignMode: EpubParaAlign? = null,
+        /**
+         * 段后距是否按全局 `paragraphSpacing` 追加。
+         * 结构化路径传 false —— 段距改由 [EpubParagraph.spaceAfterEm] 逐段给，
+         * 否则会「书籍段距 + 阅读器段距」叠加，多看书会散架。
+         */
+        applyParagraphSpacing: Boolean = true,
+        /**
+         * 首行缩进占几个全角字符。
+         *
+         * 🔴 必须等于调用方**拼进 `text` 的缩进字符数**（[withIndent]）。
+         * 默认值取全局 `paragraphIndent.length`，结构化路径必须显式传 ——
+         * 书籍 CSS 可能是 `text-indent:1em`，与阅读器的 2 字符缩进不同；
+         * 不传会让 `addCharsToLineFirst` 把正文首字当缩进吃掉（真丢字）。
+         */
+        indentChars: Int = paragraphIndent.length,
     ) {
         val widthsArray = allocateFloatArray(text.length)
         textPaint.getTextWidthsCompat(text, widthsArray, reviewCharWidth)
@@ -1021,7 +1144,7 @@ class TextChapterLayout(
         if (layoutMode == LayoutMode.PRECISE) {
             CjkSpacing.apply(text, widthsArray, textPaint.textSize)
         }
-        val specs = buildLineSpecs(text, textPaint, widthsArray, isFirstLine)
+        val specs = buildLineSpecs(text, textPaint, widthsArray, isFirstLine, indentChars)
         if (BuildConfig.DEBUG) {
             LineBreakProbe.beatSpecs(
                 specs.size,
@@ -1076,12 +1199,26 @@ class TextChapterLayout(
                簇数在 [LineSpec] 构造时已校验，这里直接用。 */
             val lineCompress = spec.compress
             textLine.text = lineText
-            when (lineIndex) {
+            val manualStartX = when (alignMode) {
+                EpubParaAlign.CENTER -> (visibleWidth - desiredWidth) / 2
+                EpubParaAlign.END -> visibleWidth - desiredWidth
+                else -> null
+            }
+            if (manualStartX != null) {
+                /* 整段对齐：每一行都按自身宽度摆放，**不做两端对齐** ——
+                 * 拉伸会把居中的说明文字又撑成满行，看起来和普通正文没区别。
+                 * `coerceAtLeast(0f)` 防超长行（一行装不下 desiredWidth）被推成负坐标。 */
+                addCharsToLineNatural(
+                    book, absStartX, textLine, words, textPaint,
+                    manualStartX.coerceAtLeast(0f), false, lineCompress, widths, srcList, clickList,
+                    indentChars
+                )
+            } else when (lineIndex) {
                 0 if specs.size > 1 && !isTitle && isFirstLine -> {
                     //多行的第一行 非标题
                     addCharsToLineFirst(
                         book, absStartX, textLine, words, textPaint,
-                        desiredWidth, lineCompress, widths, srcList, clickList
+                        desiredWidth, lineCompress, widths, srcList, clickList, indentChars
                     )
                 }
                 specs.size - 1 -> {
@@ -1098,7 +1235,8 @@ class TextChapterLayout(
                     }
                     addCharsToLineNatural(
                         book, absStartX, textLine, words, textPaint,
-                        startX, !isTitle && lineIndex == 0, lineCompress, widths, srcList, clickList
+                        startX, !isTitle && lineIndex == 0, lineCompress, widths, srcList, clickList,
+                        indentChars
                     )
                 }
                 else -> {
@@ -1111,7 +1249,7 @@ class TextChapterLayout(
                         val startX = (visibleWidth - desiredWidth) / 2
                         addCharsToLineNatural(
                             book, absStartX, textLine, words, textPaint,
-                            startX, false, lineCompress, widths, srcList, clickList
+                            startX, false, lineCompress, widths, srcList, clickList, indentChars
                         )
                     } else {
                         //中间行
@@ -1135,8 +1273,149 @@ class TextChapterLayout(
                 textPage.height = durY
             }
         }
-        durY += textHeight * paragraphSpacing / 10f
+        if (applyParagraphSpacing) {
+            durY += textHeight * paragraphSpacing / 10f
+        }
     }
+
+    /**
+     * 结构化章节排版（P2-4）。
+     *
+     * 与压平路径（`contents.forEach`）的分工：
+     * - 段落边界来自 EPUB 的块级结构，不再是「`\n` 切分」；
+     * - 缩进/对齐/段距/字号逐段来自书籍 CSS，不再是全局 `paragraphIndent`；
+     * - **断行仍然走 [preciseSpecs]**（A3-A6 一行没变），所以禁则/压缩/中西间距
+     *   在结构化下同样生效 —— 这是「只借 L2/L3」路线的前提。
+     *
+     * @return 章节字数（与压平路径同一算法，读者看到的字数不能因为换了路径而变）
+     */
+    private suspend fun setTypeStructured(
+        book: Book,
+        paragraphs: List<EpubParagraph>,
+        imageStyle: String?,
+    ): Int {
+        val singleImageStyle = imageStyle.equals(Book.imgStyleSingle, true)
+        var wordCount = 0
+        paragraphs.forEach { para ->
+            currentCoroutineContext().ensureActive()
+            when (para.type) {
+                EpubParaType.IMAGE -> {
+                    // 图片段不产生文本行，也不吃 `\n`（守恒判据的 +1 只属于文本段）
+                    val src = para.imageSrc
+                    if (!src.isNullOrEmpty()) {
+                        val size = ImageProvider.getImageSize(book, src, ReadBook.bookSource)
+                        /* 图标级小图：压平路径把它当「内联文字图」（`<img>` 换成一个占位字符），
+                         * 结构化路径目前没有内联图通路 —— 当整块图会把它放大成半屏。
+                         * 宁可先不画（丢一个装饰图标），也不能让正文被一张 1×1 的分隔图撑开。
+                         * 判据与压平路径一致：宽高**都** < 80px。P2-8 补内联图后放开。 */
+                        val isIcon = size.width in 1 until 80 && size.height in 1 until 80
+                        if (!isIcon) {
+                            if (singleImageStyle && pendingTextPage.lines.isNotEmpty()) {
+                                prepareNextPageIfNeed()
+                            }
+                            setTypeImage(book, src, contentPaintTextHeight, imageStyle, size, null)
+                        }
+                    }
+                }
+
+                EpubParaType.HR -> {
+                    // 分隔线绘制归 P2-7；先只留一点垂直空间，避免上下两段粘在一起
+                    durY += contentPaintTextHeight * 0.8f
+                }
+
+                else -> {
+                    wordCount += para.text.replace(noWordCountRegex, "").length
+                    setTypeStyledText(book, para, imageStyle)
+                    pendingTextPage.lines.lastOrNull()?.isParagraphEnd = true
+                    stringBuilder.append("\n")
+                }
+            }
+        }
+        return wordCount
+    }
+
+    /**
+     * 单个结构化段落 → 断行 + 装配。
+     *
+     * 段距策略：结构化路径**关掉全局 `paragraphSpacing`**（[setTypeText] 的
+     * `applyParagraphSpacing = false`），改由书籍 CSS 的 `spaceBefore/AfterEm` 决定 ——
+     * 否则「书籍段距 + 阅读器段距」会叠加，多看模板里 `p{margin-bottom:0.5em}` 的书
+     * 会散成一片空白。作者完全没写 margin 时（多数网络小说转 EPUB）两处都是 0，
+     * 视觉上比现状更紧，这是刻意的：段距是书的设计，不该由阅读器强加。
+     */
+    private suspend fun setTypeStyledText(
+        book: Book,
+        para: EpubParagraph,
+        imageStyle: String?,
+    ) {
+        val scale = para.sizeScale
+        val paint: TextPaint
+        val textHeight: Float
+        val fontMetrics: Paint.FontMetrics
+        if (kotlin.math.abs(scale - 1f) <= 0.01f) {
+            paint = contentPaint
+            textHeight = contentPaintTextHeight
+            fontMetrics = contentPaintFontMetrics
+        } else {
+            /* 拷贝而非改全局：`contentPaint` 是所有章节共用的同一个对象，
+             * 就地改 textSize 会让后续章节/页眉页脚一起变大。 */
+            paint = TextPaint(contentPaint).also { it.textSize = contentPaint.textSize * scale }
+            fontMetrics = paint.fontMetrics
+            textHeight = fontMetrics.descent - fontMetrics.ascent + fontMetrics.leading
+        }
+        if (para.spaceBeforeEm > 0f) {
+            durY += textHeight * para.spaceBeforeEm
+        }
+        setTypeText(
+            book = book,
+            text = withIndent(para),
+            textPaint = paint,
+            textHeight = textHeight,
+            fontMetrics = fontMetrics,
+            imageStyle = imageStyle,
+            isTitle = false,
+            isFirstLine = true,
+            srcList = null,
+            clickList = null,
+            // START/JUSTIFY 交给默认装配分支（JUSTIFY 走两端对齐，START 走不拉伸）
+            alignMode = para.align,
+            /* 段距来源必须与 builder 的 `useBookSpacing` 用同一个判据，否则会双重叠加或双双为 0：
+             * - BOOK/MIXED：段距是书的设计 ⇒ 关掉全局 paragraphSpacing；
+             * - SETTINGS：段前/段后已被 builder 清零 ⇒ 段距交回全局 `paragraphSpacing`。 */
+            applyParagraphSpacing = !epubLayoutSource.useBookSpacing,
+            /* 🔴 必须与 [withIndent] 拼进正文的字符数一致：
+             * 书籍可能是 `text-indent:1em`，与阅读器的 2 字符缩进不同；
+             * 不传会让断行器把正文首字当缩进簇吃掉。 */
+            indentChars = indentCharsOf(para),
+        )
+        if (para.spaceAfterEm > 0f) {
+            durY += textHeight * para.spaceAfterEm
+        }
+    }
+
+    /**
+     * 首行缩进：把全角空格拼进正文（与上游 `paragraphIndent` 同一机制）。
+     *
+     * 🔴 为什么不改成「给断行器传缩进量」：`addCharsToLineFirst` 的列坐标是按
+     * `words` 里的实际字符逐个累加的。缩进若不在 `words` 里，首行所有列都会左移
+     * 两个全角宽，而 `chapterPosition` 仍按文本偏移算 —— 两边错位，点选生词、
+     * 进度条定位都会偏两个字。宁可让缩进成为「正文的一部分」，也不要两套坐标。
+     */
+    private fun withIndent(para: EpubParagraph): String {
+        val chars = indentCharsOf(para)
+        if (chars <= 0) return para.text
+        return "　".repeat(chars) + para.text
+    }
+
+    /**
+     * 段落首行缩进占几个全角字符。
+     *
+     * 上限 8：书里偶尔写 `text-indent: 10em`（诗歌/题记），照搬会把整行挤没。
+     * [withIndent] 与 [setTypeText] 的 `indentChars` **必须都走这个函数**，
+     * 任何一处单独取整都会重新引入「缩进吞字」。
+     */
+    private fun indentCharsOf(para: EpubParagraph): Int =
+        para.indentEm.roundToInt().coerceIn(0, 8)
 
     private fun calcTextLinePosition(
         textPages: ArrayList<TextPage>,
@@ -1160,6 +1439,13 @@ class TextChapterLayout(
 
     /**
      * 有缩进,两端对齐
+     *
+     * @param indentChars 首行缩进占几个全角字符。
+     * 🔴 **必须与调用方拼进正文的缩进字符数一致**：本函数按 `words.subList(indentChars, …)`
+     * 跳过缩进簇，多算一个就会把正文首字画成缩进空格（吞字）；少算一个则缩进字符
+     * 被当正文参与两端对齐（行首多一处拉伸）。
+     * 结构化路径的缩进来自书籍 CSS（可能是 1em/3em），不等于全局 `paragraphIndent.length`，
+     * 所以这个值不能写死读配置。
      */
     private suspend fun addCharsToLineFirst(
         book: Book,
@@ -1173,18 +1459,19 @@ class TextChapterLayout(
         compress: FloatArray?,
         textWidths: List<Float>,
         srcList: LinkedList<String>?,
-        clickList: LinkedList<String?>?
+        clickList: LinkedList<String?>?,
+        indentChars: Int = paragraphIndent.length
     ) {
         var x = 0f
         if (!textFullJustify) {
             addCharsToLineNatural(
                 book, absStartX, textLine, words, textPaint,
-                x, true, compress, textWidths, srcList, clickList
+                x, true, compress, textWidths, srcList, clickList, indentChars
             )
             return
         }
-        val bodyIndent = paragraphIndent
-        repeat(bodyIndent.length) {
+        val bodyIndent = indentChars
+        repeat(bodyIndent) {
             val x1 = x + indentCharWidth
             textLine.addColumn(
                 TextColumn(
@@ -1196,13 +1483,13 @@ class TextChapterLayout(
             x = x1
             textLine.indentWidth = x
         }
-        textLine.indentSize = bodyIndent.length
-        if (words.size > bodyIndent.length) {
-            val text1 = words.subList(bodyIndent.length, words.size)
-            val textWidths1 = textWidths.subList(bodyIndent.length, textWidths.size)
+        textLine.indentSize = bodyIndent
+        if (words.size > bodyIndent) {
+            val text1 = words.subList(bodyIndent, words.size)
+            val textWidths1 = textWidths.subList(bodyIndent, textWidths.size)
             // 压缩量按"行内簇偏移"存，切掉缩进后下标要一起平移
             val compress1 = compress?.let {
-                if (it.size > bodyIndent.length) it.copyOfRange(bodyIndent.length, it.size) else null
+                if (it.size > bodyIndent) it.copyOfRange(bodyIndent, it.size) else null
             }
             addCharsToLineMiddle(
                 book, absStartX, textLine, text1, textPaint,
@@ -1309,6 +1596,10 @@ class TextChapterLayout(
 
     /**
      * 自然排列
+     *
+     * @param indentChars 首行缩进占几个全角字符（与 [addCharsToLineFirst] 同一个值）。
+     * 这里只用来记录 `indentWidth`（下划线与选中背景的起点），但同样不能写死读配置，
+     * 否则书籍 1em 缩进的段落会把 `indentWidth` 记到第二个字之后。
      */
     private suspend fun addCharsToLineNatural(
         book: Book,
@@ -1322,9 +1613,10 @@ class TextChapterLayout(
         compress: FloatArray?,
         textWidths: List<Float>,
         srcList: LinkedList<String>?,
-        clickList: LinkedList<String?>?
+        clickList: LinkedList<String?>?,
+        indentChars: Int = paragraphIndent.length
     ) {
-        val indentLength = paragraphIndent.length
+        val indentLength = indentChars
         var x = startX
         textLine.startX = absStartX + startX
         val colOffset = textLine.columns.size

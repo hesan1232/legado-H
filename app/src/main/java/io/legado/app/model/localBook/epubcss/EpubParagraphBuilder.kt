@@ -1,0 +1,422 @@
+package io.legado.app.model.localBook.epubcss
+
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
+import java.util.IdentityHashMap
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * DOM → [EpubParagraph] 列表（P2-2）。
+ *
+ * 输入是**未压平的**章节 DOM（P2-3 从 `EpubFile` 旁路取出），所以 `class`/`<style>`/
+ * 嵌套结构都还在；输出是纯数据，不含任何绘制决策。
+ *
+ * ## 与现状（`HtmlFormatter.formatKeepImg` 压平）的三处刻意差异
+ *
+ * | 场景 | 现状压平 | 本层 | 为什么 |
+ * |---|---|---|---|
+ * | `<p>` 内的裸换行 | 变成段界（多切一段） | 折叠成空白 | 裸换行是源码缩进，不是段落边界；把 `\n` 当段界会让一段正文变两段 |
+ * | `<br>` | 段界（且照常加段距） | 段界 + **不加段后距** | 诗句/地址每行都拉一个段间距会散架 |
+ * | `class`/`style`/`<style>` | 全部丢弃 | 全部保留并参与计算 | 这是精排的唯一信息源 |
+ *
+ * 三处差异都朝「更接近多看官方渲染」的方向，且**不影响字符守恒**：[EpubParagraph.text]
+ * 只含正文，缩进/项目符号由 P2-4 拼。
+ *
+ * ## 调用约定
+ *
+ * [build] 内部按文档顺序自顶向下 `compute`（继承要求如此），所以**一次一章、不要跨章复用实例**。
+ */
+class EpubParagraphBuilder(
+    /** 正文字号（px）。`em`/`rem` 折算的锚点，也是 `sizeScale` 的分母。 */
+    private val baseTextSizePx: Float,
+    /** 作者没写 `text-indent` 时正文段的默认首行缩进（em）。中文惯例 2 字符。 */
+    private val defaultIndentEm: Float = 2f,
+    /** 作者没写 `text-align` 时的正文对齐（受阅读器「两端对齐」开关控制）。 */
+    private val defaultAlign: EpubParaAlign = EpubParaAlign.JUSTIFY,
+    /** 段前/段后距上限（em）。有些书 `h1{margin:3em 0}`，不设上限会整页只有一个标题。 */
+    private val maxSpaceEm: Float = 3f,
+    /**
+     * 正文基准色，**必须与传给 [EpubStyleComputer] 的 `baseTextColor` 同一个值**。
+     * 用它判断「作者是否显式指定了不同的颜色」：相同就记 null（跟随主题），
+     * 否则每个段落都会钉死一个颜色，夜间模式/换主题时正文不变色。
+     */
+    private val baseTextColor: Int = 0xFF000000.toInt(),
+    /**
+     * 书籍样式的优先来源（P2-6）。
+     *
+     * 🔴 它在**这里**生效而不是在排版层：三态改的是「段落该长什么样」，
+     * 让排版层去分辨「这个 indentEm 是书里的还是设置里的」是不可能的
+     * （两者都是 `Float`）。产出的 [EpubParagraph] 已经带上了三态的结果，
+     * 排版层只需要看 `spaceBefore/AfterEm` 是否为 0 决定要不要用全局段距。
+     */
+    private val layoutSource: EpubLayoutSource = EpubLayoutSource.BOOK
+) {
+
+    /** 一个块级上下文：决定「这段叫什么、什么样式、class 是什么」 */
+    private class BlockCtx(
+        val style: EpubComputedStyle,
+        val type: EpubParaType,
+        val level: Int,
+        val className: String?
+    )
+
+    /**
+     * 单字符的样式快照。空白折叠会改变字符下标，所以必须**按字符**记录，
+     * 不能按「进入/退出行内元素」记区间 —— 后者遇到折叠就错位。
+     */
+    private data class RunStyle(
+        val bold: Boolean,
+        val italic: Boolean,
+        val fontSizePx: Float,
+        val color: Int?,
+        val underline: Boolean,
+        val link: String?
+    ) {
+        fun toRun(start: Int, end: Int, paraFontSizePx: Float): EpubRun = EpubRun(
+            start = start,
+            end = end,
+            bold = bold,
+            italic = italic,
+            sizeScale = if (paraFontSizePx > 0f) fontSizePx / paraFontSizePx else 1f,
+            color = color,
+            underline = underline,
+            link = link
+        )
+
+        fun isStyled(paraFontSizePx: Float): Boolean =
+            bold || italic || underline || link != null || color != null ||
+                abs(fontSizePx - paraFontSizePx) > 0.01f
+    }
+
+    private val result = ArrayList<EpubParagraph>()
+    private val chars = StringBuilder()
+    private val charStyles = ArrayList<RunStyle?>()
+    private val stack = ArrayDeque<BlockCtx>()
+
+    private lateinit var computer: EpubStyleComputer
+    private lateinit var matched: IdentityHashMap<Element, MutableList<EpubCss.Rule>>
+    private lateinit var baseHref: String
+    private lateinit var rootStyle: EpubComputedStyle
+
+    fun build(
+        root: Element,
+        computer: EpubStyleComputer,
+        baseHref: String
+    ): List<EpubParagraph> {
+        this.computer = computer
+        this.baseHref = baseHref
+        result.clear()
+        chars.setLength(0)
+        charStyles.clear()
+        stack.clear()
+
+        val rules = computer.collectRules(root, baseHref)
+        matched = computer.matchRules(root, rules)
+        // 根样式：不继承任何外部样式，字号锚在 baseTextSizePx
+        val parentStyle = EpubComputedStyle(fontSizePx = baseTextSizePx)
+        rootStyle = computer.compute(root, parentStyle, rulesOf(root), baseHref)
+        if (!rootStyle.isHidden) {
+            // 链接靠参数下传而非栈：`<a><span>x</span></a>` 的 span 上没有 href
+            walk(root, parentStyle, null)
+        }
+        flush()
+        return result
+    }
+
+    private fun rulesOf(element: Element): List<EpubCss.Rule> = matched[element] ?: emptyList()
+
+    private fun walk(element: Element, parentStyle: EpubComputedStyle, link: String?) {
+        val style = computer.compute(element, parentStyle, rulesOf(element), baseHref)
+        if (style.isHidden) return
+
+        val tag = element.normalName()
+        when (tag) {
+            // 这些标签里的东西不是正文，且 `getBody` 只删了 script/style，保险起见再挡一次
+            "script", "style", "title", "head", "link", "meta" -> return
+            "br" -> {
+                // 硬换行：结束当前段，且该段不追加段后距
+                flush(hardBreak = true)
+                return
+            }
+            "img" -> {
+                flush()
+                addImage(element, style)
+                return
+            }
+            "hr" -> {
+                flush()
+                result += EpubParagraph(
+                    type = EpubParaType.HR,
+                    text = "",
+                    spaceBeforeEm = 0.8f,
+                    spaceAfterEm = 0.8f,
+                    className = element.className().ifBlank { null }
+                )
+                return
+            }
+        }
+
+        val childLink = when {
+            tag == "a" && element.hasAttr("href") -> element.attr("href").trim().ifBlank { link }
+            else -> link
+        }
+
+        val isBlock = isBlockElement(element, style)
+        if (isBlock) {
+            // 父块里已经累积的文本先落地（它属于父块的样式）
+            flush()
+            stack.addLast(
+                BlockCtx(
+                    style = style,
+                    type = typeOf(tag),
+                    level = levelOf(tag),
+                    className = element.className().ifBlank { null }
+                )
+            )
+        }
+        for (child in element.childNodes()) {
+            when (child) {
+                is TextNode -> appendText(child.text(), style, childLink)
+                is Element -> walk(child, style, childLink)
+                else -> Unit
+            }
+        }
+        if (isBlock) {
+            flush()
+            stack.removeLast()
+        }
+    }
+
+    /**
+     * 块级判据。
+     *
+     * 优先信作者/标签默认里**显式**写出的 `display`；没有显式声明时按 UA 表判。
+     * 🔴 不能直接用 [EpubComputedStyle.isBlockLevel]：`String?.toDisplay()` 的兜底是 Block，
+     * 任何没写 display 的元素都会被当成块级 —— 见 [EpubInlineTags] 的说明。
+     */
+    private fun isBlockElement(element: Element, style: EpubComputedStyle): Boolean {
+        val explicit = style.rawDeclarations["display"]?.value?.trim()?.lowercase(Locale.ROOT)
+        if (explicit != null) {
+            return when (explicit) {
+                "inline", "inline-block", "none" -> false
+                else -> true
+            }
+        }
+        return element.normalName() !in EpubInlineTags.names
+    }
+
+    private fun typeOf(tag: String): EpubParaType = when {
+        tag.length == 2 && tag[0] == 'h' && tag[1] in '1'..'6' -> EpubParaType.HEADING
+        tag == "blockquote" -> EpubParaType.QUOTE
+        tag == "li" -> EpubParaType.LIST_ITEM
+        tag == "pre" -> EpubParaType.PRE
+        else -> EpubParaType.BODY
+    }
+
+    private fun levelOf(tag: String): Int =
+        if (tag.length == 2 && tag[0] == 'h' && tag[1] in '1'..'6') tag[1] - '0' else 0
+
+    private fun addImage(element: Element, style: EpubComputedStyle) {
+        val src = element.attr("src").trim()
+        if (src.isEmpty()) return
+        // 图片块：上下留白各 0.3em，居中（多看模板的图片默认居中；P2-8 再按 imgStyle 细分）
+        result += EpubParagraph(
+            type = EpubParaType.IMAGE,
+            text = "",
+            align = EpubParaAlign.CENTER,
+            spaceBeforeEm = 0.3f,
+            spaceAfterEm = 0.3f,
+            imageSrc = src,
+            className = element.className().ifBlank { null }
+        )
+    }
+
+    private fun appendText(raw: String, style: EpubComputedStyle, link: String?) {
+        if (raw.isEmpty()) return
+        val paraStyle = (stack.lastOrNull()?.style ?: rootStyle)
+        val paraFontSize = paraStyle.fontSizePx ?: baseTextSizePx
+        // 与段级颜色相同就不记 —— 否则每个字符都带一个 color run，P2-4 会造出满页 span
+        val color = style.color?.takeIf { it != paraStyle.color }
+        val runStyle = RunStyle(
+            bold = (style.fontWeight ?: 400) >= 600,
+            italic = style.italic,
+            fontSizePx = style.fontSizePx ?: paraFontSize,
+            color = color,
+            underline = style.underline,
+            link = link
+        )
+        chars.append(raw)
+        repeat(raw.length) { charStyles.add(runStyle) }
+    }
+
+    /**
+     * 把累积的字符落地成一段。
+     *
+     * @param hardBreak 由 `<br>` 触发：段后距强制 0
+     */
+    private fun flush(hardBreak: Boolean = false) {
+        if (chars.isEmpty()) return
+        val ctx = stack.lastOrNull()
+        val style = ctx?.style ?: rootStyle
+        val paraFontSize = style.fontSizePx ?: baseTextSizePx
+
+        val (text, runs) = normalize(paraFontSize)
+        chars.setLength(0)
+        charStyles.clear()
+        // 折叠空白后可能只剩标点外的空白 ⇒ 空段，丢弃（不产生空行）
+        if (text.isBlank()) return
+
+        val type = ctx?.type ?: EpubParaType.BODY
+        val hasIndentDecl = style.rawDeclarations.containsKey("text-indent")
+        /* 🔴 居中段必须零缩进：`withIndent` 把全角空格拼进正文，而排版层的居中是
+         * `(visibleWidth - desiredWidth) / 2`，desiredWidth 含缩进 ⇒ 文字整体右移 1 字。
+         * 许多书在 `body{text-indent:2em}` 里声明缩进，居中的题记/署名会继承到 ——
+         * 必须在这里掐掉，不能指望排版层（它看到的是已经折算好的 Float）。 */
+        val align = if (!layoutSource.useBookFlow) {
+            defaultAlign
+        } else when (style.textAlign) {
+            EpubTextAlign.Center -> EpubParaAlign.CENTER
+            EpubTextAlign.End -> EpubParaAlign.END
+            EpubTextAlign.Justify -> EpubParaAlign.JUSTIFY
+            // `start`/`left` 走阅读器的两端对齐偏好（中文正文的既定行为）
+            EpubTextAlign.Start -> defaultAlign
+        }
+        val indentEm = when {
+            align == EpubParaAlign.CENTER -> 0f
+            // SETTINGS：书籍的缩进一律不看，直接用阅读器缩进
+            !layoutSource.useBookFlow -> defaultIndentEm
+            // 显式声明优先：`p:first-child{text-indent:0}` 就是靠这条生效
+            hasIndentDecl -> (style.textIndentPx / paraFontSize).coerceAtLeast(0f)
+            type == EpubParaType.BODY -> defaultIndentEm
+            else -> 0f
+        }
+        // 🔴 标题的默认上下留白：浏览器 UA 样式表给 h1..h6 带 margin，而
+        // [EpubStyleComputer] 的标签默认表只给了字号/字重（没有 margin）。不兜底的话
+        // 一本书里若没写 `h1{margin:...}`，标题会紧贴上一段正文，看起来像没分段。
+        val hasMargin = style.rawDeclarations.keys.any { it.startsWith("margin") }
+        val headingFallback = type == EpubParaType.HEADING && !hasMargin
+        val spacingFromBook = layoutSource.useBookSpacing
+        result += EpubParagraph(
+            type = type,
+            text = text,
+            level = ctx?.level ?: 0,
+            indentEm = indentEm,
+            align = align,
+            spaceBeforeEm = when {
+                !spacingFromBook -> 0f
+                headingFallback -> 0.8f
+                else -> (style.margin.topPx / paraFontSize).coerceIn(0f, maxSpaceEm)
+            },
+            spaceAfterEm = when {
+                !spacingFromBook -> 0f
+                hardBreak -> 0f
+                headingFallback -> 0.4f
+                else -> (style.margin.bottomPx / paraFontSize).coerceIn(0f, maxSpaceEm)
+            },
+            sizeScale = if (layoutSource.useBookFontSize) {
+                (paraFontSize / baseTextSizePx).coerceIn(0.4f, 4f)
+            } else {
+                1f
+            },
+            color = style.color?.takeIf { it != baseTextColor },
+            runs = runs,
+            className = ctx?.className,
+            hardBreak = hardBreak
+        )
+    }
+
+    /**
+     * 空白折叠 + run 生成。
+     *
+     * 两步合一：折叠时同步搬 `charStyles`，保证 run 下标与最终 `text` 对齐。
+     * 规则与浏览器 `white-space: normal` 一致，额外一条中文惯例：
+     * **空格两侧都是 CJK 就删掉**（源文件 `</span>\n<span>` 之类的排版换行不该在中文里留缝）。
+     */
+    private fun normalize(paraFontSize: Float): Pair<String, List<EpubRun>> {
+        val src = chars
+        val n = src.length
+        val text = StringBuilder(n)
+        val styles = ArrayList<RunStyle?>(n)
+        var i = 0
+        var pendingSpace = false
+        var pendingStyle: RunStyle? = null
+        while (i < n) {
+            val c = src[i]
+            if (isCollapsibleSpace(c)) {
+                if (!pendingSpace) {
+                    pendingSpace = true
+                    pendingStyle = charStyles[i]
+                }
+                i++
+                continue
+            }
+            if (pendingSpace) {
+                // 行首不留空格；中文之间不留空格
+                if (text.isNotEmpty() && !(isCjk(text[text.length - 1]) && isCjk(c))) {
+                    text.append(' ')
+                    styles.add(pendingStyle)
+                }
+                pendingSpace = false
+            }
+            text.append(c)
+            styles.add(if (i < charStyles.size) charStyles[i] else null)
+            i++
+        }
+        /* 段首/段尾的全角空格必须裁掉。
+         *
+         * 大量中文 EPUB 是靠作者手打 `　　` 做首行缩进的（`getBody` 之后这些空格是正文的一部分）。
+         * 本层的缩进由 [EpubParagraph.indentEm] 表达，不裁就会与 P2-4 拼的缩进叠加成 4 个字。
+         * 现状 `ContentProcessor` 的 `str.trim { it.code <= 0x20 || it == '　' }` 也在做同一件事。
+         * 行内/行尾的空格已被上面的 pendingSpace 吃掉，这里只剩全角空格要处理。 */
+        var begin = 0
+        var end = text.length
+        while (begin < end && (text[begin] == '　' || text[begin] == ' ')) begin++
+        while (end > begin && (text[end - 1] == '　' || text[end - 1] == ' ')) end--
+        val trimmed = if (begin == 0 && end == text.length) {
+            text.toString()
+        } else {
+            text.substring(begin, end)
+        }
+        val trimmedStyles = if (begin == 0 && end == styles.size) styles else styles.subList(begin, end)
+        return trimmed to buildRuns(trimmedStyles, paraFontSize)
+    }
+
+    private fun buildRuns(styles: List<RunStyle?>, paraFontSize: Float): List<EpubRun> {
+        val runs = ArrayList<EpubRun>()
+        var start = -1
+        var current: RunStyle? = null
+        fun close(end: Int) {
+            val c = current ?: return
+            if (start in 0 until end && c.isStyled(paraFontSize)) {
+                runs += c.toRun(start, end, paraFontSize)
+            }
+        }
+
+        styles.forEachIndexed { index, style ->
+            if (current == null) {
+                current = style
+                start = index
+                return@forEachIndexed
+            }
+            if (style != current) {
+                close(index)
+                current = style
+                start = index
+            }
+        }
+        close(styles.size)
+        return runs
+    }
+
+    private fun isCollapsibleSpace(c: Char): Boolean =
+        c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000C' || c == '\u000B'
+
+    private fun isCjk(c: Char): Boolean {
+        val cp = c.code
+        return cp in 0x2E80..0x9FFF ||   // CJK 部首/标点/假名/统一表意
+            cp in 0xF900..0xFAFF ||      // CJK 兼容表意
+            cp in 0xFE30..0xFE4F ||      // CJK 兼容形式
+            cp in 0xFF00..0xFFEF         // 全角/半角形式（含全角标点）
+    }
+}

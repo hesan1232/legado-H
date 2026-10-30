@@ -4,12 +4,20 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.ParcelFileDescriptor
 import android.text.TextUtils
+import io.legado.app.BuildConfig
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
+import io.legado.app.model.localBook.epubcss.EpubConservation
+import io.legado.app.model.localBook.epubcss.EpubLayoutSource
+import io.legado.app.model.localBook.epubcss.EpubParaAlign
+import io.legado.app.model.localBook.epubcss.EpubParagraph
+import io.legado.app.model.localBook.epubcss.EpubParagraphBuilder
+import io.legado.app.model.localBook.epubcss.EpubPath
+import io.legado.app.model.localBook.epubcss.EpubStyleComputer
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.encodeURI
@@ -37,6 +45,14 @@ class EpubFile(var book: Book) {
 
     companion object : BaseLocalBookParse {
         private var eFile: EpubFile? = null
+
+        /**
+         * P2-5 对账预算（每进程 3 章）。
+         *
+         * 🔴 用 `AtomicInteger` 而不是 `var`：结构化生成可能被多个协程并发触发
+         * （预读下一页 + 当前章同时开），`var--` 会丢更新，导致 debug 包天天超预算。
+         */
+        private val conservationBudget = java.util.concurrent.atomic.AtomicInteger(3)
 
         @Synchronized
         private fun getEFile(book: Book): EpubFile {
@@ -71,6 +87,30 @@ class EpubFile(var book: Book) {
         @Synchronized
         override fun upBookInfo(book: Book) {
             return getEFile(book).upBookInfo()
+        }
+
+        /**
+         * 结构化章节入口（P2-3）。返回 null 表示「这本书/这一章拿不到结构」，
+         * 调用方必须能降级回压平文本 —— 结构化是**可选增强**，不是新的必由之路。
+         */
+        @Synchronized
+        fun getStructuredContent(
+            book: Book,
+            chapter: BookChapter,
+            baseTextSizePx: Float,
+            baseTextColor: Int,
+            defaultIndentEm: Float,
+            defaultAlign: EpubParaAlign,
+            layoutSource: EpubLayoutSource
+        ): List<EpubParagraph>? {
+            return runCatching {
+                getEFile(book).buildStructuredContent(
+                    chapter, baseTextSizePx, baseTextColor,
+                    defaultIndentEm, defaultAlign, layoutSource
+                )
+            }.onFailure {
+                AppLog.put("结构化章节解析失败，降级为压平文本\n${it.localizedMessage}", it)
+            }.getOrNull()
         }
 
         fun clear() {
@@ -162,6 +202,10 @@ class EpubFile(var book: Book) {
         }
         //title标签中的内容不需要显示在正文中，去除
         elements.select("title").remove()
+        /* 🔴 内联样式表必须在压平前删掉：`formatKeepImg` 只去标签不去文本，
+         * 漏了这一步 `<style>p{margin:0}</style>` 的 CSS 会变成正文里的一句话。
+         * 保留到这一步才删，是因为 [getStructuredContent] 还要用它算样式。 */
+        elements.select("style").remove()
         elements.select("[style*=display:none]").remove()
         elements.select("img[src=\"cover.jpeg\"]").forEachIndexed { i, it ->
             if (i > 0) it.remove()
@@ -220,7 +264,17 @@ class EpubFile(var book: Book) {
         var bodyElement = Jsoup.parse(String(res.data, mCharset)).body()
         bodyElement.children().run {
             select("script").remove()
-            select("style").remove()
+            /*
+             * 🔴 `<style>` 不能在这里删。
+             *
+             * 这里以前是 `select("script, style").remove()`。删掉的理由是 `formatKeepImg`
+             * 只删标签、**保留标签内的文本**，于是 `<style>p{margin:0}</style>` 会让
+             * `p{margin:0}` 变成正文里的一句话。
+             *
+             * 但 P2-3 的结构化通道需要这些内联样式表才能算 CSS。正确做法是：
+             * 正文压平路径（[getContent]）在使用前统一删一次，结构化路径原样保留。
+             * 两条路都在自己的出口处保证「CSS 文本不进正文」。
+             */
         }
         // 获取body对应的文本
         var bodyString = bodyElement.outerHtml()
@@ -272,6 +326,165 @@ class EpubFile(var book: Book) {
             it.attr("src", resolvedHref)
         }
         return bodyElement
+    }
+
+    /**
+     * 结构化章节（P2-3）：**在压平之前分叉**，产出 [EpubParagraph] 列表。
+     *
+     * 与 [getContent] 的关系：
+     * - 共享同一套「按 fragmentId 截取 + 跨 resource 拼接」的定位逻辑（章节边界只能有一份实现）；
+     * - 差别只在出口：前者 `formatKeepImg` 把结构压成一串文本，这里把 DOM 交给
+     *   [EpubParagraphBuilder] 变成带样式的段落；
+     * - **两者字符必须一致**（P0-4）：段落文本拼接 == 压平文本的数字。所以本方法不做
+     *   任何 `trim`/补字，缩进与项目符号由排版层负责。
+     *
+     * @param defaultAlign 作者没写 `text-align` 时的对齐（阅读器「两端对齐」开关）
+     * @param defaultIndentEm 作者没写 `text-indent` 时的缩进（阅读器缩进设置）
+     * @param layoutSource 三态样式来源（P2-6）；[EpubLayoutSource.SETTINGS] 会覆盖作者值
+     */
+    private fun buildStructuredContent(
+        chapter: BookChapter,
+        baseTextSizePx: Float,
+        baseTextColor: Int,
+        defaultIndentEm: Float,
+        defaultAlign: EpubParaAlign,
+        layoutSource: EpubLayoutSource
+    ): List<EpubParagraph>? {
+        val contents = epubBookContents ?: return null
+        val nextChapterFirstResourceHref = chapter.getVariable("nextUrl").substringBeforeLast("#")
+        val currentChapterFirstResourceHref = chapter.url.substringBeforeLast("#")
+        val isLastChapter = nextChapterFirstResourceHref.isBlank()
+        val startFragmentId = chapter.startFragmentId
+        val endFragmentId = chapter.endFragmentId
+        val includeNextChapterResource = !endFragmentId.isNullOrBlank()
+
+        val result = ArrayList<EpubParagraph>()
+        var findChapterFirstSource = false
+        var stop = false
+        for (res in contents) {
+            if (stop) break
+            var body: Element? = null
+            if (!findChapterFirstSource) {
+                if (currentChapterFirstResourceHref != res.href) continue
+                findChapterFirstSource = true
+                body = getBody(res, startFragmentId, endFragmentId)
+                if (!isLastChapter && res.href == nextChapterFirstResourceHref) stop = true
+            } else if (nextChapterFirstResourceHref != res.href) {
+                body = getBody(res, null, null)
+            } else {
+                // 下一章的第一个 resource：只有「本章靠 fragment 结束」时才把它的前半段算进来
+                if (includeNextChapterResource) body = getBody(res, null, endFragmentId)
+                stop = true
+            }
+            body ?: continue
+            /* P2-5 对账：只在 DEBUG、且本进程预算未用完时做。
+             * 压平一遍是 O(章长) 的额外开销，release 版必须为零；默认 3 章 ——
+             * 够在真机上抽到问题，又不会把首排拖慢到用户能感知。 */
+            val flatHtml = if (BuildConfig.DEBUG && conservationBudget.getAndDecrement() > 0) {
+                runCatching {
+                    val clone = body.clone()
+                    // 必须与压平路径（[getContent]）和结构化路径（[buildParagraphs]）
+                    // 删掉同样的东西，否则对账报的全是假差异：
+                    // - `formatKeepImg` 只去标签不去文本 ⇒ `<style>`/`<script>`/`<title>`
+                    //   的内容会算成「正文」，而结构化侧根本不收它们；
+                    // - 开了「删除注音」时两侧都去 `<rt>/<rp>`，克隆里不做这步，
+                    //   注音字符会全部算成结构化侧「吞字」。
+                    clone.select("style, script, title").remove()
+                    if (book.getDelTag(Book.rubyTag)) {
+                        clone.select("ruby").forEach { it.select("rp, rt").remove() }
+                    }
+                    HtmlFormatter.formatKeepImg(clone.outerHtml())
+                }.getOrNull()
+            } else {
+                null
+            }
+            val paragraphs = buildParagraphs(
+                body, res.href, baseTextSizePx, baseTextColor,
+                defaultIndentEm, defaultAlign, layoutSource
+            )
+            if (flatHtml != null) verifyConservation(chapter, flatHtml, paragraphs, res.href)
+            result += paragraphs
+        }
+        return result.ifEmpty { null }
+    }
+
+    /**
+     * P2-5：结构化段落与压平文本的字符对账，结果进日志。
+     *
+     * 不做任何「自动修正」—— 守恒被破坏时正确做法是**修 builder**，
+     * 而不是在这里把字补回去（补回去会让两套文本永久不一致，且掩盖真 bug）。
+     */
+    private fun verifyConservation(
+        chapter: BookChapter,
+        flatHtml: String,
+        paragraphs: List<EpubParagraph>,
+        href: String
+    ) {
+        val report = runCatching { EpubConservation.compare(paragraphs, flatHtml) }.getOrNull()
+            ?: return
+        when (report.level) {
+            EpubConservation.Level.BROKEN -> AppLog.put(
+                "P2-5 守恒破坏《${chapter.title}》$href ${report.summary()}\n${report.firstDiff}"
+            )
+            // 段数变少有良性来源（`<p>` 内裸换行），文案要说清楚，免得被当成丢字去查
+            EpubConservation.Level.NOTICE -> AppLog.put(
+                "P2-5 段数减少《${chapter.title}》$href ${report.summary()}（字符一致，非丢字）"
+            )
+            EpubConservation.Level.OK -> AppLog.put(
+                "P2-5 守恒 ${report.summary()}《${chapter.title}》$href"
+            )
+        }
+    }
+
+    /**
+     * 单个 body 的 DOM → 段落。
+     *
+     * 🔴 这里**刻意不复用** [getContent] 的清理步骤：
+     * - 不删 `[style*=display:none]` —— 那个选择器靠字符串匹配，`style="display:noneX"`
+     *   之类会误伤；结构化路径由 builder 按**计算样式**判 `display:none`，更准；
+     * - 不清 img 属性 —— 清洗会把 `class` 一起抹掉，而 `class` 正是 P2-7 多看类名映射
+     *   与「结构化是否真的生效」的唯一凭据。
+     */
+    private fun buildParagraphs(
+        body: Element,
+        baseHref: String,
+        baseTextSizePx: Float,
+        baseTextColor: Int,
+        defaultIndentEm: Float,
+        defaultAlign: EpubParaAlign,
+        layoutSource: EpubLayoutSource
+    ): List<EpubParagraph> {
+        body.select("script, title").remove()
+        val rubyTag = Book.rubyTag
+        if (book.getDelTag(rubyTag)) {
+            // 结构化下只去注音文本，保留 <ruby> 元素（P3 要用它的 base 文本做注音排版）
+            body.select("ruby").forEach { it.select("rp, rt").remove() }
+        }
+        val computer = EpubStyleComputer(
+            baseTextSizePx = baseTextSizePx,
+            baseTextColor = baseTextColor,
+            loadCss = ::loadCssResource
+        )
+        return EpubParagraphBuilder(
+            baseTextSizePx = baseTextSizePx,
+            baseTextColor = baseTextColor,
+            defaultIndentEm = defaultIndentEm,
+            defaultAlign = defaultAlign,
+            layoutSource = layoutSource
+        ).build(body, computer, baseHref)
+    }
+
+    /** 样式表缓存：一章里多本 css 会被多个元素重复命中，不缓存等于反复解压 zip */
+    private val cssResourceCache = HashMap<String, String>()
+
+    private fun loadCssResource(baseHref: String, href: String): String {
+        val path = EpubPath.resolve(baseHref, href.substringBefore('#').trim())
+        cssResourceCache[path]?.let { return it }
+        val css = runCatching {
+            epubBook?.resources?.getByHref(path)?.let { String(it.data, mCharset) } ?: ""
+        }.getOrDefault("")
+        cssResourceCache[path] = css
+        return css
     }
 
     private fun getImage(href: String): InputStream? {

@@ -350,6 +350,58 @@
   `EpubFile.getContent` 分叉（P2-3）、排版接线（P2-4）
 - **书源联动**：无
 
+### 19. `P2-2..P2-9` — 结构化 EPUB 全链路（分块 / 落盘 / 接线 / 守恒 / 三态 / 性能）
+
+- **文件**（新增 6 + 改 7）：
+  - 新增 `model/localBook/epubcss/`：`EpubParagraph.kt`（117）、`EpubParagraphBuilder.kt`（422）、
+    `EpubStructuredContent.kt`（219）、`EpubConservation.kt`（218）、`EpubLayoutSource.kt`（74）
+  - 新增 `help/book/StructuredContentLoader.kt`（63）
+  - 改 `EpubFile.kt`（+215：`getStructuredContent` 分叉 + `buildParagraphs`）、
+    `TextChapterLayout.kt`（+330：`setTypeStructured` / `setTypeText` 三新参 / `dropDuplicatedTitle`）、
+    `BookContent.kt`（+`structured` 字段）、`BookHelp.kt`（+结构化缓存三方法）、
+    `ReadBookConfig.kt`（+`useStructuredEpub`/`epubLayoutSource`）、`PreferKey.kt`、`EpubStyleComputer.kt`（+`inlineTags` 默认层）
+  - 单测 6 类：`EpubParagraphBuilderTest`(37) / `EpubStructuredContentTest`(17) / `EpubConservationTest`(15) /
+    `EpubLayoutSourceTest`(13) / `EpubPerformanceTest`(4) + P2-1 的三类(81)
+- **🔴 依赖方向**：CSS 解析属**内容层**，落 `model/localBook/epubcss/`；任务清单原写的
+  `provider/css/` 会让内容层反向依赖绘制层（`EpubFile` 在 model 层，不能 import 绘制层）
+- **🔴 分块的三条硬约束**：
+  1. `toDisplay()` 兜底是 `Block`，`compute()` 只在作者写了 `display` 时才入 merged ⇒
+     未声明 display 的 `<span>/<a>/<b>` 全被当块级，正文会被切成「一行一段」。
+     修法**不是**改兜底（改兜底会伤 `div` 之外的隐式块），而是在**标签默认层**（sourceRank=-1）
+     给 `inlineTags` 补 `display:inline` —— 任何作者规则都能覆盖它
+  2. 伪类**不能一律剥**：`p:first-child{text-indent:0}` 剥成 `p` ⇒ 全段不缩进；
+     `p::before` 剥成 `p` ⇒ 装饰规则污染正文。新规：**伪元素整条作废**、
+     jsoup 支持的结构伪类保留、动态伪类（`:hover` 等）丢弃
+  3. 空白折叠必须与 `ContentProcessor` 对齐：裸换行=空白（不是 `<br>`），
+     run 下标落在**折叠后**的 text 上，否则行内样式整体错位
+- **🔴 落盘格式的版本闸**：`EpubStructuredContent.HEADER = "#EPUBP1"`。
+  段落语义（缩进/对齐/run 含义）改一次就必须升 `HEADER`，否则老缓存被按新语义解读，
+  表现为「改了代码但真机没变」—— 这是同类改动最常见的假阴性
+- **🔴 缓存 key 是四维**（`cacheSuffix`）：字号 + 三态 + 缩进 + 对齐。
+  少一维就会出现「切了三态开关但排版不变」「改了缩进设置点了没反应」（读的是别的桶的旧缓存）
+- **🔴 同名字段落重复的问题**：`Book.getDelTag(Book.hTag)` 默认 false ⇒ 正文 `<h1>` 不会被删；
+  压平路径靠 `ContentProcessor.removeSameTitle` 裁掉，结构化路径不经过它 ⇒
+  不补 `dropDuplicatedTitle` 就**标题画两遍**。判据刻意收紧到「完全相同」或
+  「差异部分全是标点/空白」，宁可留一个重复标题，也不能吃掉正常首段
+- **🔴 居中段零缩进**：`withIndent` 若给居中段也拼全角空格，`desiredWidth` 会大 2 字 ⇒
+  整段右移一个字。居中段一律不缩进（真机一眼可见）
+- **守恒断言（P2-5）**：`EpubConservation.compare` 删空白后逐码点对账。
+  `blockDelta < 0`（两段被吞成一段）单列 `suspicious` —— 删空白后字符一个不差，
+  硬判据查不出来，只能靠段数对账
+- **三态（P2-6）**：`EpubLayoutSource.BOOK/SETTINGS/MIXED`，派生出
+  `useBookFlow`（段内换行/对齐是否跟书）、`useBookSpacing`（段距/缩进是否跟书）、`cacheTag`。
+  默认 `BOOK`
+- **性能（P2-9）**：10 万字 build+encode+decode 全部可用；文本翻倍 build 耗时 1.66x（近线性）；
+  200 条规则下 4 万字比 2 万字只多 18%（`EpubPerformanceTest` 用「规模翻倍耗时比」抓 O(n²)）
+- **验证**：单测 **167 项全绿**（`app/build/test-results/testAppDebugUnitTest`），
+  其中 P2-1 的 81 项零回归；全量书源回归 `_run_all_regress.py` = `OK_ALL_GREEN`（90/90）
+- **灰度**：`ReadBookConfig.useStructuredEpub` 默认 **false**。关掉时
+  `resolveStructuredParagraphs` 在第一个判据就返回 null，压平路径逐行保持原样
+  （diff 里刻意不重排缩进，`setTypeText` 三个新参默认值 = 旧行为），行为与改造前逐字节相同
+- **未做**：P2-7 多看类名映射（`duokan-image-*` 等，需真机图注/插图验证）、
+  P2-8 图片内联 style 对齐、真·表格 / 浮动绕排 / 竖排
+- **书源联动**：无
+
 ## 构建与签名
 
 ```bash

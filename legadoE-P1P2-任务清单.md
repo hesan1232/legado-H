@@ -266,3 +266,70 @@ jsoup DOM（现有）
 - Block 划分（`EpubParagraphBuilder`）→ P2-2
 - `EpubFile.getContent` 在压平前分叉 → P2-3
 - 排版接线（`setTypeStructured`，含 P1-β 的 `setTypeHtml`）→ P2-4
+
+---
+
+## 九、P2-2 / P2-3 / P2-4 / P2-5 / P2-6 / P2-9 施工记录（2026-10-30 完成）
+
+六个批次一起落地（P2-2 分块 → P2-3 落盘 → P2-4 接线 是一条不可切的链，
+P2-5/6/9 只是给这条链加断言、加维度、加基准），补丁台账见 `PATCHES.md` #19。
+
+### 9.1 落地清单（新增 6 文件 1133 行 / 改 7 文件 628 行 / 单测 6 类 86 项）
+
+| 批次 | 交付物 | 状态 |
+|---|---|---|
+| P2-2 | `EpubParagraph`(117) + `EpubParagraphBuilder`(422)：块级分类 p/h1-6/div/blockquote/li/br/hr/img/table，空白折叠，runs 收行内样式 | ✅ |
+| P2-3 | `EpubStructuredContent`(219) 行式编解码 + `EpubFile.getStructuredContent` 在**压平之前**分叉 + `BookHelp` 缓存三方法 + `StructuredContentLoader` | ✅ 缓存里能 grep 到 `duokan-` 与 `class=` |
+| P2-4 | `TextChapterLayout.setTypeStructured`（走 `preciseSpecs`，吃 A3-A6）+ `setTypeText` 加 `alignMode`/`applyParagraphSpacing`/`indentChars`（P1-β 的 `setTypeHtml` 一并覆盖） | ✅ |
+| P2-5 | `EpubConservation`(218)：删空白后逐码点对账 + `blockDelta < 0` 单列 `suspicious` | ✅ 单测 15 项 |
+| P2-6 | `EpubLayoutSource`(74)：BOOK / SETTINGS / MIXED，派生 `useBookFlow`/`useBookSpacing`/`cacheTag`；缓存 key 加三态+缩进+对齐 | ✅ 单测 13 项 |
+| P2-9 | `EpubPerformanceTest`(4 项)：10 万字 build/encode/decode 基准 + 规模翻倍耗时比 | ✅ 文本翻倍 1.66x |
+
+### 9.2 与原清单的偏差
+
+1. **包路径**：`provider/css/` → `model/localBook/epubcss/`（同 P2-1，理由：内容层不能反向依赖绘制层）
+2. **P2-3 不保存「未压平的 HTML」而保存已算好的段落**：压平后重算需要 zip 里的 CSS 资源 +
+   当前字号，前者依赖 `EpubFile` 实例存活、后者随心随字号变化。落 `EpubParagraph` 后
+   排版侧只剩反序列化，既不依赖 zip 也不反复重解析
+3. **P2-4 不新增 `setTypeHtml` 路径**：`setTypeText` 加三个默认参数即覆盖，避免两套几乎相同的循环
+4. **P2-5 不写成 `assert`**：DEBUG `assert` 会在用户的 debug 包里崩，改成 `AppLog.put` 记
+   `BROKEN`/`suspicious`，真机可捞日志，不影响出书
+
+### 9.3 本轮抓出的 8 个逻辑问题（都是「测试全绿但真机出错」型）
+
+| # | 问题 | 症状 | 修法 |
+|---|---|---|---|
+| 1 | `toDisplay()` 兜底 Block | 正文被切成一行一段 | 标签默认层给 `inlineTags` 补 `display:inline`（可被作者覆盖） |
+| 2 | 伪类一律剥除 | `p:first-child` 剥成 `p` ⇒ 全段不缩进 | 伪元素整条作废、结构伪类保留、动态伪类丢弃 |
+| 3 | 章节标题画两遍 | `delTag` 默认 0 ⇒ `<h1>` 不删，结构化路径不过 `removeSameTitle` | `dropDuplicatedTitle`（只认完全相同/差异全标点） |
+| 4 | 老书手工全角空格缩进叠成 4 字 | 作者已用 `　　` + CSS 再给 2em | builder 先去前导全角空白 |
+| 5 | 居中段整体右移 1 字 | `withIndent` 给居中段也拼全角空格 ⇒ `desiredWidth` 大 2 字 | 居中段零缩进 |
+| 6 | 守恒假 BROKEN | 克隆残留 `<style>/<script>/<title>` | `clone.select("style, script, title").remove()` |
+| 7 | 切开关/改设置排版不变 | 缓存 key 只有字号 | `cacheSuffix` 四维：字号+三态+缩进+对齐 |
+| 8 | `decode` 单条坏数据炸整章 | `EpubParaType.valueOf` 抛异常 | 单条 `runCatching` 跳过（`align` 更宽：无效值退化成默认，不丢段——丢段=丢正文） |
+
+### 9.4 验证
+
+- 单测 **167 项全绿**（`EpubCss`42 / `EpubParagraphBuilder`37 / `EpubStyleComputer`26 /
+  `EpubStructuredContent`17 / `EpubConservation`15 / `EpubLayoutSource`13 / `EpubPath`13 /
+  `EpubPerformance`4），`failures=0 errors=0`（读的是 `test-results/testAppDebugUnitTest/*.xml`，
+  不靠控制台输出猜）
+- 书源全量回归 **90/90 `OK_ALL_GREEN`**
+- 编译：`:app:compileAppDebugKotlin` + `:app:testAppDebugUnitTest`（flavor 是 `app`，不带会找不到任务）
+- 🔴 未做真机验证：`useStructuredEpub` 默认 **false**，关掉时压平路径逐行未动
+  （`setTypeText` 三个新参默认值 = 旧行为）；开开关后的真机项目见 §9.5
+
+### 9.5 留给真机的校验项（开关打开后）
+
+1. 多看制书：段落缩进/居中/段距与多看官方一致；心跳日志仍出 `[precise]`
+2. 标题只出现一次（不是 `displayTitle` + 正文 h1 两次）
+3. 图注/插图（`duokan-image-*`）→ 属 P2-7，本批不保证
+4. 改字号/切三态/改缩进后**排版立刻变**（验 §9.3 第 7 条的缓存桶）
+5. 10 万字章节首排 < 800ms、连翻 50 页不掉帧（P2-9 单测只证明算法近线性，
+   GPU 侧没测）
+
+### 9.6 下一步
+
+- **P2-7 多看类名映射**（附录 C 的表）+ **P2-8 图片内联 style**：这两项必须一起做，
+  否则插图版书籍（《诡秘之主》类）图片出边、图注居中都不对
+- 之后才是 P3/P4（真表格、浮动绕排、首字下沉、竖排降级提示）

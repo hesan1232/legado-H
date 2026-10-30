@@ -11,6 +11,7 @@ import io.legado.app.constant.PageAnim
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.DefaultData
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.model.localBook.epubcss.EpubLayoutSource
 import io.legado.app.utils.BitmapUtils
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
@@ -243,6 +244,24 @@ object ReadBookConfig {
      * 底部对齐
      */
     val textBottomJustify get() = appCtx.getPrefBoolean(PreferKey.textBottomJustify, true)
+
+    /**
+     * 结构化 EPUB 排版（P2-0 灰度开关）。
+     *
+     * 🔴 默认 false。关闭时 `EpubFile` 只走老的压平路径，不产生结构化缓存，
+     * [io.legado.app.help.book.BookContent.structured] 恒为 null ——
+     * 这是「改造前的行为」逐字节可复现的唯一保证，任何新逻辑都必须先过这个门。
+     */
+    val useStructuredEpub get() = appCtx.getPrefBoolean(PreferKey.useStructuredEpub, false)
+
+    /**
+     * 书籍样式优先来源（P2-6）。
+     *
+     * 🔴 只在 [useStructuredEpub] 打开时生效；关闭时这一项完全不被读。
+     * 默认 [EpubLayoutSource.BOOK]：打开开关的人多半就是为了「按书排」。
+     */
+    val epubLayoutSource: EpubLayoutSource
+        get() = EpubLayoutSource.of(appCtx.getPrefInt(PreferKey.epubLayoutSource, 0))
 
     var hideStatusBar = appCtx.getPrefBoolean(PreferKey.hideStatusBar)
     var hideNavigationBar = appCtx.getPrefBoolean(PreferKey.hideNavigationBar)

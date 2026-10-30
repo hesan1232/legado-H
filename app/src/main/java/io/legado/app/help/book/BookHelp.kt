@@ -193,6 +193,43 @@ object BookHelp {
         }
     }
 
+    /**
+     * 结构化章节缓存（P2-3）。
+     *
+     * 文件名后缀带**字号桶**（`st s20`）：书里若用绝对 `px` 字号，
+     * `sizeScale` 会随阅读字号变化，不分桶就会出现「调了字号但标题比例还是旧的」。
+     */
+    fun getStructuredCache(book: Book, bookChapter: BookChapter, bucket: String): String? {
+        val file = downloadDir.getFile(
+            cacheFolderName,
+            book.getFolderName(),
+            bookChapter.getFileName("st$bucket")
+        )
+        if (!file.exists()) return null
+        val string = file.readText()
+        return string.ifEmpty { null }
+    }
+
+    fun saveStructuredCache(
+        book: Book,
+        bookChapter: BookChapter,
+        bucket: String,
+        content: String
+    ) {
+        if (content.isEmpty()) return
+        runCatching {
+            FileUtils.createFileIfNotExist(
+                downloadDir,
+                cacheFolderName,
+                book.getFolderName(),
+                bookChapter.getFileName("st$bucket")
+            ).writeText(content)
+        }.onFailure {
+            // 缓存写不进去只影响下次启动速度，不能影响这次阅读
+            AppLog.put("保存结构化章节缓存失败 ${book.name} ${bookChapter.title}", it)
+        }
+    }
+
     fun flowImages(bookChapter: BookChapter, content: String): Flow<String> {
         return flow {
             val matcher = AppPattern.imgPattern.matcher(content)

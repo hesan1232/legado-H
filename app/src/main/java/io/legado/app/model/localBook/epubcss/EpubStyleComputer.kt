@@ -285,6 +285,11 @@ class EpubStyleComputer(
             "ul" -> add("list-style-type", "disc")
             "ol" -> add("list-style-type", "decimal")
         }
+        // UA 默认 display（见 [inlineTags] 的长注释）：必须放在 when 之后，
+        // 让 `li -> list-item` 之类的显式分支优先；作者规则仍能整体覆盖。
+        if (normalName() in inlineTags) {
+            add("display", "inline")
+        }
         attr("align").trim().lowercase(Locale.ROOT).toTextAlign()?.let {
             add("text-align", it.name.lowercase(Locale.ROOT))
         }
@@ -592,7 +597,28 @@ class EpubStyleComputer(
             "line-height", "text-align", "text-decoration", "text-decoration-line",
             "white-space"
         )
+
+        /**
+         * UA 默认 display 为 inline 的标签（见 [EpubInlineTags]）。
+         * 用 `names` 引用而非本地常量，保证与 P2-2 `EpubParagraphBuilder` 的块级判据同源。
+         */
+        private val inlineTags get() = EpubInlineTags.names
     }
+}
+
+/**
+ * UA 样式表里 `display:inline` 的标签集合。
+ *
+ * 🔴 单一事实来源：CSS 层（补默认声明）与 P2-2 分块层（判块级）**必须用同一张表**，
+ * 否则会出现「CSS 认为 inline、分块认为 block」的自相矛盾，表现为正文被逐字切成一行一段。
+ */
+internal object EpubInlineTags {
+    val names: Set<String> = setOf(
+        "a", "abbr", "b", "bdi", "bdo", "big", "br", "cite", "code", "del", "dfn",
+        "em", "font", "i", "img", "ins", "kbd", "label", "mark", "q", "rp", "rt",
+        "ruby", "s", "samp", "small", "span", "strike", "strong", "sub", "sup",
+        "time", "tt", "u", "var", "wbr"
+    )
 }
 
 /**
