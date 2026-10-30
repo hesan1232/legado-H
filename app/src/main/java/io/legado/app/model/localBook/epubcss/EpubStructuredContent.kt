@@ -371,9 +371,13 @@ object EpubStructuredContent {
      * 语义与 `BookContent.textList.joinToString("")` 一致：段间不加分隔符 ——
      * 因为排版时每段末尾本来就吃掉一个 `\n`（`isParagraphEnd`），
      * 这里再加分隔符会让两边对不上。
+     *
+     * 🔴 行内图的占位字符（P4-5）在返回前剥掉：它只是排版用的「一个字符宽的位置」，
+     * 不是正文。留着会让搜索「袮」命中图片、TTS 念出一个不存在的字。
      */
     fun joinText(paragraphs: List<EpubParagraph>): String =
         paragraphs.joinToString("") { it.fullText }
+            .replace(EpubParagraph.INLINE_IMAGE_PLACEHOLDER, "")
 
     /**
      * 缓存文件名后缀。

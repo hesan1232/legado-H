@@ -14,7 +14,17 @@ package io.legado.app.model.localBook.epubcss
  */
 data class EpubParagraph(
     val type: EpubParaType,
-    /** 纯正文（已折叠空白、已裁剪首尾）。不含缩进空格。 */
+    /**
+     * 纯正文（已折叠空白、已裁剪首尾）。不含缩进空格。
+     *
+     * 🔴 唯一的例外是 P4-5 的行内图：正文里会有一个
+     * [INLINE_IMAGE_PLACEHOLDER] 字符占位（它必须是**真实字符**，否则排版层的
+     * 等距列模型给不出宽度，图片无法参与断行）。对应的 href 在 [imageSrcs] 里，
+     * 两者等长同序。
+     *
+     * 需要「给用户看的正文」时剥掉占位符 —— 见 [EpubStructuredContent.joinText]；
+     * 需要「含首字下沉字符的全文」时用 [fullText]。
+     */
     val text: String,
     /** 标题级别 1..6；非标题为 0 */
     val level: Int = 0,
