@@ -104,6 +104,15 @@ class PageView(context: Context) : FrameLayout(context) {
         upBg()
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        /* P4-4：页眉页脚的高度只有到这里才确定。
+         * `content_text_view` 在 XML 里排最前（z 序需要），它自己的 `onSizeChanged`
+         * 早于 `ll_header` / `ll_footer` 的 layout —— 那时读到的 offset 是 0，
+         * 正文会被排进页眉下面。这里兜一次，且 `applyLayoutInsets` 内部幂等。 */
+        binding.contentTextView.applyLayoutInsets()
+    }
+
     fun upStyle() = binding.run {
         upTipStyle()
         ReadBookConfig.let {

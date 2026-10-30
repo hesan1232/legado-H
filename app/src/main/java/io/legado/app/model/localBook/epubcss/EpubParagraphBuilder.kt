@@ -168,6 +168,10 @@ class EpubParagraphBuilder(
             walk(root, parentStyle, null)
         }
         flush()
+        /* 到这里还有没被任何段落领走的浮动图 ⇒ 本章在浮动图之后**再没有正文**了。
+         * 此时它确实没有绕排对象，退化成普通图片段（图必须显示，丢图比不绕排严重得多）。
+         * 位置也正好：它后面本来就没有内容。 */
+        flushFloatsAsImage()
         return result
     }
 
@@ -216,6 +220,21 @@ class EpubParagraphBuilder(
         }
 
         val isBlock = isBlockElement(element, style)
+        /* P4-3：**浮动容器**（`.duokan-float-left{float:left}` 包一个 `<img>`）。
+         *
+         * 多看的绕排模板几乎都是这种写法：float 声明在容器上，图在里面。
+         * 只在 `<img>` 上判 float 会漏掉它们，表现为「class 在、css 也在，就是不绕排」。
+         *
+         * 只在「容器里只有一个 img 且没有正文」时才吃掉整棵子树 —— 容器里还有文字时
+         * 按普通块处理（宁可少绕排一次，也不能把文字吞了）。
+         */
+        if (isBlock && style.isFloating) {
+            val onlyImage = floatContainerImage(element)
+            if (onlyImage != null) {
+                floatOfImage(onlyImage, style)?.let { pendingFloats += it }
+                return
+            }
+        }
         if (isBlock) {
             // 父块里已经累积的文本先落地（它属于父块的样式）
             flush()
@@ -293,7 +312,9 @@ class EpubParagraphBuilder(
         if (side == EpubFloatSide.None) return null
         val (wPx, wPct) = when (val w = style.width) {
             is EpubSizeValue.Px -> w.value to 0f
-            is EpubSizeValue.Percent -> 0f to (w.value / 100f).coerceIn(0f, 1f)
+            // 🔴 [EpubSizeValue.Percent] 内部就是 0..1 的比例（`45%` ⇒ 0.45），
+            // 别再除 100 —— 除了会得到 0.0045，排版层按版心一乘就成了「一条竖线」。
+            is EpubSizeValue.Percent -> 0f to w.value.coerceIn(0f, 1f)
             else -> 0f to 0f
         }
         val hPx = (style.height as? EpubSizeValue.Px)?.value ?: 0f
@@ -304,6 +325,19 @@ class EpubParagraphBuilder(
             heightPx = hPx,
             widthPercent = wPct
         )
+    }
+
+    /**
+     * 浮动容器里唯一的那张图（没有就别当浮动容器处理）。
+     *
+     * 判据刻意窄：**只有一个 `<img>`、没有可见正文**。多看的 `.duokan-float-left`
+     * 就是「div > img」，而带图注的容器（div > img + p）会走到这里返回 null，
+     * 退化成普通块 —— 宁可少绕排，也不能把图注吞掉。
+     */
+    private fun floatContainerImage(element: Element): Element? {
+        if (element.text().isNotBlank()) return null
+        val images = element.select("img")
+        return images.singleOrNull()
     }
 
     /**
@@ -478,9 +512,15 @@ class EpubParagraphBuilder(
         charStyles.clear()
         // 折叠空白后可能只剩标点外的空白 ⇒ 空段，丢弃（不产生空行）
         if (rawText.isBlank()) {
-            /* 🔴 只剩浮动图（`<div><img style="float:left"></div>`）时不能连图一起丢：
-             * 退化成普通图片段，图还是要显示，只是没有文字可绕。 */
-            flushFloatsAsImage()
+            /* 🔴 这里**不能**把 [pendingFloats] 退化掉。
+             *
+             * 走到这一步的「空白段」绝大多数是源码缩进（`</div>\n<p>` 之间那个 `\n`），
+             * 而不是「只有浮动图、没有正文」的容器。若在这里就
+             * [flushFloatsAsImage]，浮动图会被立刻吃成独立图片段：
+             * `<div float:left><img></div>\n<p>正文</p>` 里的图片就再也挂不到那段正文上，
+             * 表现正是「css 在、class 在，就是不绕排」。
+             *
+             * 浮动图只在 [build] 收尾时还没有任何段落可挂，才算真的无处可去。 */
             return
         }
 
@@ -594,10 +634,14 @@ class EpubParagraphBuilder(
     }
 
     /**
-     * 没有正文可挂的浮动图片：退化成普通图片段。
+     * 没有正文可挂的浮动图片：退化成普通图片段（**只由 [build] 收尾调用**）。
      *
-     * `float` 只在**有行内内容**要绕排时有意义。书里出现 `<div class="x"><img style="float:left"></div>`
-     * 这种空容器时，如果不退化，图片会凭空消失 —— 观感上比「没有绕排」严重得多。
+     * `float` 只在**有行内内容**要绕排时有意义。整章到最后都没出现能绕排的段落
+     * （例如章末孤零零一张 `.duokan-float-left` 图）时，如果不退化，图片会凭空消失 ——
+     * 观感上比「没有绕排」严重得多。
+     *
+     * 🔴 不能在 [flush] 的空白分支里调用：那里的空白段基本是源码缩进，
+     * 一调用就会把本该绕排的图提前吃成独立图片段。
      */
     private fun flushFloatsAsImage() {
         if (pendingFloats.isEmpty()) return

@@ -691,6 +691,30 @@ P3-0 的第二片：让书源（不是 EPUB）也能吃 CSS。原料来自 #23 �
 **明确不做**：多障碍轮廓求交（矩形模型够用）、`clear`、行内图（要往正文塞占位字符，
 破坏守恒前提）、`box-shadow`
 
+**施工后补（同批落地，都是「真机一跑就露馅」的那类）**
+
+1. **`float` 声明在容器上**（多看模板主力写法：`<div class="duokan-float-left"><img></div>`）
+   —— 只判 `<img>` 会全部漏掉，表现「class 在、css 在、就是不绕排」。
+   `walk()` 增加分支：块级元素且 `isFloating` 且**子树里只有一张 img、没有文字** ⇒
+   整棵子树吃成障碍；带图注的容器（`div > img + p`）不算，退化成普通块（宁可少绕排，不能吞文字）。
+2. 🔴 **源码缩进会吞掉浮动图**。`flush()` 的空白分支原先是无条件
+   `flushFloatsAsImage()`，而 `</div>\n<p>` 之间那个 `\n` 会先在 `walk(<p>)` 开头触发一次
+   flush（`chars = "\n"` 不为空、normalize 后为空）⇒ 图被当场落成独立 IMAGE 段，
+   后面的正文再也绕不到它。**只在多行 HTML 里复现**，单行写法反而测不出来 ——
+   这就是第一版单测「看着对、真机不对」的原因。改法：空白 flush 只 `return`，
+   退化点挪到 `build()` 收尾（那时还剩障碍 ⇒ 本章之后确实再没有正文了）。
+3. 🔴 `EpubSizeValue.Percent` 内部就是 **0..1**（`45%` ⇒ 0.45），`floatOfImage` 里再 `/100f`
+   会得到 0.0045 —— 排版层按版心一乘就成了「一条竖线」。同类坑已在
+   `EpubDuokanCompat.widthPercentOf` 里有注释，新代码照样踩了一遍。
+4. **百分比宽度必须先定宽再量高**。`resolveFloatFrames` 原先先量图（宽取 55% 上限）
+   再被 `widthPercent` 覆盖宽度，高度却留着按旧宽度算的值 ⇒ 图被压扁成横条。
+5. `TextLine.floatFrame` → `floatFrames: List`（+ `floatContentStartX`）。
+   一段里可以同时有左浮动图与 `::first-letter` 大字：排版层按两个障碍扣了行宽，
+   绘制只画一个的话正文会莫名缩成半栏。
+
+**验证（补齐后）**：`EpubFloatTest` 13 项（新增「浮动容器也能绕排」「带图注的浮动容器不吞文字」
+「源码缩进不吞掉浮动图」「章末孤立浮动图退化成图片段」），全量 **312 全绿**
+
 ### 27. `P4-4` — 全屏渲染层（出血/全屏图覆盖状态栏）+ 书源 css `url()` 绝对化
 
 用户问「页眉页脚是否在渲染引擎里」「出血图/全屏背景能覆盖全屏吗，不能状态栏空白」。
@@ -722,6 +746,14 @@ P3-0 的第二片：让书源（不是 EPUB）也能吃 CSS。原料来自 #23 �
 
 **单测**：`SourceStructuredLoaderTest` 新增 3 项（四类 url / 坏 baseHref 不丢 css /
 url 真的落到 `EpubParagraph.box.background.imageHref`）
+
+**施工后补：布局时序**。`content_text_view` 排到最前后，它自己的 `onSizeChanged`
+**早于** `ll_header` / `ll_footer` 的 layout —— 那一刻读页眉高度拿到 0，
+`upViewSize` 就按「没有页眉」算，正文整块排到页眉底下（第一版就是这个症状）。
+改法：`onSizeChanged` 里 `post { applyLayoutInsets() }`（推到下一帧，布局已完成），
+再加 `PageView.onLayout` 兜一次；`applyLayoutInsets` 内部对
+`(topInset, bottomInset)` 做幂等判断 —— 不判会一直重置
+`ChapterProvider.upViewSize` 的 300ms 防抖计时器，排版永远不落地。
 
 ## 构建与签名
 

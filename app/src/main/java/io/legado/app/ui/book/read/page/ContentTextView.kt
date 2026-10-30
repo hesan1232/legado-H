@@ -95,11 +95,34 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (!isMainView) return
-        /* P4-4：渲染视图铺满整页，页眉页脚叠在上层 ⇒ 排版高度必须扣掉它们。
-         * 逻辑高度与改造前逐像素一致（`h - top - bottom`），所以分页结果不变。 */
-        ChapterProvider.upViewSize(w, h, callBack.contentTopOffset, callBack.contentBottomOffset)
+        /* 🔴 不能在这里直接读页眉页脚高度：`content_text_view` 在 XML 里排最前
+         * （z 序需要），所以它自己的 `onSizeChanged` 早于 `ll_header` / `ll_footer`
+         * 的 layout —— 那一刻它们的 `height` 还是 0。
+         * 推到下一帧读，并由 `PageView.onLayout` 兜一次（见 [applyLayoutInsets]）。 */
+        post { applyLayoutInsets() }
         textPage.format()
     }
+
+    /**
+     * 按「页眉页脚当前实际高度」更新排版尺寸（P4-4）。
+     *
+     * 幂等：offset 没变就什么都不做（`PageView.onLayout` 会频繁调到这里，
+     * 而 `ChapterProvider.upViewSize` 内部还有自己的 300ms 防抖，
+     * 不在这里挡一道会一直重置那个防抖计时器）。
+     */
+    fun applyLayoutInsets() {
+        if (!isMainView) return
+        if (width <= 0 || height <= 0) return
+        val top = callBack.contentTopOffset
+        val bottom = callBack.contentBottomOffset
+        if (top == lastTopInset && bottom == lastBottomInset) return
+        lastTopInset = top
+        lastBottomInset = bottom
+        ChapterProvider.upViewSize(width, height, top, bottom)
+    }
+
+    private var lastTopInset = -1
+    private var lastBottomInset = -1
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)

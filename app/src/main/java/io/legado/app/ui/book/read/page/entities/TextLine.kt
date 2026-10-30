@@ -117,17 +117,20 @@ data class TextLine(
      *
      * 只有**段落首行**持有它 —— 障碍跨 N 行，但绘制对象只有一个。
      * 后面 N−1 行的可用宽度已经被排版层收窄，它们不需要知道自己旁边有东西。
+     *
+     * 🔴 用 List 而不是单个：一段里可以同时有左浮动图 + `::first-letter` 大字，
+     * 排版层按两个障碍扣了行宽，绘制却只画一个的话，正文会莫名其妙缩成半栏。
      */
-    var floatFrame: EpubFloatFrame? = null
+    var floatFrames: List<EpubFloatFrame> = emptyList()
 
     /**
-     * 障碍的绝对左边缘（px，相对页面左边缘）。
+     * 版心内容区的绝对左边缘（px，相对页面左边缘）；障碍的 x = 它 + `frame.left`。
      *
      * 🔴 必须单独存：`TextPage.drawPage` 已经把画布平移到本行顶部，
      * 行内坐标的 y 起点是 0，但 **x 原点仍是页面左缘**（列坐标也是绝对 x）。
      * [EpubFloatFrame.left] 是「相对版心左缘」，与列坐标不同口径，不能直接用。
      */
-    var floatAbsLeft: Float = 0f
+    var floatContentStartX: Int = 0
 
     fun addColumn(column: BaseColumn) {
         if (column !is TextColumn) {
@@ -323,7 +326,7 @@ data class TextLine(
      * ## 坐标系
      *
      * 与 [drawParagraphBox] 不同：盒子的 `left/right` 是「相对版心」的，
-     * 而这里用的是排版层算好的**绝对左边缘** [floatAbsLeft] ——
+     * 而这里用的是排版层算好的**绝对左边缘** = [floatContentStartX] + `frame.left` ——
      * 因为首字/图片要落到具体像素上，中间再转一次只会多一个出错点。
      *
      * ## 垂直位置
@@ -339,10 +342,16 @@ data class TextLine(
      * 这样 2 行高的首字看起来正好压住两行正文，不会浮在中间。
      */
     private fun drawParagraphFloat(canvas: Canvas) {
-        val frame = floatFrame ?: return
-        if (frame.width <= 0.5f || frame.height <= 0.5f) return
+        if (floatFrames.isEmpty()) return
+        floatFrames.forEach { frame ->
+            if (frame.width > 0.5f && frame.height > 0.5f) {
+                drawOneFloat(canvas, frame, floatContentStartX + frame.left)
+            }
+        }
+    }
+
+    private fun drawOneFloat(canvas: Canvas, frame: EpubFloatFrame, left: Float) {
         val float = frame.float
-        val left = floatAbsLeft
 
         val src = float.imageSrc
         if (!src.isNullOrEmpty()) {

@@ -1241,6 +1241,11 @@ class TextChapterLayout(
             var width = float.widthPx
             var height = float.heightPx
             var letterSize = 0f
+            /* 🔴 百分比宽度必须**先**定下来，再交给量图步骤去算高度。
+             * 顺序反了会算出一对不匹配的宽高：作者写 `width:45%` 时，
+             * 量图先用「55% 上限」得到临时宽度、据此比例算出高度，随后宽度被
+             * 百分比覆盖，高度却留着按旧宽度算的值 —— 图片被压扁成横条。 */
+            if (float.widthPercent > 0f) width = lineWidth * float.widthPercent
 
             if (float.isLetter) {
                 /* 首字下沉：字号要么作者给了（`font-size:3em`），要么由行数反推
@@ -1278,7 +1283,6 @@ class TextChapterLayout(
                     }
                 }
             }
-            if (float.widthPercent > 0f) width = lineWidth * float.widthPercent
             if (width <= 0f || height <= 0f) return@forEach
 
             width = width.coerceAtMost(lineWidth * 0.85f)
@@ -1466,13 +1470,12 @@ class TextChapterLayout(
                     lastLine = lineIndex == specs.lastIndex
                 )
             }
-            /* P4-3：绕排障碍只在**首行**挂一次 —— 图形/大字跨 N 行，但绘制对象只有一个，
-             * 挂在首行既省内存（每行一个对象会让翻页时的绘制遍历多走 N 次空判断），
+            /* P4-3：绕排障碍只在**首行**挂 —— 图形/大字跨 N 行，但绘制对象只有一套，
+             * 挂在首行既省内存（每行一个列表会让翻页时的绘制遍历多走 N 次空判断），
              * 也避免同一张图被画 N 遍。 */
             if (lineIndex == 0 && floatFrames.isNotEmpty()) {
-                val frame = floatFrames.first()
-                textLine.floatFrame = frame
-                textLine.floatAbsLeft = contentStartX + frame.left
+                textLine.floatFrames = floatFrames
+                textLine.floatContentStartX = contentStartX
             }
             val manualStartX = when (alignMode) {
                 EpubParaAlign.CENTER -> (lineAvail - desiredWidth) / 2

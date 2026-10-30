@@ -80,6 +80,32 @@ class EpubFloatTest {
     }
 
     @Test
+    fun `浮动容器也能绕排`() {
+        // 多看模板的主力写法：float 在容器上，图在里面
+        val html = """
+            <div class="duokan-float-left" style="float:left;width:45%"><img src="a.png"></div>
+            <p>后面的正文应该绕排</p>
+        """.trimIndent()
+        val result = build(html)
+        assertEquals("实际: " + result.joinToString(" | ") { "${it.type}[${it.text}] floats=${it.floats.size}" }, 1, result.size)
+        val para = result.single()
+        assertEquals(1, para.floats.size)
+        assertEquals(0.45f, para.floats[0].widthPercent, 0.01f)
+        assertEquals("a.png", para.floats[0].imageSrc)
+    }
+
+    @Test
+    fun `带图注的浮动容器不吞文字`() {
+        val html = """
+            <div class="duokan-float-left" style="float:left"><img src="a.png"><p>图注</p></div>
+            <p>正文</p>
+        """.trimIndent()
+        val result = build(html)
+        assertTrue("图注必须还在", result.any { it.text.contains("图注") })
+        assertTrue("正文必须还在", result.any { it.text.contains("正文") })
+    }
+
+    @Test
     fun `非浮动图片仍然自成一段`() {
         val html = "<p>文字</p><p><img src='pic.png'></p>"
         val result = build(html)
@@ -191,6 +217,45 @@ class EpubFloatTest {
             assertEquals(plain[i].clusterStart, same[i].clusterStart)
             assertEquals(plain[i].clusterEnd, same[i].clusterEnd)
         }
+    }
+
+
+    /**
+     * 回归：源码缩进不能把浮动图提前吃成独立图片段。
+     *
+     * 曾经的 bug：`flush()` 的空白分支无条件 `flushFloatsAsImage()`，而 `</div>\n<p>`
+     * 之间的那个 `\n` 会先在 `walk(<p>)` 开头触发一次 flush ⇒ 图片被当场落成 IMAGE 段，
+     * 后面的正文再也绕不到它。表现为「css 在、class 在，就是不绕排」，而且
+     * **只在多行 HTML 里复现**（单行写法没有那个文本节点，反而测不出来）。
+     */
+    @Test
+    fun `源码缩进不吞掉浮动图`() {
+        val html = "<div style=\"float:left\"><img src=\"a.png\"></div>\n\n<p>正文</p>"
+        val result = build(html)
+        assertEquals(
+            "实际: " + result.joinToString(" | ") { "${it.type}[${it.text}] floats=${it.floats.size}" },
+            1,
+            result.size
+        )
+        assertEquals(1, result[0].floats.size)
+        assertEquals("a.png", result[0].floats[0].imageSrc)
+    }
+
+    /**
+     * 浮动图之后整章再没有正文 ⇒ 必须退化成普通图片段，不能丢图。
+     *
+     * 这是 `float` 唯一「允许变成 IMAGE 段」的场景，退化点放在 `build()` 收尾，
+     * 而不是任何一个中途的空白 flush。
+     */
+    @Test
+    fun `章末孤立浮动图退化成图片段`() {
+        val result = build("<p>正文</p>\n<div style=\"float:left;width:30%\"><img src=\"b.png\"></div>")
+        assertEquals(2, result.size)
+        assertEquals("正文", result[0].text)
+        val image = result[1]
+        assertEquals(EpubParaType.IMAGE, image.type)
+        assertEquals("b.png", image.imageSrc)
+        assertEquals("绕排比例要转成 1..100 口径", 30f, image.widthPercent, 0.01f)
     }
 
     /* ---------------- ⑤ 几何：首字 frame 的字号/行数 ---------------- */
