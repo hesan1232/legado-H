@@ -16,12 +16,12 @@ import java.net.URLEncoder
  * ## 格式（行式，纯文本，可 grep）
  *
  * ```
- * #EPUBP1
+ * #EPUBP2
  * #base=20.0
- * P|BODY|0|2.0|J|0.0|0.5|1.0|0|duokan-note|
+ * P|BODY|0|2.0|J|0.0|0.5|1.0|0|0|duokan-note||PLAIN|0|0.0|BODY_TEXT
  * 正文第一段
  * R|3|5|1|0|1.2||0|
- * P|HEADING|1|0.0|C|0.8|0.4|2.0|0||
+ * P|HEADING|1|0.0|C|0.8|0.4|2.0|0|||PLAIN|0|0.0|BODY_TEXT
  * 第一章
  * ```
  *
@@ -34,10 +34,12 @@ import java.net.URLEncoder
  *
  * 🔴 版本号在 [HEADER] 里。**改动段落语义（缩进/对齐/run 含义）必须升版本**，
  * 否则老缓存会被新代码按新语义解读，表现为「改了代码但真机没变」。
+ * P2-7 新增 `kind|bleed|widthPct|role` 四个字段 ⇒ 版本 `#EPUBP1` → `#EPUBP2`
+ * （老缓存直接读不出来 = 命中不到，自动重算，正是我们要的）。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP1"
+    const val HEADER = "#EPUBP2"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -61,7 +63,12 @@ object EpubStructuredContent {
                 .append(paragraph.color?.toString().orEmpty()).append('|')
                 .append(if (paragraph.hardBreak) '1' else '0').append('|')
                 .append(paragraph.className.enc()).append('|')
-                .append(paragraph.imageSrc.enc())
+                .append(paragraph.imageSrc.enc()).append('|')
+                // P2-7：图片块语义 / 出血边 / 宽度比例 / 段落角色
+                .append(paragraph.imageKind.name).append('|')
+                .append(paragraph.bleedEdges).append('|')
+                .append(paragraph.widthPercent.num()).append('|')
+                .append(paragraph.role.name)
                 .append('\n')
             // 正文里的换行在 builder 阶段已被折叠掉；这里兜一道，避免破坏行式结构
             sb.append(paragraph.text.replace('\n', ' ').replace('\r', ' ')).append('\n')
@@ -121,8 +128,8 @@ object EpubStructuredContent {
         text: String,
         runs: List<EpubRun>
     ): EpubParagraph? {
-        // fields[0] == "P"，之后 11 个字段
-        if (fields.size < 12) return null
+        // fields[0] == "P"，之后 11 个字段（P2-7 起 15 个）
+        if (fields.size < 16) return null
         return runCatching {
             EpubParagraph(
                 type = EpubParaType.valueOf(fields[1]),
@@ -141,6 +148,14 @@ object EpubStructuredContent {
                 hardBreak = fields[9] == "1",
                 className = fields[10].dec(),
                 imageSrc = fields[11].dec(),
+                /* 与 align 同理：`kind` 只影响「怎么画这张图」，无效值退化成普通图，
+                 * `role` 只影响留白方向。**不能丢段** —— 一张图丢了就是丢内容。 */
+                imageKind = runCatching { EpubImageKind.valueOf(fields[12]) }
+                    .getOrDefault(EpubImageKind.PLAIN),
+                bleedEdges = fields[13].toIntOrNull() ?: 0,
+                widthPercent = fields[14].toFloatOrNull() ?: 0f,
+                role = runCatching { EpubParaRole.valueOf(fields[15]) }
+                    .getOrDefault(EpubParaRole.BODY_TEXT),
                 text = text,
                 runs = runs
             )

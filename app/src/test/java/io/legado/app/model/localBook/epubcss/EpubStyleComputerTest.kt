@@ -317,8 +317,9 @@ class EpubStyleComputerTest {
         )
         val rules = computer.collectRules(document.body(), "OEBPS/Text/ch1.xhtml")
         assertEquals(listOf("../Styles/style.css"), loaded)
-        assertEquals(1, rules.size)
-        assertEquals("p", rules[0].selector)
+        // P2-7 起 collectRules 头部还带一圈多看合成规则（[EpubDuokanCompat]），这里只看作者规则
+        val authorRules = rules.filter { it.selector == "p" }
+        assertEquals(1, authorRules.size)
     }
 
     @Test
@@ -331,8 +332,24 @@ class EpubStyleComputerTest {
         )
         val computer = EpubStyleComputer(BASE_TEXT_SIZE, BASE_TEXT_COLOR, { _, _ -> "" })
         val rules = computer.collectRules(document.body(), "OEBPS/Text/ch1.xhtml")
-        assertEquals(1, rules.size)
-        assertEquals("p", rules[0].selector)
+        assertEquals(1, rules.count { it.selector == "p" })
+    }
+
+    @Test
+    fun collectRules_syntheticDuokanRulesComeFirst() {
+        // P2-7：合成规则必须排在作者规则**之前**，同特异度时作者才赢；
+        // 反过来（作者在前）会让书里对图注的一切定制失效。
+        val document = Jsoup.parse(
+            "<html><head><style>.duokan-image-subtitle { text-indent: 1em }</style></head>" +
+                "<body><p class='duokan-image-subtitle'>x</p></body></html>"
+        )
+        val computer = EpubStyleComputer(BASE_TEXT_SIZE, BASE_TEXT_COLOR, { _, _ -> "" })
+        val rules = computer.collectRules(document.body(), "OEBPS/Text/ch1.xhtml")
+        val synthetic = rules.filter { it.selector == ".duokan-image-subtitle" }
+        assertEquals(2, synthetic.size)
+        val author = synthetic.first { it.declarations.any { d -> d.name == "text-indent" && d.value == "1em" } }
+        val compat = synthetic.first { it !== author }
+        assertTrue(author.order > compat.order)
     }
 
     @Test
@@ -345,6 +362,7 @@ class EpubStyleComputerTest {
         )
         val computer = EpubStyleComputer(BASE_TEXT_SIZE, BASE_TEXT_COLOR, { _, _ -> "" })
         val rules = computer.collectRules(document.body(), "OEBPS/Text/ch1.xhtml")
+            .filter { it.selector == "p" }
         assertEquals(2, rules.size)
         // 后者（body 内的 style）order 更大 ⇒ 后者胜
         assertTrue(rules[1].order > rules[0].order)

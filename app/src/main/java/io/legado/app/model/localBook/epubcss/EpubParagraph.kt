@@ -33,6 +33,14 @@ data class EpubParagraph(
     val runs: List<EpubRun> = emptyList(),
     /** [EpubParaType.IMAGE] 专用：图片 href（EPUB 内相对路径已解析为绝对路径） */
     val imageSrc: String? = null,
+    /** [EpubParaType.IMAGE] 专用：多看类名 → 图片块语义（P2-7） */
+    val imageKind: EpubImageKind = EpubImageKind.PLAIN,
+    /** [EpubParaType.IMAGE] 专用：出血边掩码（[EpubDuokanCompat.EDGE_LEFT] 等），0 = 不出血 */
+    val bleedEdges: Int = 0,
+    /** [EpubParaType.IMAGE] 专用：作者指定的宽度占版心比例（1..100），0 = 未指定 */
+    val widthPercent: Float = 0f,
+    /** 段落角色（P2-7）：图题/图注要居中、零缩进，排版层据此给额外留白 */
+    val role: EpubParaRole = EpubParaRole.BODY_TEXT,
     /** 来源元素的 class 原值（P2-7 多看类名映射要用，也是「结构化是否生效」的可观测点） */
     val className: String? = null,
     /**
@@ -49,6 +57,58 @@ data class EpubParagraph(
 
     /** 标题段（需要走标题绘制路径） */
     val isHeading: Boolean get() = type == EpubParaType.HEADING
+
+    /** 出血图（P2-7）：排版时越过页边距，按 [bleedEdges] 决定越哪几边 */
+    val isBleed: Boolean get() = isImage && bleedEdges != 0
+
+    /** 必须独占一页的图（图集单元 / 全屏页 / 出血图） */
+    val needsOwnPage: Boolean
+        get() = isImage && (imageKind.needsOwnPage || isBleed)
+
+    /** 图题/图注（跟随图片，不参与正文段距） */
+    val isCaption: Boolean get() = role != EpubParaRole.BODY_TEXT
+}
+
+/**
+ * 图片块语义（P2-7 输出，P2-4/P2-8 排版时消费）。
+ *
+ * 判据来自《多看兼容机制规格与迁移映射.md》§1.1/§1.2 的类名表，**不是**随意细分：
+ * 每个值都对应一种排版行为，无法在排版层由「尺寸 + 阅读器图片样式」推出来。
+ */
+enum class EpubImageKind {
+    /** 普通插图：按阅读器的图片样式（自然尺寸 / 撑宽 / 独占页）画 */
+    PLAIN,
+
+    /** `duokan-image-single`：单图独占一页，竖直居中 */
+    SINGLE,
+
+    /** `duokan-image-gallery-cell`：图集单元，等同单图（多看侧是轮播/分页单位） */
+    GALLERY_CELL,
+
+    /** `duokan-page-fullscreen`（含 spread 变体）：整页插图，撑满版心高度 */
+    FULLSCREEN,
+
+    /** `duokan-bleed`：出血图，越过页边距画到屏幕物理边缘 */
+    BLEED;
+
+    /** 是否必须从新页开始（且之后也换页）—— 出血图与全屏页同属「版面被这一张图占掉」 */
+    val needsOwnPage: Boolean
+        get() = this == SINGLE || this == GALLERY_CELL || this == FULLSCREEN
+}
+
+/**
+ * 段落角色（P2-7）。只区分排版层**无法**从样式推出来的三种：
+ * 图题的段后距要紧跟图片（0.2em），图注的段前距要紧跟图片 —— 两者都由图片与文字的
+ * 相邻关系决定，与「这是第几段」无关。
+ */
+enum class EpubParaRole {
+    BODY_TEXT,
+
+    /** `duokan-image-maintitle`：图**上**的标题 */
+    IMAGE_MAINTITLE,
+
+    /** `duokan-image-subtitle`：图**下**的说明 */
+    IMAGE_SUBTITLE
 }
 
 /**

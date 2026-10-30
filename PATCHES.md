@@ -402,6 +402,44 @@
   P2-8 图片内联 style 对齐、真·表格 / 浮动绕排 / 竖排
 - **书源联动**：无
 
+### 20. `P2-7 + P2-8` — 多看类名映射 + 图片样式对齐
+
+- **文件**（新增 2 + 改 2）：
+  - 新增 `epubcss/EpubDuokanCompat.kt`：合成样式表 + `duokan-bleed` 边掩码解析 + 类名 → 图片块语义/段落角色
+  - 新增单测 `EpubDuokanCompatTest.kt`（15 项）
+  - `EpubParagraph.kt`：加 `imageKind`/`bleedEdges`/`widthPercent`/`role` 四个字段 + 两个枚举
+    （`EpubImageKind`/`EpubParaRole`）与派生判据 `isBleed`/`needsOwnPage`/`isCaption`
+  - `EpubParagraphBuilder.kt`：`BlockCtx` 带 role/bleed（出血声明在容器上，需沿块栈向上找）；
+    `addImage` 落块语义、宽度比例；图题/图注贴图留白
+  - `EpubStyleComputer.kt`：`collectRules` 头部前置合成规则
+  - `EpubStructuredContent.kt`：P 行 12 → 16 字段，`HEADER` `#EPUBP1` → `#EPUBP2`
+  - `TextChapterLayout.kt`：新增 `setTypeStructuredImage`（结构化专用，老 `setTypeImage` 一字节不动）
+- **🔴 为什么用「合成样式表」而不是 builder 里 if 类名**：图注/图题要的不只是居中，还得
+  **压过书里 `p{text-indent:2em}`**、又**输给书里 `.duokan-image-subtitle{font-size:14px}`** ——
+  这正是特异度（10 压 1、11 压 10）能表达的关系。写成最小 CSS 交给现成的级联机器，
+  比手写分支更接近多看/Reeden 的真实行为；合成规则**必须前置**（同特异度时作者赢）
+- **🔴 `duokan-bleed` 的取值是方向词拼接**（`lefttopright`），**不是空格分隔列表**。
+  按 `split` 解析会把它当未知词 ⇒ 整张出血图退化成普通图（正是「卷首图不出边」的症状）。
+  改为前缀扫描：命中 `left/top/right/bottom` 就前进对应长度，其余字符当分隔符跳过
+- **🔴 出血声明在容器上**（`.intro-pic{duokan-bleed:…}` + `.intro-pic img{width:100%}`），
+  而画的是容器里的 `<img>` —— 只看 img 自身永远查不到。必须沿块栈（`BlockCtx.bleedEdges`
+  继承）或祖先 class 链（`classChainOf`，最多 6 层）向上找
+- **🔴 `EpubSizeValue.Percent` 内部存 0..1 的比例**（`60%` ⇒ `0.6`），对外换算要 ×100；
+  误当百分数会让 `img{width:60%}` 变成 0.6%（图缩成一个点）
+- **图片尺寸决策顺序**（先具体后笼统）：出血 → 独占页语义（single/gallery-cell/fullscreen）
+  或阅读器「单图」→ 作者宽度百分比 → 自然尺寸（**只缩不放**，放大等于用算法糊图）
+- **🔴 章末最后一张独占页图不能触发换页**：`prepareNextPageIfNeed()` 无条件开新页，
+  不加 `hasMore` 判断会在章末多出一张空白页（翻页时看得见）
+- **图标级小图**（宽高都 < 80px）不再整块丢弃：按自然尺寸单独占一行、**不加段距**
+  （否则一段里三个图标拉开一屏）。真正的行内图（往正文塞占位字符）归 P3
+- **验证**：单测 **189 项全绿**（新增 22：`EpubDuokanCompatTest` 15 + builder 5 + 落盘 2，
+  另 `EpubStyleComputerTest` 27 含新增的合成规则顺序用例）：
+  出血解析 5 例、块语义 3 例、角色 1 例、宽度 1 例、级联位置 3 例（标签输/同类作者赢/前置顺序）、
+  图集真实样例 1 例、出血继承 1 例、图注留白 1 例、落盘版本闸 2 例
+- **未做**：行内图（`imgStyleText` 的正文内图标仍是单独一行）、跨页 spread 双页拼合、
+  `hr` 真绘制（无列类型）、脚注体系（P3-1）
+- **书源联动**：无
+
 ## 构建与签名
 
 ```bash

@@ -153,8 +153,8 @@ jsoup DOM（现有）
 | **P2-4** | 结构化排版入口 | `TextChapterLayout.setTypeStructured`：段落 → `LineSpec`（**走 `preciseSpecs`**，吃 A3-A6） | 同一本多看书，段落缩进/居中/段距与多看官方一致；心跳日志仍出 `[precise]` |
 | **P2-5** | 守恒断言（P0-4 在结构化下） | 段落文本拼接 + `\n` == 原章 `getContent()`；写成 DEBUG 断言 | 逐字节 diff == 0；TTS 朗读全文一致 |
 | **P2-6** | 书籍样式优先三态 | 跟随书籍 / 跟随设置 / 混合（对齐&缩进跟书籍，字号跟设置）—— 对标 `ReaderLayoutSource` | 三态各跑一本多看书 |
-| **P2-7** | 多看类名映射 | `duokan-image-single/-subtitle/-maintitle/-gallery/-bleed/-page-fullscreen/-footnote/-text-indent` → Block 类型 / ParaStyle（附录 C 的表） | 插图版《诡秘之主》图片不出边、图注居中 |
-| **P2-8** | **B4 图片内联 style** | `Book.imgStyleText/Full/Single` 与结构化图片块对齐（原本就要跟 P2 批次排） | 三种图片样式各验一张 |
+| **P2-7** ✅ | 多看类名映射 | `EpubDuokanCompat`：合成样式表（居中/零缩进）+ `duokan-bleed` 边掩码 + `imageKind`/`role`；`EpubParagraph` 加 4 字段，落盘升 `#EPUBP2` | 单测 15 项（含 §2.1/§2.2 真实原文夹具）；**真机仍需验** |
+| **P2-8** ✅ | **B4 图片内联 style** | 结构化专用 `setTypeStructuredImage`：出血/独占页/百分比宽度/自然尺寸四级决策，图标不再丢弃；老 `setTypeImage` 未改 | 单测覆盖决策分支；行内图（TEXT 正文内图标）留 P3 |
 | **P2-9** | 性能与快绘制回归 | 结构化后 Html 列变多 → 快绘制判据（`onlyTextColumn`）会成片失效。用 A5 的 `runStarts` 按段绘制兜底；测 10 万字章节首排 < 800ms | GPU 过载线翻 50 页无掉帧 |
 
 ### P2 里明确不做的
@@ -333,3 +333,73 @@ P2-5/6/9 只是给这条链加断言、加维度、加基准），补丁台账�
 - **P2-7 多看类名映射**（附录 C 的表）+ **P2-8 图片内联 style**：这两项必须一起做，
   否则插图版书籍（《诡秘之主》类）图片出边、图注居中都不对
 - 之后才是 P3/P4（真表格、浮动绕排、首字下沉、竖排降级提示）
+
+---
+
+## 十、P2-7 多看类名 + P2-8 图片样式（2026-10-30 完成）
+
+### 10.1 落地清单
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 识别 | `epubcss/EpubDuokanCompat.kt`（新） | 合成样式表（`SYNTHETIC_CSS` 14 条）+ `bleedEdgesOf`/`bleedEdgesOfStyles` + `imageKindOf`/`paraRoleOf`/`widthPercentOf` |
+| 模型 | `epubcss/EpubParagraph.kt` | `imageKind`/`bleedEdges`/`widthPercent`/`role`；枚举 `EpubImageKind`(5)/`EpubParaRole`(3)；派生 `isBleed`/`needsOwnPage`/`isCaption` |
+| 分块 | `epubcss/EpubParagraphBuilder.kt` | `BlockCtx` 带 role/bleed 继承；`classChainOf` 祖先 class 链；图题/图注贴图留白（0.1em） |
+| 级联 | `epubcss/EpubStyleComputer.kt` | `collectRules` 前置合成规则（同特异度作者赢） |
+| 落盘 | `epubcss/EpubStructuredContent.kt` | P 行 12 → 16 字段；`HEADER` `#EPUBP1` → `#EPUBP2` |
+| 排版 | `TextChapterLayout.kt` | `setTypeStructuredImage`：四级宽度决策 + 分页 + 垂直居中 + 出血线定位 |
+
+### 10.2 四条硬约束（都是「测试全绿但真机错」型）
+
+1. **级联位置决定成败**：合成规则必须排在作者规则**前**。反了 → 书里对图注的定制全失效；
+   若改用标签层写死 → `p{text-indent:2em}` 反过来压过图注的零缩进，图注整体右移 2 字
+2. **`duokan-bleed` 取值是拼接串**（`lefttopright`），`split` 解析必然失败。
+   本条由单测直接抓出（第一版就是 split，5 个用例里 2 个红）
+3. **出血声明在容器、图片是后代**：只查 `<img>` 自身永远为 0 —— 必须块栈继承或祖先 class 链
+4. **章末独占页图不换页**：`prepareNextPageIfNeed()` 会无条件开新页，不加 `hasMore` 判断
+   会在章末多一张空白页
+
+### 10.3 与压平路径的分工（P2-8 的关键取舍）
+
+| 场景 | 压平路径（`setTypeImage`） | 结构化路径（`setTypeStructuredImage`） |
+|---|---|---|
+| 实现 | 一个函数三分支，真机校准过 | **另写一份**，老函数一字节不动 |
+| 出血图 | 不支持（会出边） | 按 `bleedEdges` 越过页边距，`EDGE_TOP` 时 `lineTop = 0` |
+| 图集单元 | 普通图 | 独占页 + 垂直居中 |
+| 宽度百分比 | 只在书源 `<img,{"width":…}>` 选项里支持 | 读 CSS `width:60%`（`Percent` ×100） |
+| 图标级小图 | 行内占位字符 + `ImageColumn` | 自然尺寸单独一行、无段距（**真行内图归 P3**） |
+| 章末空白页 | 靠 `isSetTypedImage` 标志间接避免 | 显式 `hasMore` |
+
+### 10.4 验证
+
+- 单测 **189 项全绿**（`tests=189 failures=0 errors=0`，读 `test-results/testAppDebugUnitTest/*.xml`）
+- 新增用例钉住的真机症状：图集单元被当普通图、图注缩进 2 字、卷首图不出边、
+  出血退化成普通图、落盘版本没升导致「改了代码真机没变」
+- **未做真机验证**：本批只到单测 + 出包，真机 3 项（见 §10.5）
+
+### 10.5 留给真机的校验项
+
+1. 《诡秘之主》插图版（`D://Download//《诡秘之主》插图版（含番外）.epub`）：
+   卷首出血图顶到状态栏、左右到屏幕边、下一页恢复版式
+2. 同一本书图集章：每张图独占一页、图题在图上方居中、图注在图下方居中且**不缩进**、
+   字比正文小
+3. 阅读器「图片样式」三档各验一张：单图（竖直居中独占页）/ 撑满（宽度=版心）/
+   文字（正文模式下的图标）
+4. 章末以独占页图结尾的章节：**不能多出空白页**
+5. 切换本书样式三态后图注/出血仍正确（验落盘 `#EPUBP2` 缓存桶）
+
+### 10.6 怎么在真机上打开这个开关（灰度默认关，目前没有 UI 入口）
+
+```bash
+# debug 包名 io.legado.app.debug，默认 prefs 文件名 = <包名>_preferences.xml
+adb shell am force-stop io.legado.app.debug
+adb shell run-as io.legado.app.debug sh -c \
+  'sed -i "s#</map>#<boolean name=\"useStructuredEpub\" value=\"true\" /></map>#" \
+   shared_prefs/io.legado.app.debug_preferences.xml'
+adb shell am start -n io.legado.app.debug/io.legado.app.ui.main.MainActivity
+# 关掉：把 value 改回 false（或清应用数据）
+```
+
+- 开关只影响 EPUB + 精排（`LayoutMode.PRECISE`）；关着时走压平路径，与改造前逐字节相同
+- 改完设置要**重开章节**（结构化结果是按章缓存在 `BookHelp`，key 含字号/三态/缩进/对齐）
+

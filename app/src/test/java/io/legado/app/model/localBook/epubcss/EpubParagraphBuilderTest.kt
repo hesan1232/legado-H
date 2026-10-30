@@ -365,4 +365,102 @@ class EpubParagraphBuilderTest {
         val paras = build("<p>正文</p>")
         assertEquals(1f, paras[0].sizeScale, 0.001f)
     }
+
+    // ---------- P2-7：多看标记 → 图片块语义 / 图注角色 ----------
+
+    @Test
+    fun gallery_sampleFromSpec_mapsCellsAndCaptions() {
+        // 《诡秘之主》插图版 gallery.xhtml 原文（§2.2），一字不改地喂进来
+        val paras = build(
+            """
+            <h3 class="gallery-title">画廊图</h3>
+            <div class="duokan-image-gallery gallery-pic">
+              <div class="duokan-image-gallery-cell">
+                <img alt="" src="../Images/00.jpg"/>
+                <p class="duokan-image-maintitle">22全途径魔药徽章UI设计</p>
+              </div>
+              <div class="duokan-image-gallery-cell">
+                <img alt="" src="../Images/01.jpg"/>
+                <p class="duokan-image-maintitle">占卜家</p>
+                <p class="duokan-image-subtitle">“半个象征隐秘的无瞳之眼…”</p>
+              </div>
+            </div>
+            """.trimIndent(),
+            css = "p{text-indent:2em;text-align:justify}"
+        )
+        val images = paras.filter { it.type == EpubParaType.IMAGE }
+        assertEquals(2, images.size)
+        assertTrue(images.all { it.imageKind == EpubImageKind.GALLERY_CELL })
+        assertTrue(images.all { it.needsOwnPage })
+        // 图题/图注：居中 + 零缩进（否则整行右移两个字），且字号被 0.9em 压小
+        val captions = paras.filter { it.isCaption }
+        assertEquals(3, captions.size)
+        assertTrue(captions.all { it.align == EpubParaAlign.CENTER })
+        assertTrue(captions.all { it.indentEm == 0f })
+        // 只有图注被合成样式压小（0.9em）；图题跟随正文/书的字号，不额外缩小
+        assertTrue(captions[2].sizeScale < 1f)
+        assertEquals(1f, captions[0].sizeScale, 0.001f)
+        assertEquals(EpubParaRole.IMAGE_MAINTITLE, captions[0].role)
+        assertEquals(EpubParaRole.IMAGE_SUBTITLE, captions[2].role)
+        // 普通标题（h3.gallery-title）不受影响，仍按正文缩进规则走
+        assertEquals(EpubParaType.HEADING, paras[0].type)
+        assertEquals(EpubParaRole.BODY_TEXT, paras[0].role)
+    }
+
+    @Test
+    fun bleedImage_inheritsEdgesFromContainer() {
+        // §2.1 原文：出血声明在容器上，`<img>` 自身查不到 —— 这条防的正是「图片出边」
+        val paras = build(
+            """
+            <div class="intro-pic"><img src="../Images/intro.jpg"/></div>
+            """.trimIndent(),
+            css = ".intro-pic{duokan-bleed:lefttopright}.intro-pic img{width:100%}"
+        )
+        val img = paras.first { it.type == EpubParaType.IMAGE }
+        assertEquals(EpubImageKind.BLEED, img.imageKind)
+        assertEquals(
+            EpubDuokanCompat.EDGE_LEFT or EpubDuokanCompat.EDGE_TOP or EpubDuokanCompat.EDGE_RIGHT,
+            img.bleedEdges
+        )
+        assertEquals(100f, img.widthPercent, 0.01f)
+        // 出血图自己不加段距：它要到版面边缘，上下留白由页边距而不是段距决定
+        assertEquals(0f, img.spaceBeforeEm, 0.001f)
+        assertEquals(0f, img.spaceAfterEm, 0.001f)
+    }
+
+    @Test
+    fun fullscreenPage_imageNeedsOwnPage() {
+        val paras = build("<div class='duokan-page-fullscreen'><img src='a.jpg'/></div>")
+        val img = paras.first { it.type == EpubParaType.IMAGE }
+        assertEquals(EpubImageKind.FULLSCREEN, img.imageKind)
+        assertTrue(img.needsOwnPage)
+    }
+
+    @Test
+    fun plainImage_noDuokanClasses_staysPlain() {
+        val paras = build("<p>正文</p><div><img src='a.jpg'/></div>")
+        val img = paras.first { it.type == EpubParaType.IMAGE }
+        assertEquals(EpubImageKind.PLAIN, img.imageKind)
+        assertEquals(0, img.bleedEdges)
+        assertEquals(0f, img.widthPercent, 0.001f)
+        // 图片默认居中（压平路径同样处理）
+        assertEquals(EpubParaAlign.CENTER, img.align)
+    }
+
+    @Test
+    fun captionWithoutBookMargin_getsTightSpacingTowardsImage() {
+        // 图题在上：段后 0.1em 紧贴图片；图注在下：段前 0.1em 紧贴图片
+        val paras = build(
+            """
+            <p class="duokan-image-maintitle">图题</p>
+            <div><img src="a.jpg"/></div>
+            <p class="duokan-image-subtitle">图注</p>
+            """.trimIndent()
+        )
+        val maintitle = paras.first { it.role == EpubParaRole.IMAGE_MAINTITLE }
+        val subtitle = paras.first { it.role == EpubParaRole.IMAGE_SUBTITLE }
+        assertEquals(0.1f, maintitle.spaceAfterEm, 0.001f)
+        assertEquals(0.1f, subtitle.spaceBeforeEm, 0.001f)
+    }
+
 }

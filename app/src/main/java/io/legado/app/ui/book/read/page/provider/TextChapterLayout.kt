@@ -27,6 +27,8 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
+import io.legado.app.model.localBook.epubcss.EpubDuokanCompat
+import io.legado.app.model.localBook.epubcss.EpubImageKind
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParaType
 import io.legado.app.model.localBook.epubcss.EpubParagraph
@@ -88,6 +90,7 @@ class TextChapterLayout(
     private val paddingLeft = ChapterProvider.paddingLeft
     private val paddingRight = ChapterProvider.paddingRight
     private val paddingTop = ChapterProvider.paddingTop
+    private val paddingBottom = ChapterProvider.paddingBottom
 
     private val titlePaint = ChapterProvider.titlePaint
     private val titlePaintTextHeight = ChapterProvider.titlePaintTextHeight
@@ -1294,32 +1297,27 @@ class TextChapterLayout(
         paragraphs: List<EpubParagraph>,
         imageStyle: String?,
     ): Int {
-        val singleImageStyle = imageStyle.equals(Book.imgStyleSingle, true)
         var wordCount = 0
-        paragraphs.forEach { para ->
+        paragraphs.forEachIndexed { index, para ->
             currentCoroutineContext().ensureActive()
             when (para.type) {
                 EpubParaType.IMAGE -> {
                     // 图片段不产生文本行，也不吃 `\n`（守恒判据的 +1 只属于文本段）
                     val src = para.imageSrc
                     if (!src.isNullOrEmpty()) {
-                        val size = ImageProvider.getImageSize(book, src, ReadBook.bookSource)
-                        /* 图标级小图：压平路径把它当「内联文字图」（`<img>` 换成一个占位字符），
-                         * 结构化路径目前没有内联图通路 —— 当整块图会把它放大成半屏。
-                         * 宁可先不画（丢一个装饰图标），也不能让正文被一张 1×1 的分隔图撑开。
-                         * 判据与压平路径一致：宽高**都** < 80px。P2-8 补内联图后放开。 */
-                        val isIcon = size.width in 1 until 80 && size.height in 1 until 80
-                        if (!isIcon) {
-                            if (singleImageStyle && pendingTextPage.lines.isNotEmpty()) {
-                                prepareNextPageIfNeed()
-                            }
-                            setTypeImage(book, src, contentPaintTextHeight, imageStyle, size, null)
-                        }
+                        setTypeStructuredImage(
+                            book = book,
+                            para = para,
+                            src = src,
+                            imageStyle = imageStyle,
+                            hasMore = index < paragraphs.lastIndex
+                        )
                     }
                 }
 
                 EpubParaType.HR -> {
-                    // 分隔线绘制归 P2-7；先只留一点垂直空间，避免上下两段粘在一起
+                    /* 分隔线暂无专用绘制列（`TextLine` 只有文字/图片/Html 三种列），
+                     * 只留垂直空间把上下文分开。真画线要新增列类型，归 P3。 */
                     durY += contentPaintTextHeight * 0.8f
                 }
 
@@ -1332,6 +1330,136 @@ class TextChapterLayout(
             }
         }
         return wordCount
+    }
+
+    /**
+     * 结构化图片块（P2-7 多看语义 + P2-8 图片样式）。
+     *
+     * 与压平路径的 `setTypeImage` **刻意分成两个函数**：那个函数的三种分支
+     * （`FULL`/`SINGLE`/默认）已被真机反复校准，加参数进去会同时改动老路径的手感；
+     * 这里重写一份、只服务结构化，老路径一个字节都不动。
+     *
+     * ## 尺寸决策顺序（先具体、后笼统）
+     *
+     * 1. **出血**（`duokan-bleed`）→ 宽度 = 版心 + 被出血那几侧的页边距，画到屏幕物理边缘；
+     * 2. **独占页语义**（`image-single` / `gallery-cell` / `page-fullscreen`）或阅读器设成「单图」→ 宽度 = 版心；
+     * 3. **作者宽度百分比**（`img{width:60%}`）→ 按版心折算；
+     * 4. 其余 → 自然尺寸，**只缩不放**（放大等于用算法糊图，多看也不放大）。
+     *
+     * ## 高度与垂直位置
+     *
+     * - 超过可用高度就等比缩；
+     * - 单图/图集单元竖直居中（多看/Reeden 都这样，图在页中间才像"插图页"）；
+     * - 出血图顶到屏幕（`EDGE_TOP` 时 lineTop 直接置 0，绕过 `paddingTop`）。
+     *
+     * @param hasMore 后面还有没有内容 —— 独占页的图**之后**要换页，但章末最后一张图
+     *   不能换页（否则会多出一张空白页，翻页时看得见）。
+     */
+    private suspend fun setTypeStructuredImage(
+        book: Book,
+        para: EpubParagraph,
+        src: String,
+        imageStyle: String?,
+        hasMore: Boolean
+    ) {
+        val size = ImageProvider.getImageSize(book, src, ReadBook.bookSource)
+        if (size.width <= 0 || size.height <= 0) return
+        /* 1×1 之类的透明占位图（多看模板用来撑间距）直接跳过：
+         * 画出来是一条 1px 的线，只会把正文顶开一点，不如不画。 */
+        if (size.width <= 4 && size.height <= 4) return
+
+        val kind = para.imageKind
+        val bleed = para.bleedEdges
+        /* 图标级小图（宽高都 < 80px，与压平路径判据一致）：书里把它们当**行内**图用
+         * （表情、装饰符、脚注小喇叭）。结构化路径还没有行内图通路（要往正文塞占位字符，
+         * 会破坏「text 只含正文」的守恒前提），所以按自然尺寸单独占一行 —— 至少不丢图，
+         * 但**不加段距**，否则一段里三个图标会拉开一整屏。归 P3 补行内图后彻底对齐。 */
+        val isIcon = size.width in 1 until 80 && size.height in 1 until 80
+        val singleStyle = imageStyle.equals(Book.imgStyleSingle, true)
+        val fullStyle = imageStyle.equals(Book.imgStyleFull, true)
+        val ownPage = kind.needsOwnPage || bleed != 0 || singleStyle
+
+        val bleedLeft = (bleed and EpubDuokanCompat.EDGE_LEFT) != 0
+        val bleedRight = (bleed and EpubDuokanCompat.EDGE_RIGHT) != 0
+        val bleedTop = (bleed and EpubDuokanCompat.EDGE_TOP) != 0
+        val bleedBottom = (bleed and EpubDuokanCompat.EDGE_BOTTOM) != 0
+
+        // 🔴 `visibleWidth`/`visibleHeight` 是 Int：混着 Float 算会把 when 推成
+        // `Number & Comparable<*>`，报一堆看不懂的「candidates not applicable」
+        val contentWidth = visibleWidth.toFloat()
+        val contentHeight = visibleHeight.toFloat()
+        val naturalW = size.width.toFloat()
+        val naturalH = size.height.toFloat()
+        // 🔴 页边距是 Int（px），这里全程按 Float 算：`if (…) paddingLeft else 0f` 会因
+        // Int/Float 混用推成 `Comparable<*> & Number` 而编译失败
+        val bleedExtraWidth =
+            (if (bleedLeft) paddingLeft.toFloat() else 0f) +
+                (if (bleedRight) paddingRight.toFloat() else 0f)
+        var width = when {
+            bleed != 0 -> contentWidth + bleedExtraWidth
+            kind.needsOwnPage || fullStyle -> contentWidth
+            para.widthPercent > 0f -> contentWidth * para.widthPercent / 100f
+            else -> minOf(naturalW, contentWidth)
+        }
+        if (width <= 0f) return
+        var height = naturalH * width / naturalW
+        // 高度上限：出血顶到底时可用高度也变大（页眉页脚也被图盖住）
+        val maxHeight = contentHeight +
+            (if (bleedTop) paddingTop.toFloat() else 0f) +
+            (if (bleedBottom) paddingBottom.toFloat() else 0f)
+        if (height > maxHeight) {
+            width *= maxHeight / height
+            height = maxHeight
+        }
+
+        // ---- 分页 ----
+        if (ownPage && pendingTextPage.lines.isNotEmpty()) {
+            prepareNextPageIfNeed()
+        } else if (!ownPage && durY + height > contentHeight) {
+            prepareNextPageIfNeed(durY + height)
+        }
+        if (!isIcon && para.spaceBeforeEm > 0f) {
+            durY += contentPaintTextHeight * para.spaceBeforeEm
+        }
+        // 单图竖直居中（仅当本页还空着，否则会盖住上面的正文）
+        if ((kind == EpubImageKind.SINGLE || kind == EpubImageKind.GALLERY_CELL || singleStyle) &&
+            pendingTextPage.lines.isEmpty() && height < contentHeight
+        ) {
+            durY = (contentHeight - height) / 2f
+        }
+
+        // `absStartX`/`paddingTop` 都是 Int（px），这里先转 Float 再参与几何计算
+        val absStartXf = absStartX.toFloat()
+        val paddingTopF = paddingTop.toFloat()
+        val lineTop = if (bleedTop) 0f else durY + paddingTopF
+        val slotLeft = if (bleedLeft) (absStartXf - paddingLeft).coerceAtLeast(0f) else absStartXf
+        // 出血时"槽"就是图本身（宽度已含页边距），否则槽是版心
+        val slotWidth = if (bleed != 0) width else contentWidth
+        val start = when (para.align) {
+            EpubParaAlign.START -> slotLeft
+            EpubParaAlign.END -> slotLeft + slotWidth - width
+            // 图片默认居中：多看/Reeden 的插图都居中，JUSTIFY 对图片没有意义
+            else -> slotLeft + (slotWidth - width) / 2f
+        }
+
+        val textLine = TextLine(isImage = true)
+        textLine.text = " "
+        textLine.lineTop = lineTop
+        durY = lineTop - paddingTop + height
+        textLine.lineBottom = durY + paddingTop
+        textLine.addColumn(
+            ImageColumn(start = start, end = start + width, src = src, click = null)
+        )
+        calcTextLinePosition(textPages, textLine, stringBuilder.length)
+        stringBuilder.append(" ") // 与压平路径一致：图片在章节文本里占一个位置
+        pendingTextPage.addLine(textLine)
+
+        if (!isIcon && para.spaceAfterEm > 0f) {
+            durY += contentPaintTextHeight * para.spaceAfterEm
+        }
+        if (ownPage && hasMore) {
+            prepareNextPageIfNeed()
+        }
     }
 
     /**

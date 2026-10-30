@@ -35,9 +35,15 @@ class EpubStyleComputer(
      *
      * 顺序即层叠顺序（`rule.order` 被就地重排为全局序号），所以后面的样式表压前面的，
      * 与浏览器一致。`loadCss` 由调用方提供（EPUB 的资源读取归 EpubFile 管，本层不碰 zip）。
+     *
+     * 🔴 **多看合成规则排在最前**（P2-7）：同特异度时作者规则必须赢
+     * （书里写 `.duokan-image-subtitle{font-size:14px}` 就该用 14px），
+     * 而 `p{text-indent:2em}` 这类**低特异度**标签规则会被合成规则的 `text-indent:0` 压过 ——
+     * 这正是「图注要居中不缩进」需要的顺序。规则本身见 [EpubDuokanCompat]。
      */
     fun collectRules(root: Element, baseHref: String): List<EpubCss.Rule> {
         val rules = arrayListOf<EpubCss.Rule>()
+        rules += EpubDuokanCompat.rules()
         root.ownerDocument()?.head()?.select("style")?.forEach { style ->
             rules += EpubCss.parseRules(style.data().ifBlank { style.html() })
         }

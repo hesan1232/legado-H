@@ -58,7 +58,11 @@ class EpubParagraphBuilder(
         val style: EpubComputedStyle,
         val type: EpubParaType,
         val level: Int,
-        val className: String?
+        val className: String?,
+        /** P2-7：图题/图注角色（决定留白方向），普通正文为 [EpubParaRole.BODY_TEXT] */
+        val role: EpubParaRole = EpubParaRole.BODY_TEXT,
+        /** P2-7：本块（含祖先块）声明的出血边，图片块继承它 */
+        val bleedEdges: Int = 0
     )
 
     /**
@@ -171,7 +175,13 @@ class EpubParagraphBuilder(
                     style = style,
                     type = typeOf(tag),
                     level = levelOf(tag),
-                    className = element.className().ifBlank { null }
+                    className = element.className().ifBlank { null },
+                    role = EpubDuokanCompat.paraRoleOf(element.className()),
+                    /* 出血声明写在**容器**上（`.intro-pic{duokan-bleed:…}`），
+                     * 继承给它的子块与里面的 `<img>`；内层容器可覆盖外层。 */
+                    bleedEdges = EpubDuokanCompat.bleedEdgesOfStyles(style)
+                        .takeIf { it != 0 }
+                        ?: (stack.lastOrNull()?.bleedEdges ?: 0)
                 )
             )
         }
@@ -217,19 +227,66 @@ class EpubParagraphBuilder(
     private fun levelOf(tag: String): Int =
         if (tag.length == 2 && tag[0] == 'h' && tag[1] in '1'..'6') tag[1] - '0' else 0
 
+    /**
+     * 图片块（P2-7 + P2-8）。
+     *
+     * 三件事必须在这里定，排版层拿不到原始 DOM 就再也算不出来了：
+     * 1. **块语义**（[EpubImageKind]）：单图 / 图集单元 / 全屏页 / 出血图 —— 决定要不要独占一页、要不要越过页边距；
+     * 2. **出血边**：声明在容器上，`<img>` 自身查不到，必须沿块栈向上找；
+     * 3. **宽度比例**：`.intro-pic img{width:100%}` 这类作者意图，排版时按版心折算。
+     *
+     * 图注/图题的居中与零缩进不在这里做 —— 那是 [EpubDuokanCompat] 的合成样式负责的，
+     * 于是「书里自己写了 `.duokan-image-subtitle{font-size:14px}`」时仍以书为准。
+     */
     private fun addImage(element: Element, style: EpubComputedStyle) {
         val src = element.attr("src").trim()
         if (src.isEmpty()) return
-        // 图片块：上下留白各 0.3em，居中（多看模板的图片默认居中；P2-8 再按 imgStyle 细分）
+        // 图片块：上下留白各 0.3em；图注紧随其后时会由图注自己的段前距接管
+        val classChain = classChainOf(element)
+        val bleedEdges = EpubDuokanCompat.bleedEdgesOfStyles(style)
+            .takeIf { it != 0 }
+            ?: (stack.reversed().firstNotNullOfOrNull { it.bleedEdges.takeIf { e -> e != 0 } } ?: 0)
+        val kind = EpubDuokanCompat.imageKindOf(classChain, bleedEdges)
+        val align = when (style.textAlign) {
+            EpubTextAlign.Center -> EpubParaAlign.CENTER
+            EpubTextAlign.End -> EpubParaAlign.END
+            EpubTextAlign.Start -> EpubParaAlign.CENTER // 图片默认居中（多看/Reeden 一致）
+            EpubTextAlign.Justify -> EpubParaAlign.JUSTIFY
+        }
         result += EpubParagraph(
             type = EpubParaType.IMAGE,
             text = "",
-            align = EpubParaAlign.CENTER,
-            spaceBeforeEm = 0.3f,
-            spaceAfterEm = 0.3f,
+            align = align,
+            spaceBeforeEm = if (kind == EpubImageKind.BLEED) 0f else 0.3f,
+            spaceAfterEm = if (kind == EpubImageKind.BLEED) 0f else 0.3f,
             imageSrc = src,
+            imageKind = kind,
+            bleedEdges = bleedEdges,
+            widthPercent = EpubDuokanCompat.widthPercentOf(style),
             className = element.className().ifBlank { null }
         )
+    }
+
+    /**
+     * 元素自身 + 祖先的 class 拼接（最多 6 层，够到 body 之前）。
+     *
+     * 🔴 为什么要往上找：多看的全屏/图集标记都挂在**容器**上
+     * （`<div class="duokan-image-gallery">` 包 `<div class="…-cell">` 再包 `<img>`），
+     * 只看 `<img class="">` 永远识别不到 —— 那正是「图片出边」在旧实现里修不掉的原因。
+     */
+    private fun classChainOf(element: Element): String {
+        val sb = StringBuilder()
+        var current: Element? = element
+        var depth = 0
+        while (current != null && depth++ < 6) {
+            val cls = current.className()
+            if (cls.isNotBlank()) {
+                if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(cls)
+            }
+            current = current.parent()
+        }
+        return sb.toString()
     }
 
     private fun appendText(raw: String, style: EpubComputedStyle, link: String?) {
@@ -297,6 +354,11 @@ class EpubParagraphBuilder(
         val hasMargin = style.rawDeclarations.keys.any { it.startsWith("margin") }
         val headingFallback = type == EpubParaType.HEADING && !hasMargin
         val spacingFromBook = layoutSource.useBookSpacing
+        /* 图题/图注的留白是「贴着图片」的语义，不是普通段距：
+         * 图题在上 ⇒ 段后紧、段前松；图注在下 ⇒ 段前紧、段后松。
+         * 书里若自己写了 margin（多看模板基本都写）就以书为准。 */
+        val role = ctx?.role ?: EpubParaRole.BODY_TEXT
+        val captionFallback = role != EpubParaRole.BODY_TEXT && !hasMargin
         result += EpubParagraph(
             type = type,
             text = text,
@@ -306,12 +368,16 @@ class EpubParagraphBuilder(
             spaceBeforeEm = when {
                 !spacingFromBook -> 0f
                 headingFallback -> 0.8f
+                captionFallback && role == EpubParaRole.IMAGE_SUBTITLE -> 0.1f
+                captionFallback && role == EpubParaRole.IMAGE_MAINTITLE -> 0.3f
                 else -> (style.margin.topPx / paraFontSize).coerceIn(0f, maxSpaceEm)
             },
             spaceAfterEm = when {
                 !spacingFromBook -> 0f
                 hardBreak -> 0f
                 headingFallback -> 0.4f
+                captionFallback && role == EpubParaRole.IMAGE_SUBTITLE -> 0.3f
+                captionFallback && role == EpubParaRole.IMAGE_MAINTITLE -> 0.1f
                 else -> (style.margin.bottomPx / paraFontSize).coerceIn(0f, maxSpaceEm)
             },
             sizeScale = if (layoutSource.useBookFontSize) {
@@ -322,7 +388,8 @@ class EpubParagraphBuilder(
             color = style.color?.takeIf { it != baseTextColor },
             runs = runs,
             className = ctx?.className,
-            hardBreak = hardBreak
+            hardBreak = hardBreak,
+            role = role
         )
     }
 

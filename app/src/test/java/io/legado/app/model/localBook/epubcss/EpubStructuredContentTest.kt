@@ -44,7 +44,11 @@ class EpubStructuredContentTest {
             spaceBeforeEm = 0.3f,
             spaceAfterEm = 0.3f,
             imageSrc = "OEBPS/Images/pic 1.jpg",
-            className = "duokan-image-single"
+            className = "duokan-image-single",
+            imageKind = EpubImageKind.SINGLE,
+            bleedEdges = EpubDuokanCompat.EDGE_LEFT or EpubDuokanCompat.EDGE_TOP,
+            widthPercent = 100f,
+            role = EpubParaRole.IMAGE_SUBTITLE
         )
     )
 
@@ -78,6 +82,14 @@ class EpubStructuredContentTest {
         assertEquals("OEBPS/Images/pic 1.jpg", p2.imageSrc)
         assertEquals("duokan-image-single", p2.className)
         assertEquals("", p2.text)
+        // P2-7 四字段：漏一个就是「图集/出血/图注在真机上不生效」
+        assertEquals(EpubImageKind.SINGLE, p2.imageKind)
+        assertEquals(
+            EpubDuokanCompat.EDGE_LEFT or EpubDuokanCompat.EDGE_TOP,
+            p2.bleedEdges
+        )
+        assertEquals(100f, p2.widthPercent, 0.01f)
+        assertEquals(EpubParaRole.IMAGE_SUBTITLE, p2.role)
     }
 
     @Test
@@ -150,7 +162,7 @@ class EpubStructuredContentTest {
             append(EpubStructuredContent.HEADER).append('\n')
             append("#base=20.0\n")
             append("这不是元数据行\n")
-            append("P|BODY|0|2.0|JUSTIFY|0|0.5|1.0||0||\n")
+            append("P|BODY|0|2.0|JUSTIFY|0|0.5|1.0||0|||PLAIN|0|0.0|BODY_TEXT\n")
             append("正文\n")
             append("P|BROKEN\n")
             append("脏数据\n")
@@ -167,7 +179,7 @@ class EpubStructuredContentTest {
          * 而这一段在正文里是可见的缺口。 */
         val raw = buildString {
             append(EpubStructuredContent.HEADER).append('\n')
-            append("P|BODY|0|2.0|NO_SUCH_ALIGN|0|0.5|1.0||0||\n")
+            append("P|BODY|0|2.0|NO_SUCH_ALIGN|0|0.5|1.0||0|||PLAIN|0|0.0|BODY_TEXT\n")
             append("正文\n")
         }
         val back = EpubStructuredContent.decode(raw)
@@ -180,7 +192,7 @@ class EpubStructuredContentTest {
     fun unknownType_isDropped() {
         val raw = buildString {
             append(EpubStructuredContent.HEADER).append('\n')
-            append("P|NOT_A_TYPE|0|2.0|JUSTIFY|0|0.5|1.0||0||\n")
+            append("P|NOT_A_TYPE|0|2.0|JUSTIFY|0|0.5|1.0||0|||PLAIN|0|0.0|BODY_TEXT\n")
             append("正文\n")
         }
         assertTrue(EpubStructuredContent.decode(raw).isEmpty())
@@ -220,7 +232,7 @@ class EpubStructuredContentTest {
     @Test
     fun headerIsVersioned() {
         // 改段落语义必须升版本，否则老缓存会被新代码按新语义解读
-        assertEquals("#EPUBP1", EpubStructuredContent.HEADER)
+        assertEquals("#EPUBP2", EpubStructuredContent.HEADER)
     }
 
     @Test
@@ -242,4 +254,34 @@ class EpubStructuredContentTest {
         assertNull(back[0].runs[0].link)
         assertTrue(back[0].runs[0].underline)
     }
+
+    @Test
+    fun headerBumpedToP2_oldCacheIsIgnored() {
+        // 🔴 段落语义变了（新增图片块语义/出血/角色），老缓存必须读不出来 ——
+        // 否则「改了代码但真机没变」，最容易被误判成没编译进去
+        assertEquals("#EPUBP2", EpubStructuredContent.HEADER)
+        val legacy = """
+            #EPUBP1
+            #base=20.0
+            P|BODY|0|2.0|J|0.0|0.5|1.0|0|||
+            旧缓存正文
+        """.trimIndent()
+        assertTrue(EpubStructuredContent.decode(legacy).isEmpty())
+    }
+
+    @Test
+    fun badImageKind_degradesToPlainButKeepsParagraph() {
+        // 枚举改名后老缓存不该整章少一张图：kind/role 无效就退化，只有 type 严格
+        val raw = buildString {
+            append("#EPUBP2\n#base=20.0\n")
+            append("P|IMAGE|0|0.0|C|0.3|0.3|1.0|0|0||a.jpg|NOT_A_KIND|0|0.0|NOT_A_ROLE\n")
+            append("\n")
+        }
+        val back = EpubStructuredContent.decode(raw)
+        assertEquals(1, back.size)
+        assertEquals(EpubImageKind.PLAIN, back[0].imageKind)
+        assertEquals(EpubParaRole.BODY_TEXT, back[0].role)
+        assertEquals("a.jpg", back[0].imageSrc)
+    }
+
 }
