@@ -618,7 +618,7 @@ d 片收益撑不起 c 片复杂度 —— 这个判断要在写 loader 之前�
 |---|---|
 | 行内图（正文内图标） | ✅ **P4-5 已补**（`EpubParagraph.imageSrcs` + 占位字符 + `ImageColumn`），见 §17 |
 | 首字下沉（`duokan-drop-caps`） | ✅ **P4-3 已补**（`EpubFloat` 绕排模型 + `LETTER_FILL` 字号反推），见 §16.2 |
-| 脚注点击（`duokan-footnote`） | ☐ **仍缺**，且比原估计更大：全仓 `duokan-footnote` **零消费点**（压平路径也从未处理过），不是「结构化路径差一半」而是从零做，含弹窗 UI |
+| 脚注点击（`duokan-footnote`） | ✅ **P4-6 已补**（`EpubFootnote` 配对 + `imageClicks` + `FootnoteDialog`），见 §18。**仍有两个子形态没做**：跨文件锚点、文字形态锚点（`<a>[1]</a>`） |
 
 后两项当初按「P3 量级」估的理由（原表记录，保留以便对照）：
 
@@ -942,3 +942,48 @@ P4 遗留 5 项（背景图卷首 / 引用块左边框 / 圆角卡片 / 图片�
     行内图必须还在（`#EPUBP5` 已让老桶读不出来并重算），不能出现「图片变成一个汉字」
 
 
+
+---
+
+## 十八、P4-6 脚注（§12.3 最后一项收口）
+
+### 18.1 做了什么
+
+`<a class="duokan-footnote" href="#id"><img note.png></a>` 的小喇叭点了会弹窗显示注释文字。
+
+链路：`EpubFootnote.collectTexts`（本章 id→文字表）→ builder 在读到锚点 img 时
+`resolveText(href)` 拿到文字 → 编成 `footnote:注释文字` 塞进 `EpubParagraph.imageClicks`
+→ `TextChapterLayout` 传 `clickList` → `ImageColumn.click` → `ContentTextView.click()`
+命中前缀 → `FootnoteDialog`。
+
+**为什么不用「全书扫描建 id→内容 表」**：锚点 href 是**纯片段**（`#id`，不带文件名），
+目标只可能在同一章 XHTML 内。调研文档里「多数书在 notes.xhtml」指的是**跨文件**写法
+（`href="notes.xhtml#id"`），那种形态多看制书里反而不出现。所以配对在本章内完成即可 ——
+不需要全书扫描、不需要跨章节持久化，弹窗时也不需要再查一次。
+
+### 18.2 四个「不改就静默出错」的点
+
+| 点 | 不做的后果 |
+|---|---|
+| 脚注锚点强制走行内图 | 段尾锚点被 `isInlineImage` 判成独立块，16px 小喇叭独占一行 + 0.3em 段距 |
+| `C\|` 行解码用 `map{dec().orEmpty()}` | 空位被 `mapNotNull` 过滤 ⇒ 后面 click 下标前移 ⇒ 点第 2 个脚注弹第 3 个的内容，全程无报错 |
+| 落盘版本 `#EPUBP5` → `#EPUBP6` | 命中没有 `C\|` 行的老缓存 ⇒ 升级后脚注**静默不可点** |
+| 脚注判断在 `clickImgWay` 之前 | 用户设了「预览图片」时，点小喇叭弹出一张满屏的喇叭位图 |
+
+另外 `addCharToLine` 的 `clickList.removeFirst()` 加了 `isNullOrEmpty()` 判空：
+坏缓存把 `C|` 行截断时它会抛 `NoSuchElementException`，直接崩在排版协程里。
+
+### 18.3 明确不做的三个子形态
+
+| 形态 | 现状 | 要做的话 |
+|---|---|---|
+| 跨文件锚点 `notes.xhtml#id` | 图仍在、不可点（= 改造前） | 需全书扫描建表 + 跨章节缓存，还得处理「内容文件不在 spine 里」 |
+| 文字锚点 `<sup><a class="duokan-footnote">[1]</a></sup>` | 纯文字、不可点 | 结构化路径不产生 `TextHtmlColumn`（那是压平路径的列）；要给字符区间挂点击区，属独立一片 |
+| 压平路径（`useStructuredEpub=false`） | 完全没有本功能 | P4 全线都只在结构化路径生效，不单独为压平路径补 |
+
+### 18.4 真机待验（新增 4 项，累计 22 项）
+
+19. **脚注可点**：找一本多看制书的 EPUB（版权页通常有一条），点小喇叭应弹出注释文字
+20. **脚注图标不占整行**：该小喇叭应在正文行内（句末标记），不能变成独立图片段
+21. **多脚注不串**：同一段/相邻段有两个以上脚注时，逐个点，弹窗内容必须对得上号
+22. **关掉结构化后再看**：`useStructuredEpub=false` 时该书应退回改造前的表现（点了没反应），不能崩

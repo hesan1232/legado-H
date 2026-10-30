@@ -801,6 +801,59 @@ P4-5 就是把这条补上。
 守恒不吃占位符 + 首字下沉不吃占位符 + 落盘往返 + 无 src 不留孤儿占位符），
 `EpubParagraphBuilderTest.img_becomesOwnParagraph` 按新语义改写，全量 **325 全绿**
 
+### 29. `P4-6` — 脚注点击（`duokan-footnote`）
+
+**书里的形态**（`多看兼容机制规格与迁移映射.md` §2.3 原文，双向锚点实锤）：
+
+```html
+<a class="duokan-footnote" href="#ref_bookmark_end_1" id="ref_bookmark_start_1">
+  <img src="../Images/note.png"/></a>
+<ol class="duokan-footnote-content">
+  <li class="duokan-footnote-item" id="ref_bookmark_end_1"><p>注释文字</p></li>
+</ol>
+```
+
+**改动前**：小喇叭是一个普通行内图，`ImageColumn.click = null`，点下去什么都不会发生；
+注释文字躺在章尾，读者得自己翻过去找。全仓 `duokan-footnote` **零消费点**。
+
+**`EpubFootnote`（新）**
+- 采集：`epub:type=footnote` / `.duokan-footnote-item` / 父容器是 `footnote-content` 的直接子条目。
+  🔴 **不收**任意带 id 的元素 —— 多数书每个 `<p>` 都可能有 id（锚点目标），无差别收进来
+  会把整章正文复制进 Map，配对还可能命中错的东西。
+- 配对：精确 id → `_start_N`/`_end_N` 互换（多看成对命名）。跨文件 `notes.xhtml#x` 放弃。
+- 文字**直接编进 click**（`footnote:注释文字`）而不是存 id 去查表：锚点是纯片段 `#id`，
+  目标只能在同一章，配对时文字已经在手上 ⇒ 弹窗零 IO、零跨文件扫描。
+  代价是 click 随 `TextLine` 驻留内存并落盘，脚注量级（一章几个到几十个、每个几十字）可接受。
+
+**`EpubParagraphBuilder`**
+- 脚注锚点**强制**走行内图。段尾的 `<p>正文<a><img note.png></a></p>` 会被
+  `isInlineImage` 判成独立块 —— 一个 16px 的小喇叭独占一行并带 0.3em 上下留白。
+- `imageClicks: List<String>`：与 `imageSrcs` 等长同序，空串 = 无动作。
+  **用空串不用 null**：保持下标对位（`getOrNull(i)` 直接能用），插 null 会传染成 `List<String?>`。
+
+**`EpubStructuredContent`**：新增 `C|click1|click2` 行，`#EPUBP5` → `#EPUBP6`。
+🔴 解码必须 `map { it.dec().orEmpty() }`，**不能**照抄 `I|` 行的 `mapNotNull`：
+空位被过滤掉会让后面所有 click 下标前移 ⇒「点第 2 个脚注弹出第 3 个的内容」，
+而且整条链路没有任何报错。
+
+**`ContentTextView`**：脚注判断放在 `clickImgWay` **之前**。脚注图标在语义上是链接而不是插图，
+走「预览图片」会让用户点一个 16px 小喇叭却弹出一张满屏的喇叭位图。
+
+**`addCharToLine`**：`clickList` 改 `isNullOrEmpty()` 判空再 `removeFirst()` ——
+坏缓存把 `C|` 行截断时，`removeFirst()` 会抛 `NoSuchElementException`，整章排版崩掉。
+
+**`FootnoteDialog`** + `dialog_footnote.xml`：0.6 屏高（固定比例而非 wrap_content ——
+后者会先按内容量出全高再被窗口裁掉，长注释变成「弹窗超出屏幕但滚不动」），可滚动、可选中。
+
+**明确不做**
+- 跨文件脚注（`href="notes.xhtml#x"`）：退化成「看得见、点不动」，与改造前一致
+- 文字形态锚点（`<sup><a>[1]</a></sup>`）：结构化路径不产生 `TextHtmlColumn`，
+  这段文字目前**不可点**。要做需要给字符区间挂点击区，是独立一片
+- 压平路径：`useStructuredEpub = false` 时完全没有本功能（P4 全线如此）
+
+**单测**：`EpubFootnoteTest` 17 项（内容采集三类 + 回跳引用剔除 + 配对四种 +
+click 往返 + builder 接缝四种 + 落盘往返三种），全量 **342 全绿**
+
 ## 构建与签名
 
 ```bash
