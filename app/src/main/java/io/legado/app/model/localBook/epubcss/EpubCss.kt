@@ -25,15 +25,23 @@ object EpubCss {
     /**
      * 一条规则。
      *
-     * @param selector 已规整的选择器（伪元素规则已被丢弃，见 §移植差异 ②）
+     * @param selector 已规整的选择器（伪元素规则已被丢弃，见 §移植差异 ②；
+     *   **例外**：`::first-letter` 保留，见 [firstLetter]）
      * @param specificity `ids*100 + classes*10 + tags`，见 [cssSpecificity]
      * @param order 规则在**整本书样式表合并后**的序号，后者胜（由 [EpubStyleComputer.collectRules] 重排）
+     * @param firstLetter 这条规则来自 `::first-letter`（P4-3）。
+     *
+     *   🔴 它**不能参与普通元素匹配** —— `selector` 已经被剥成宿主选择器（`p::first-letter`
+     *   → `p`），直接进 [EpubStyleComputer.matchRules] 会把「首字大字」套到整段上，
+     *   整段正文变成 3 倍字号。所以 `matchRules` 显式跳过它，
+     *   由 `EpubParagraphBuilder` 在落地段落时单独消费。
      */
     data class Rule(
         val selector: String,
         val declarations: List<Declaration>,
         val specificity: Int,
-        val order: Int
+        val order: Int,
+        val firstLetter: Boolean = false
     )
 
     data class Declaration(
@@ -61,8 +69,10 @@ object EpubCss {
                     .split(',')
                     .map { it.trim() }
                     .mapNotNull { it.toSupportedSelector() }
-                    .forEach { selector ->
-                        rules += Rule(selector, declarations, selector.cssSpecificity(), order)
+                    .forEach { (selector, firstLetter) ->
+                        rules += Rule(
+                            selector, declarations, selector.cssSpecificity(), order, firstLetter
+                        )
                     }
                 order++
             }
@@ -203,12 +213,21 @@ object EpubCss {
         return -1
     }
 
-    private fun String.toSupportedSelector(): String? {
-        val selector = normalizeSelectorPseudo() ?: return null
-        val replaced = selector.replace("|", "\\:")
-        if (replaced.isBlank()) return null
-        if (replaced.indexOfAny(charArrayOf('{', '}', ';')) >= 0) return null
-        return replaced
+    /**
+     * @return `(选择器, 是否来自 ::first-letter)`；null = 整条选择器作废。
+     */
+    private fun String.toSupportedSelector(): Pair<String, Boolean>? {
+        val (normalized, firstLetter) = normalizeSelectorPseudo() ?: return null
+        val replaced = normalized.replace("|", "\\:")
+        val selector = if (replaced.isBlank()) {
+            /* `::first-letter{...}` 单独成规则（没有宿主选择器）⇒ 等价于 `*::first-letter`。
+             * 普通规则走到这里是病态输入，只能作废。 */
+            if (firstLetter) "*" else return null
+        } else {
+            replaced
+        }
+        if (selector.indexOfAny(charArrayOf('{', '}', ';')) >= 0) return null
+        return selector to firstLetter
     }
 
     /**
@@ -216,12 +235,18 @@ object EpubCss {
      *
      * - 伪元素（`::before` / `::first-line` / `:before`）→ **整条选择器作废**。
      *   原版把这些剥掉后把 `p::before` 变成 `p`，等于把装饰规则套到正文段落上。
+     * - **`::first-letter` 例外**（P4-3）：剥掉伪元素但**保留规则并打标记**。
+     *   首字下沉在 EPUB 里几乎只有这一种标准写法，丢掉它等于不支持首字下沉；
+     *   打标记是为了让它不进普通匹配（否则整段变成大字）。
      * - jsoup 支持的结构伪类 → 原样保留（含括号参数），让 `p:first-child{text-indent:0}`
      *   真的只命中首段 —— 这条对「首段不缩进」的书是可见排版差异。
      * - 其余动态伪类（`:hover`/`:link`/`:visited`）→ 丢弃（剥成基础选择器，行为等价）。
+     *
+     * @return `(规整后的选择器, 是否 ::first-letter)`；null = 作废
      */
-    private fun String.normalizeSelectorPseudo(): String? {
+    private fun String.normalizeSelectorPseudo(): Pair<String, Boolean>? {
         val builder = StringBuilder(length)
+        var firstLetter = false
         var index = 0
         var bracketDepth = 0
         while (index < length) {
@@ -251,6 +276,8 @@ object EpubCss {
                         index = end + 1
                     }
                     when {
+                        /* 单冒号写法 `:first-letter` 在 CSS2 里也是伪元素，两种都认 */
+                        name == "first-letter" -> firstLetter = true
                         pseudoElement -> return null
                         name in supportedPseudoClasses -> {
                             builder.append(':').append(name)
@@ -265,7 +292,7 @@ object EpubCss {
                 }
             }
         }
-        return builder.toString().trim()
+        return builder.toString().trim() to firstLetter
     }
 
     private fun String.findMatchingParenthesis(start: Int): Int {

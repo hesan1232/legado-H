@@ -87,6 +87,9 @@ class EpubStyleComputer(
     ): IdentityHashMap<Element, MutableList<EpubCss.Rule>> {
         val matched = IdentityHashMap<Element, MutableList<EpubCss.Rule>>()
         rules.forEach { rule ->
+            /* 🔴 `::first-letter` 规则的选择器已被剥成宿主选择器（`p::first-letter` → `p`），
+             * 进普通匹配会把「首字 3em」套到整段上。它由 builder 单独消费。 */
+            if (rule.firstLetter) return@forEach
             runCatching {
                 if (root.`is`(rule.selector)) matched.getOrPut(root) { arrayListOf() }.add(rule)
                 root.select(rule.selector).forEach { element ->
@@ -166,6 +169,9 @@ class EpubStyleComputer(
             rawDeclarations = this,
             display = raw("display").toDisplay(),
             position = raw("position").toPosition(),
+            /* float 不继承（CSS 规定），缺省 None —— 千万别写成 `?: parent.floatValue`，
+             * 那会让容器上的 `float:left` 传染给整棵子树，整段正文缩成半边。 */
+            floatValue = raw("float").toFloatSide(),
             width = raw("width").toSizeValue(fontSize),
             height = raw("height").toSizeValue(fontSize),
             minWidth = raw("min-width").toSizeValue(fontSize),
@@ -334,6 +340,21 @@ class EpubStyleComputer(
             "absolute" -> EpubPosition.Absolute
             "fixed" -> EpubPosition.Fixed
             else -> EpubPosition.Static
+        }
+    }
+
+    /**
+     * `float` 值解析（P4-3）。
+     *
+     * 只认 `left` / `right`：`none` 与非法值都回 [EpubFloatSide.None]。
+     * `inline-start` / `inline-end` 是 CSS Logical 写法，EPUB 里极少见，
+     * 但多看模板偶有导出 —— 按横排 LTR 语义映射成 left/right，成本为零。
+     */
+    private fun String?.toFloatSide(): EpubFloatSide {
+        return when (this?.trim()?.lowercase(Locale.ROOT)) {
+            "left", "inline-start", "start" -> EpubFloatSide.Left
+            "right", "inline-end", "end" -> EpubFloatSide.Right
+            else -> EpubFloatSide.None
         }
     }
 

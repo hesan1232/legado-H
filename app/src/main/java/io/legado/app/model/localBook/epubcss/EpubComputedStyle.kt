@@ -18,6 +18,14 @@ data class EpubComputedStyle(
     val rawDeclarations: Map<String, EpubStyleValue> = emptyMap(),
     val display: EpubDisplay = EpubDisplay.Block,
     val position: EpubPosition = EpubPosition.Static,
+    /**
+     * `float`（P4-3）。
+     *
+     * 不继承（CSS 该属性不可继承），缺省 [EpubFloatSide.None]。
+     * 白名单里一直有 `float`，但直到 P4-3 才真正读出值 —— 在此之前它被解析进
+     * [rawDeclarations] 后无人消费，表现为「书里写了绕排，阅读器当没写」。
+     */
+    val floatValue: EpubFloatSide = EpubFloatSide.None,
     val width: EpubSizeValue = EpubSizeValue.Auto,
     val height: EpubSizeValue = EpubSizeValue.Auto,
     val minWidth: EpubSizeValue = EpubSizeValue.Auto,
@@ -71,6 +79,16 @@ data class EpubComputedStyle(
     /** 便捷判据：`display:none` 的子树整棵跳过。 */
     val isHidden: Boolean
         get() = display == EpubDisplay.None
+
+    /**
+     * 便捷判据：这个元素要不要绕排。
+     *
+     * `float` 只对**块级/行内块**之外的元素有意义 —— 但 CSS 规定 `float` 会把
+     * `display:inline` 强制变成 `block`，所以这里不去判 display，只看 float 值本身。
+     * `display:none` 的元素已经被 [isHidden] 挡在外面了。
+     */
+    val isFloating: Boolean
+        get() = floatValue != EpubFloatSide.None && !isHidden
 
     /** 便捷判据：分页前必须换页（多看/calibre 的 `page-break-before`）。 */
     val breaksBefore: Boolean

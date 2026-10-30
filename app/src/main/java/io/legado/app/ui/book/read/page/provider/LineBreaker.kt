@@ -31,6 +31,18 @@ internal class LineBreaker(
     private val metrics: LineMetrics,
     private val maxWidth: Float,
     /**
+     * 逐行可用宽度（P4-3 绕排）。返回 `null`/不传 = 每行都是 [maxWidth]。
+     *
+     * 🔴 为什么断行器必须知道「第几行多宽」：首字下沉/图文混排时前 N 行只能排到
+     * 「版心 − 障碍宽」，第 N+1 行才恢复全宽。这不是「把文字拆两段各自断行」能
+     * 等价模拟的 —— 那样绕排区最后一行右侧的剩余空间会被整段丢弃，
+     * 表现为「图片右边空一片，下面的字却提前换行」。
+     *
+     * 索引是**段落内的行号**（0 基），不含跨页；调用方负责保证同一段两次排版
+     * （比如改字号前后）给出的函数对同一个行号返回同一个值。
+     */
+    private val widthAt: ((lineIndex: Int) -> Float)? = null,
+    /**
      * 长段落取消检查（G-4）。每 [TICK_EVERY] 簇回调一次 —— 一章几万字、单段几千字的书
      * （《诡秘之主》有 2000+ 字的段落）排版要几十毫秒，中途换章/退出阅读时靠它让
      * `ensureActive()` 抛 `CancellationException`。骨架阶段由调用方注入，本类不依赖协程。
@@ -80,20 +92,23 @@ internal class LineBreaker(
         var lineStart = start
         var width = 0f
         var i = start
+        /* P4-3：当前行号与它的可用宽度。每一行落地后都要重取 —— 绕排只在头几行生效。 */
+        var lineIndex = 0
+        var curWidth = widthAt?.invoke(0) ?: maxWidth
         while (i < end) {
             if (++sinceTick >= TICK_EVERY) {
                 sinceTick = 0
                 tick?.invoke()
             }
             val cw = metrics.advance(i)
-            if (i > lineStart && width + cw > maxWidth + EPS) {
+            if (i > lineStart && width + cw > curWidth + EPS) {
                 /* 预收紧（实验，默认关）：先试装 —— 把它算进本行再跑一遍压缩，
                    压缩后能收进版心就真的塞进去。这是"每行多塞一个字"的唯一来源。 */
                 if (preShrink) {
                     val trial = LineCompressor.compress(
-                        metrics, lineStart, i, width + cw, maxWidth, foldAlways, hangLimitEm
+                        metrics, lineStart, i, width + cw, curWidth, foldAlways, hangLimitEm
                     )
-                    if ((width + cw) - (trial?.sum() ?: 0f) <= maxWidth) {
+                    if ((width + cw) - (trial?.sum() ?: 0f) <= curWidth) {
                         width += cw
                         i++
                         continue
@@ -110,16 +125,18 @@ internal class LineBreaker(
                        还白扔本行剩余空间（真机 S7 第二轮：45 字母的词在窄版心上 > 版心，
                        退字后上一行只剩 `【S7】` 四个字，词照样被拆成两行）。
                        这种情况按 StaticLayout 的做法办：**就地填满本行**，从词中断开。 */
-                    metrics.isWordChar(i) && metrics.isWordChar(i - 1) && wordFitsWholeLine(i, lineStart, end) -> {
+                    metrics.isWordChar(i) && metrics.isWordChar(i - 1) && wordFitsWholeLine(i, lineStart, end, curWidth) -> {
                         var ws = i
                         while (ws > lineStart && metrics.isWordChar(ws - 1)) ws--
                         if (ws > lineStart) {
                             var w = 0f
                             for (m in lineStart until ws) w += metrics.advance(m)
-                            boxes.add(buildBox(lineStart, ws, w))
+                            boxes.add(buildBox(lineStart, ws, w, curWidth))
                             lineStart = ws
                             width = 0f
                             i = ws
+                            lineIndex++
+                            curWidth = widthAt?.invoke(lineIndex) ?: maxWidth
                             continue
                         }
                         lineEnd = i
@@ -168,9 +185,11 @@ internal class LineBreaker(
                     lineEnd = i + 1
                     natural = width + cw
                 }
-                boxes.add(buildBox(lineStart, lineEnd, natural))
+                boxes.add(buildBox(lineStart, lineEnd, natural, curWidth))
                 lineStart = lineEnd
                 width = 0f
+                lineIndex++
+                curWidth = widthAt?.invoke(lineIndex) ?: maxWidth
                 if (lineEnd != i) {
                     /* 硬塞（lineEnd = i+1）⇒ 当前簇已被消费；退字（lineEnd = i-1）⇒ 被退下的簇要重算 */
                     i = lineEnd
@@ -181,7 +200,7 @@ internal class LineBreaker(
             width += cw
             i++
         }
-        if (lineStart < end) boxes.add(buildBox(lineStart, end, width))
+        if (lineStart < end) boxes.add(buildBox(lineStart, end, width, curWidth))
         return boxes
     }
 
@@ -208,19 +227,19 @@ internal class LineBreaker(
      * 词跨度是 `[词首, 词尾)`，词尾从 `i` 向后吃满连续词字符（`i` 是"放不下的那个簇"，
      * 它本身也是词的一部分）。
      */
-    private fun wordFitsWholeLine(i: Int, lineStart: Int, end: Int): Boolean {
+    private fun wordFitsWholeLine(i: Int, lineStart: Int, end: Int, lineWidth: Float): Boolean {
         var ws = i
         while (ws > lineStart && metrics.isWordChar(ws - 1)) ws--
         var we = i
         while (we < end && metrics.isWordChar(we)) we++
         var w = 0f
         for (m in ws until we) w += metrics.advance(m)
-        return w <= maxWidth + EPS
+        return w <= lineWidth + EPS
     }
 
-    private fun buildBox(start: Int, end: Int, natural: Float): LineBox {
+    private fun buildBox(start: Int, end: Int, natural: Float, lineWidth: Float): LineBox {
         val compress = LineCompressor.compress(
-            metrics, start, end - 1, natural, maxWidth, foldAlways, hangLimitEm
+            metrics, start, end - 1, natural, lineWidth, foldAlways, hangLimitEm
         )
         return LineBox(
             clusterStart = start,

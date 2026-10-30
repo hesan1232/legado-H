@@ -22,6 +22,7 @@ import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.epubcss.EpubBackgroundRepeat
 import io.legado.app.model.localBook.epubcss.EpubBackgroundSize
 import io.legado.app.model.localBook.epubcss.EpubBoxFrame
+import io.legado.app.model.localBook.epubcss.EpubFloatFrame
 import io.legado.app.model.localBook.epubcss.EpubSizeValue
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextPage.Companion.emptyTextPage
@@ -110,6 +111,23 @@ data class TextLine(
      * 造出来之后才知道自己是盒子的第几行。
      */
     var boxFrame: EpubBoxFrame? = null
+
+    /**
+     * 绕排障碍（P4-3）：浮动图片 / 首字下沉。
+     *
+     * 只有**段落首行**持有它 —— 障碍跨 N 行，但绘制对象只有一个。
+     * 后面 N−1 行的可用宽度已经被排版层收窄，它们不需要知道自己旁边有东西。
+     */
+    var floatFrame: EpubFloatFrame? = null
+
+    /**
+     * 障碍的绝对左边缘（px，相对页面左边缘）。
+     *
+     * 🔴 必须单独存：`TextPage.drawPage` 已经把画布平移到本行顶部，
+     * 行内坐标的 y 起点是 0，但 **x 原点仍是页面左缘**（列坐标也是绝对 x）。
+     * [EpubFloatFrame.left] 是「相对版心左缘」，与列坐标不同口径，不能直接用。
+     */
+    var floatAbsLeft: Float = 0f
 
     fun addColumn(column: BaseColumn) {
         if (column !is TextColumn) {
@@ -208,6 +226,10 @@ data class TextLine(
          * 且要在 `canvasRecorder` 录制范围内 —— 放在 `draw()` 外面会让滚动时
          * 盒子参与每帧重绘（背景图还要重新算 shader）。 */
         drawParagraphBox(canvas)
+        /* P4-3：绕排障碍（浮动图 / 首字大字）压在盒子之上、文字之下。
+         * 绕排区内本来就没有文字，层级其实无所谓，但按「装饰在底、正文在上」的
+         * 一贯顺序放，避免将来加行内图时两层打架。 */
+        drawParagraphFloat(canvas)
 
         if (checkFastDraw()) {
             fastDrawTextLine(view, canvas)
@@ -293,6 +315,68 @@ data class TextLine(
                 canvas.drawRect(column.start, 0f, column.end, height, view.selectedPaint)
             }
         }
+    }
+
+    /**
+     * 绘制绕排障碍（P4-3）：浮动图片 / 首字下沉大字。
+     *
+     * ## 坐标系
+     *
+     * 与 [drawParagraphBox] 不同：盒子的 `left/right` 是「相对版心」的，
+     * 而这里用的是排版层算好的**绝对左边缘** [floatAbsLeft] ——
+     * 因为首字/图片要落到具体像素上，中间再转一次只会多一个出错点。
+     *
+     * ## 垂直位置
+     *
+     * 障碍从**本行顶部**开始向下画 [EpubFloatFrame.height]（已按整行对齐）。
+     * 行内 y 起点是 0（画布已平移到本行顶部），所以直接 `top = 0`。
+     *
+     * ## 首字下沉的字号
+     *
+     * 用 [EpubFloatFrame.letterSizePx]（排版层算的实测值），**不是**段落字号 ——
+     * 「占 2 行」这种声明形态下 `EpubFloat.letterSizePx` 还是 0。
+     * 基线取「字符底缘贴障碍底部」：`top + height - descent`，
+     * 这样 2 行高的首字看起来正好压住两行正文，不会浮在中间。
+     */
+    private fun drawParagraphFloat(canvas: Canvas) {
+        val frame = floatFrame ?: return
+        if (frame.width <= 0.5f || frame.height <= 0.5f) return
+        val float = frame.float
+        val left = floatAbsLeft
+
+        val src = float.imageSrc
+        if (!src.isNullOrEmpty()) {
+            val book = ReadBook.book ?: return
+            val bitmap = runCatching {
+                ImageProvider.getImage(book, src, frame.width.toInt(), frame.height.toInt())
+            }.getOrNull() ?: return
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
+            val paint = PaintPool.obtain()
+            paint.isFilterBitmap = true
+            val dst = RectF(left, 0f, left + frame.width, frame.height)
+            canvas.drawBitmap(bitmap, null, dst, paint)
+            PaintPool.recycle(paint)
+            return
+        }
+
+        val letter = float.letter ?: return
+        if (letter.isEmpty()) return
+        val paint = PaintPool.obtain()
+        paint.set(ChapterProvider.contentPaint)
+        paint.textSize = if (frame.letterSizePx > 0f) {
+            frame.letterSizePx
+        } else {
+            frame.height * 0.8f
+        }
+        paint.color = if (isReadAloud) {
+            ReadBookConfig.textAccentColor
+        } else {
+            ReadBookConfig.textColor
+        }
+        val fm = paint.fontMetrics
+        val baseY = frame.height - fm.descent
+        canvas.drawText(letter, left, baseY, paint)
+        PaintPool.recycle(paint)
     }
 
     /**

@@ -62,8 +62,21 @@ class EpubParagraphBuilder(
         /** P2-7：图题/图注角色（决定留白方向），普通正文为 [EpubParaRole.BODY_TEXT] */
         val role: EpubParaRole = EpubParaRole.BODY_TEXT,
         /** P2-7：本块（含祖先块）声明的出血边，图片块继承它 */
-        val bleedEdges: Int = 0
+        val bleedEdges: Int = 0,
+        /** P4-3：本块若命中 `::first-letter` / `duokan-drop-caps-style`，这里是首字下沉参数 */
+        val dropCap: DropCapSpec? = null
     )
+
+    /**
+     * 首字下沉参数（P4-3，[BlockCtx] 内部用）。
+     *
+     * 只描述「多大、占几行」，**不含字符** —— 字符要等段落文本落地才知道是哪个字
+     * （段首可能是引号、可能被空白折叠掉）。
+     *
+     * @param rows 占几个正文行（2/3 来自 `duokan-two/three-line-caps`）；0 = 由字号推算
+     * @param sizePx 首字字号 px；0 = 由行数推算
+     */
+    private class DropCapSpec(val rows: Int, val sizePx: Float)
 
     /**
      * 单字符的样式快照。空白折叠会改变字符下标，所以必须**按字符**记录，
@@ -98,6 +111,18 @@ class EpubParagraphBuilder(
     private val charStyles = ArrayList<RunStyle?>()
     private val stack = ArrayDeque<BlockCtx>()
 
+    /**
+     * 待挂到下一段落的绕排障碍（P4-3）。
+     *
+     * `float` 在 CSS 里**不产生段落边界**：`<p>文字<img style="float:left">更多文字</p>`
+     * 仍然是一段。所以遇到浮动图片时不能 `flush()`，只能记下来，等这段真正落地时
+     * 挂到 [EpubParagraph.floats] 上。
+     */
+    private val pendingFloats = ArrayList<EpubFloat>()
+
+    /** 全书 `::first-letter` 规则（[EpubStyleComputer.matchRules] 会跳过它们，这里单独用） */
+    private var firstLetterRules: List<EpubCss.Rule> = emptyList()
+
     private lateinit var computer: EpubStyleComputer
     private lateinit var matched: IdentityHashMap<Element, MutableList<EpubCss.Rule>>
     private lateinit var baseHref: String
@@ -125,8 +150,10 @@ class EpubParagraphBuilder(
         chars.setLength(0)
         charStyles.clear()
         stack.clear()
+        pendingFloats.clear()
 
         val rules = computer.collectRules(root, baseHref)
+        firstLetterRules = rules.filter { it.firstLetter }
         verticalWriting = rules.any { rule ->
             rule.declarations.any { d ->
                 d.name.endsWith("writing-mode") && d.value.trim().startsWith("vertical", true)
@@ -160,6 +187,12 @@ class EpubParagraphBuilder(
                 return
             }
             "img" -> {
+                /* P4-3：浮动图片**不打断段落**。它是一段文字旁边的障碍物，
+                 * 归属「正在累积的这一段」（若此刻没有累积文本，就顺延到下一段）。 */
+                if (style.isFloating) {
+                    floatOfImage(element, style)?.let { pendingFloats += it }
+                    return
+                }
                 flush()
                 addImage(element, style)
                 return
@@ -197,7 +230,11 @@ class EpubParagraphBuilder(
                      * 继承给它的子块与里面的 `<img>`；内层容器可覆盖外层。 */
                     bleedEdges = EpubDuokanCompat.bleedEdgesOfStyles(style)
                         .takeIf { it != 0 }
-                        ?: (stack.lastOrNull()?.bleedEdges ?: 0)
+                        ?: (stack.lastOrNull()?.bleedEdges ?: 0),
+                    /* P4-3：首字下沉只认「本块自己被选中」的规则，
+                     * 不从父块继承 —— `body::first-letter` 这种写法在 EPUB 里不存在，
+                     * 而继承会让整本书每一段都长一个大字。 */
+                    dropCap = dropCapOf(element, style)
                 )
             )
         }
@@ -242,6 +279,105 @@ class EpubParagraphBuilder(
 
     private fun levelOf(tag: String): Int =
         if (tag.length == 2 && tag[0] == 'h' && tag[1] in '1'..'6') tag[1] - '0' else 0
+
+    /**
+     * 浮动图片 → 绕排障碍（P4-3）。
+     *
+     * 只取「作者写了宽度」的两种形态：绝对 px 与版心百分比。
+     * 都没写时留 0，交给排版层量图 —— 量图要读文件，不能在 builder（纯同步）里做。
+     */
+    private fun floatOfImage(element: Element, style: EpubComputedStyle): EpubFloat? {
+        val src = element.attr("src").trim()
+        if (src.isEmpty()) return null
+        val side = style.floatValue
+        if (side == EpubFloatSide.None) return null
+        val (wPx, wPct) = when (val w = style.width) {
+            is EpubSizeValue.Px -> w.value to 0f
+            is EpubSizeValue.Percent -> 0f to (w.value / 100f).coerceIn(0f, 1f)
+            else -> 0f to 0f
+        }
+        val hPx = (style.height as? EpubSizeValue.Px)?.value ?: 0f
+        return EpubFloat(
+            side = side,
+            imageSrc = src,
+            widthPx = wPx,
+            heightPx = hPx,
+            widthPercent = wPct
+        )
+    }
+
+    /**
+     * 首字下沉识别（P4-3）。
+     *
+     * 两条来源，**多看私有属性优先**（它就是为这件事发明的）：
+     * 1. `duokan-drop-caps-style: duokan-two-line-caps / duokan-three-line-caps`
+     *    —— 只给行数，字号由排版层按行高反推；
+     * 2. 标准 `::first-letter{float:left;font-size:3em}` —— 给字号，行数由字号反推。
+     *
+     * 只认 `float:left/right`：没有浮动的 `::first-letter{color:red}` 是纯着色，
+     * 不属于绕排，交给 run 样式那条路（暂不支持，也不该在这里造一个障碍物）。
+     */
+    private fun dropCapOf(element: Element, style: EpubComputedStyle): DropCapSpec? {
+        val duokan = style.rawDeclarations["duokan-drop-caps-style"]
+            ?.value?.trim()?.lowercase(Locale.ROOT)
+        if (!duokan.isNullOrEmpty()) {
+            val rows = when {
+                duokan.contains("three") -> 3
+                duokan.contains("two") -> 2
+                duokan.contains("one") -> 1
+                else -> 0
+            }
+            if (rows > 0) return DropCapSpec(rows = rows, sizePx = 0f)
+        }
+        if (firstLetterRules.isEmpty()) return null
+        val paraFont = style.fontSizePx ?: baseTextSizePx
+        val hit = firstLetterRules
+            .filter { rule -> runCatching { element.`is`(rule.selector) }.getOrDefault(false) }
+            .maxWithOrNull(compareBy({ it.specificity }, { it.order }))
+            ?: return null
+        var side = EpubFloatSide.None
+        var sizePx = 0f
+        hit.declarations.forEach { declaration ->
+            when (declaration.name) {
+                "float" -> side = when (declaration.value.trim().lowercase(Locale.ROOT)) {
+                    "left", "inline-start", "start" -> EpubFloatSide.Left
+                    "right", "inline-end", "end" -> EpubFloatSide.Right
+                    else -> EpubFloatSide.None
+                }
+                "font-size" -> sizePx = resolveFontPx(declaration.value, paraFont)
+            }
+        }
+        if (side == EpubFloatSide.None) return null
+        /* 字号写了就按字号定高（行数交排版层算）；只写 float 不写字号 ⇒ 按浏览器默认
+         * 「首字 ≈ 3 行」处理 —— 首字与正文同号的「浮动首字」没有视觉意义。 */
+        return DropCapSpec(rows = if (sizePx > 0f) 0 else 3, sizePx = sizePx)
+    }
+
+    /** `font-size` 值 → px。只处理 EPUB 里会出现的单位，其余返回 0（= 未指定）。 */
+    private fun resolveFontPx(raw: String, paraFontPx: Float): Float {
+        val v = raw.trim().lowercase(Locale.ROOT)
+        fun number(suffix: String): Float? =
+            v.removeSuffix(suffix).trim().toFloatOrNull()?.takeIf { it > 0f }
+        return when {
+            v.endsWith("rem") -> number("rem")?.times(baseTextSizePx) ?: 0f
+            v.endsWith("em") -> number("em")?.times(paraFontPx) ?: 0f
+            v.endsWith("%") -> number("%")?.let { paraFontPx * it / 100f } ?: 0f
+            v.endsWith("px") -> number("px") ?: 0f
+            else -> 0f
+        }
+    }
+
+    /**
+     * run 偏移整体左移（摘掉首字后用）。
+     *
+     * 与首字重叠的 run 被截断到 0 起 —— 首字自己的样式由排版层的「大字」绘制接管，
+     * 不需要再保留一个零长 run（零长 run 会让 `applyRuns` 造出空段）。
+     */
+    private fun shiftRuns(runs: List<EpubRun>, offset: Int): List<EpubRun> =
+        runs.mapNotNull { run ->
+            val end = run.end - offset
+            if (end <= 0) null else run.copy(start = (run.start - offset).coerceAtLeast(0), end = end)
+        }
 
     /**
      * 图片块（P2-7 + P2-8）。
@@ -337,11 +473,43 @@ class EpubParagraphBuilder(
         val style = ctx?.style ?: rootStyle
         val paraFontSize = style.fontSizePx ?: baseTextSizePx
 
-        val (text, runs) = normalize(paraFontSize)
+        val (rawText, rawRuns) = normalize(paraFontSize)
         chars.setLength(0)
         charStyles.clear()
         // 折叠空白后可能只剩标点外的空白 ⇒ 空段，丢弃（不产生空行）
-        if (text.isBlank()) return
+        if (rawText.isBlank()) {
+            /* 🔴 只剩浮动图（`<div><img style="float:left"></div>`）时不能连图一起丢：
+             * 退化成普通图片段，图还是要显示，只是没有文字可绕。 */
+            flushFloatsAsImage()
+            return
+        }
+
+        /* P4-3：首字下沉 —— 把段首字符摘出来交给绕排层单独绘制。
+         * 摘掉后必须同步左移 run 偏移，否则强调/链接区间整体错一位。 */
+        var text = rawText
+        var runs = rawRuns
+        val floats = ArrayList<EpubFloat>(pendingFloats.size + 1)
+        val dropCap = ctx?.dropCap
+        if (dropCap != null) {
+            val firstCp = text.codePointAt(0)
+            val letterLen = Character.charCount(firstCp)
+            /* 单字段落不摘：摘完就没有正文了，排版层没有可绕排的行，
+             * 最后会剩一个「只有大字没有段落」的空壳。 */
+            if (text.length > letterLen) {
+                floats += EpubFloat(
+                    side = EpubFloatSide.Left,
+                    letter = text.substring(0, letterLen),
+                    letterSizePx = dropCap.sizePx,
+                    letterRows = dropCap.rows
+                )
+                text = text.substring(letterLen)
+                runs = shiftRuns(runs, letterLen)
+            }
+        }
+        if (pendingFloats.isNotEmpty()) {
+            floats += pendingFloats
+            pendingFloats.clear()
+        }
 
         val type = ctx?.type ?: EpubParaType.BODY
         val hasIndentDecl = style.rawDeclarations.containsKey("text-indent")
@@ -360,6 +528,9 @@ class EpubParagraphBuilder(
         }
         val indentEm = when {
             align == EpubParaAlign.CENTER -> 0f
+            /* P4-3：首字下沉段零缩进（书没显式声明时）。大字自己就是行首视觉起点，
+             * 再叠 2 字符缩进会把首行文字推到半个大字之后，看图就像「缩进错乱」。 */
+            floats.any { it.isLetter } && !hasIndentDecl -> 0f
             // SETTINGS：书籍的缩进一律不看，直接用阅读器缩进
             !layoutSource.useBookFlow -> defaultIndentEm
             // 显式声明优先：`p:first-child{text-indent:0}` 就是靠这条生效
@@ -416,8 +587,34 @@ class EpubParagraphBuilder(
             role = role,
             /* P4-1：盒子。`padding` 的 em 在 compute 阶段已按本段字号折成 px，
              * 这里不再乘 `sizeScale`（乘了会二次缩放，块边距比书里写的大一圈）。 */
-            box = EpubBox.of(style)
+            box = EpubBox.of(style),
+            /* P4-3：绕排障碍（图片绕排 / 首字下沉）。 */
+            floats = floats
         )
+    }
+
+    /**
+     * 没有正文可挂的浮动图片：退化成普通图片段。
+     *
+     * `float` 只在**有行内内容**要绕排时有意义。书里出现 `<div class="x"><img style="float:left"></div>`
+     * 这种空容器时，如果不退化，图片会凭空消失 —— 观感上比「没有绕排」严重得多。
+     */
+    private fun flushFloatsAsImage() {
+        if (pendingFloats.isEmpty()) return
+        pendingFloats.forEach { float ->
+            val src = float.imageSrc ?: return@forEach
+            result += EpubParagraph(
+                type = EpubParaType.IMAGE,
+                text = "",
+                align = EpubParaAlign.CENTER,
+                spaceBeforeEm = 0.3f,
+                spaceAfterEm = 0.3f,
+                imageSrc = src,
+                // EpubParagraph 的比例是 1..100，绕排层存的是 0..1
+                widthPercent = if (float.widthPercent > 0f) float.widthPercent * 100f else 0f
+            )
+        }
+        pendingFloats.clear()
     }
 
     /**

@@ -37,10 +37,11 @@ import java.net.URLEncoder
  * P2-7 新增 `kind|bleed|widthPct|role` 四个字段 ⇒ 版本 `#EPUBP1` → `#EPUBP2`
  * （老缓存直接读不出来 = 命中不到，自动重算，正是我们要的）。
  * P4-1 新增可选的 `B|` 行（段落盒子）⇒ 版本 `#EPUBP2` → `#EPUBP3`。
+ * P4-3 新增可选的 `F|` 行（绕排障碍 / 首字下沉）⇒ 版本 `#EPUBP3` → `#EPUBP4`。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP3"
+    const val HEADER = "#EPUBP4"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -54,6 +55,13 @@ object EpubStructuredContent {
      * 独立行只在有盒子时出现，老格式读起来也还是原样。
      */
     private const val KIND_BOX = "B"
+
+    /**
+     * 绕排障碍行（P4-3），紧跟 `B|` 行之后，一段可以有多行（左 float + 右 float）。
+     *
+     * 字段：`F|side|img|letter|letterSizePx|letterRows|widthPx|heightPx|widthPercent`
+     */
+    private const val KIND_FLOAT = "F"
 
     /** 编码后的第一行之后必须跟一行 `#base=`，用于诊断「缓存是不是按另一个字号算的」 */
     private const val BASE_PREFIX = "#base="
@@ -122,6 +130,18 @@ object EpubStructuredContent {
                     .append(box.opacity.num())
                     .append('\n')
             }
+            paragraph.floats.forEach { float ->
+                sb.append(KIND_FLOAT).append('|')
+                    .append(float.side.name).append('|')
+                    .append(float.imageSrc.enc()).append('|')
+                    .append(float.letter.enc()).append('|')
+                    .append(float.letterSizePx.num()).append('|')
+                    .append(float.letterRows).append('|')
+                    .append(float.widthPx.num()).append('|')
+                    .append(float.heightPx.num()).append('|')
+                    .append(float.widthPercent.num())
+                    .append('\n')
+            }
         }
         return sb.toString()
     }
@@ -162,7 +182,13 @@ object EpubStructuredContent {
             } else {
                 null
             }
-            parseParagraph(fields, text, runs, box)?.let { result += it }
+            // P4-3：绕排行可选、可多条，紧随盒子行
+            val floats = ArrayList<EpubFloat>(1)
+            while (i < lines.size && lines[i].startsWith("$KIND_FLOAT|")) {
+                parseFloat(lines[i])?.let { floats += it }
+                i++
+            }
+            parseParagraph(fields, text, runs, box, floats)?.let { result += it }
         }
         return result
     }
@@ -171,7 +197,8 @@ object EpubStructuredContent {
         fields: List<String>,
         text: String,
         runs: List<EpubRun>,
-        box: EpubBox?
+        box: EpubBox?,
+        floats: List<EpubFloat>
     ): EpubParagraph? {
         // fields[0] == "P"，之后 11 个字段（P2-7 起 15 个）
         if (fields.size < 16) return null
@@ -203,7 +230,32 @@ object EpubStructuredContent {
                     .getOrDefault(EpubParaRole.BODY_TEXT),
                 text = text,
                 runs = runs,
-                box = box
+                box = box,
+                floats = floats
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * 解析 `F|` 绕排行。
+     *
+     * 与 [parseBox] 同一个容错口径：坏数据返回 null（= 没有绕排），
+     * 丢绕排只影响观感，丢段落才是丢正文。
+     */
+    private fun parseFloat(line: String): EpubFloat? {
+        val f = line.split('|')
+        if (f.size < 9) return null
+        return runCatching {
+            EpubFloat(
+                side = runCatching { EpubFloatSide.valueOf(f[1]) }
+                    .getOrDefault(EpubFloatSide.Left),
+                imageSrc = f[2].dec(),
+                letter = f[3].dec(),
+                letterSizePx = f[4].toFloatOrNull() ?: 0f,
+                letterRows = f[5].toIntOrNull() ?: 0,
+                widthPx = f[6].toFloatOrNull() ?: 0f,
+                heightPx = f[7].toFloatOrNull() ?: 0f,
+                widthPercent = f[8].toFloatOrNull() ?: 0f
             )
         }.getOrNull()
     }
@@ -291,7 +343,7 @@ object EpubStructuredContent {
      * 这里再加分隔符会让两边对不上。
      */
     fun joinText(paragraphs: List<EpubParagraph>): String =
-        paragraphs.joinToString("") { it.text }
+        paragraphs.joinToString("") { it.fullText }
 
     /**
      * 缓存文件名后缀。

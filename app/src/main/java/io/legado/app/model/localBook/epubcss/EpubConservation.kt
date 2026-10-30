@@ -122,7 +122,10 @@ object EpubConservation {
      */
     fun compare(structured: List<EpubParagraph>, flatHtml: String): Report {
         // 段间补 `\n`：不补的话「两段被合成一段」这类错误在删空白后查不出来
-        val structuredText = structured.joinToString("\n") { it.text }
+        /* 🔴 用 `fullText` 而不是 `text`：首字下沉的字符被摘到
+         * [EpubParagraph.floats] 里单独绘制，`text` 里没有它 ——
+         * 拿 `text` 对账会把「首字下沉」判成丢字（P4-3）。 */
+        val structuredText = structured.joinToString("\n") { it.fullText }
         return compareText(structuredText, stripImgTags(flatHtml))
     }
 

@@ -58,8 +58,35 @@ data class EpubParagraph(
      * 🔴 垂直方向的 margin / padding **不在**这里参与几何计算 ——
      * 它们已经折进 [spaceBeforeEm] / [spaceAfterEm]，见 [EpubBox.hasGeometry]。
      */
-    val box: EpubBox? = null
+    val box: EpubBox? = null,
+    /**
+     * 绕排障碍（P4-3）：图片绕排 / 首字下沉。
+     *
+     * 与 [box] 的分工：box 改「整段一个宽度」，floats 改「**前 N 行**各自的可用宽度与起点」。
+     * 两者可以同时存在（带边框的图文混排卡片）。
+     *
+     * 🔴 首字下沉的字符**已经从 [text] 里摘掉**，放在 [EpubFloat.letter] 里。
+     * 需要「文档全文」时用 [fullText]，不要用 [text] —— 否则搜索/守恒会少一个字。
+     */
+    val floats: List<EpubFloat> = emptyList()
 ) {
+
+    /** 本段被摘出来单独绘制的前置字符（目前只有首字下沉，按顺序拼接） */
+    val leadingLetter: String
+        get() = if (floats.isEmpty()) "" else buildString {
+            floats.forEach { append(it.letter.orEmpty()) }
+        }
+
+    /**
+     * 文档全文 = 摘出的首字 + 剩余正文。
+     *
+     * 守恒对账、字数统计、搜索偏移都必须用这个值；[text] 是**排版用文本**（不含首字）。
+     */
+    val fullText: String
+        get() = if (floats.isEmpty()) text else leadingLetter + text
+
+    val hasFloat: Boolean get() = floats.isNotEmpty()
+
 
     val isImage: Boolean get() = type == EpubParaType.IMAGE
     val isBlank: Boolean get() = text.isBlank() && !isImage
