@@ -1270,16 +1270,21 @@ class TextChapterLayout(
             } else {
                 val src = float.imageSrc
                 if (!src.isNullOrEmpty()) {
-                    if (width <= 0f || height <= 0f) {
-                        val size = runCatching {
-                            ImageProvider.getImageSize(book, src, ReadBook.bookSource)
-                        }.getOrNull()
-                        if (size != null && size.width > 4 && size.height > 4) {
-                            val nw = size.width.toFloat()
-                            val nh = size.height.toFloat()
-                            if (width <= 0f) width = minOf(nw, lineWidth * 0.55f)
-                            if (height <= 0f) height = nh * (width / nw)
-                        }
+                    /* 🔴 量尺寸**不能只在「宽或高缺一个」时做**。
+                     *
+                     * `ImageProvider.getImageSize` 内部第一步是 `cacheImage` —— EPUB 解压 /
+                     * 网络下载落盘全在那里。作者同时写了 `width` + `height` 时若跳过这一步，
+                     * 绘制期 `ImageProvider.getImage` 会因为缓存文件还不存在**直接返回错误占位图**
+                     * （它不 put 进 LRU，所以不是永久错图，但每次都是裂图）。
+                     * 正文插图的尺寸计算天然会走到这里，绕排图必须自己也走一遍。 */
+                    val size = runCatching {
+                        ImageProvider.getImageSize(book, src, ReadBook.bookSource)
+                    }.getOrNull()
+                    if (size != null && size.width > 4 && size.height > 4) {
+                        val nw = size.width.toFloat()
+                        val nh = size.height.toFloat()
+                        if (width <= 0f) width = minOf(nw, lineWidth * 0.55f)
+                        if (height <= 0f) height = nh * (width / nw)
                     }
                 }
             }
