@@ -688,3 +688,106 @@ d 片收益撑不起 c 片复杂度 —— 这个判断要在写 loader 之前�
 
 同时可以人工看 `Android/data/io.legado.app(.release)/files/book_cache/<书>/00012-*.rh`：
 DOM 是否完整、img 是否为绝对 URL、`<style>` 在不在。
+
+---
+
+## 十四、P3-0b 书源结构化 + 多级目录（2026-10-30）
+
+用户批复：「1 + 2」= 放开编辑正文贴 HTML + 接 b 片。同一批还修了两个真 bug、补了多级目录。
+
+### 14.1 落地清单
+
+| 项 | 交付 | 关键判据 |
+|---|---|---|
+| `SourceStructuredLoader` | `buildFromHtml`（纯函数）+ `build`（取盘） | 复用 `EpubStyleComputer` + `EpubParagraphBuilder`，零重复实现 |
+| `ContentRule.css` | 书源级样式表 | Gson 存 `ruleContent`，**零 Room 迁移** |
+| 层叠位置 | 拼 `<style>` 追加在 raw **末尾** | 多看合成 → 站点 `<style>` → 书源 css；同特异度书源赢 |
+| 门禁 | `isEpub` → 「有结构化数据源」 | 两处：`StructuredContentLoader.load` / `TextChapterLayout.resolveStructuredParagraphs` |
+| 缓存桶 | 指纹含书源 css | 否则改 css 表现为「没反应」 |
+| 编辑入口 | `looksLikeHtml` 就写 `.rh`，否则删 | 三个出口：`ContentEditDialog` / `saveContent` / `reverseContent` |
+| 多级目录 | `variable[tocLevel]` + 缩进 14dp/级 | 零 DB 迁移；解析层只写不计，UI 只读不解析 |
+| 日志 | 采集摘要去掉 `BuildConfig.DEBUG` 闸 | release 包此前一条都看不到 |
+
+### 14.2 两个真 bug（不是新功能）
+
+1. **阅读器「图片样式」无条件覆盖书籍语义**
+   `ownPage = kind.needsOwnPage || bleed != 0 || singleStyle` —— `singleStyle` 只判「用户设的是单图」，
+   **不看这本书有没有声明自己的图片语义**。用户设过一次「单图」，书里每张插图就都被判独占页，
+   正文被切成两半、每张图后跟一张空白。
+   改为 `kindOwnsLayout`（书里声明了 `imageKind`）时听书的，`PLAIN` 才用阅读器设置兜底。
+
+2. **`isEpub` 门禁让书源结构化永远不可达**
+   这是 P3-0 整个方案的第一步，之前只在文档里写着。
+
+### 14.3 多级目录为什么用 `variable`
+
+`BookChapter` 是 Room 实体，加字段要迁移（`version` 上升 + 全表重建）。
+但层级是**纯展示属性**、不参与查询、不需要索引 —— 正好是 `variable`（`Map<String,String>` 的
+JSON 列）的用途。代价是每次读要 parse 一次 JSON；目录最多几千章，可忽略。
+
+🔴 解析与消费必须解耦：`EpubFile.TOC_LEVEL_KEY` 是唯一约定，UI 侧 `variable["tocLevel"]`，
+不要在 UI 里重新算层级（`nav` 与 `ncx` 的嵌套规则不同）。
+
+### 14.4 验证
+
+- 单测 **282 项全绿**（新增 `SourceStructuredLoaderTest` 12 项）
+- 两条层叠判据是核心：书源 css 能压过站点内联 `<style>`；无 css 时站点 `<style>` 仍生效
+
+---
+
+## 十五、P4 盒子层 + 标题归属反转（2026-10-30）
+
+### 15.1 为什么会有这一片
+
+用户连问三种现象：「多看样式没适配」「背景图片不生效」「出血图没生效」，并指出
+「还不如 Archive 版（Reeden 路线）」。
+
+核对后的结论：**不是解析层缺东西，是绘制层只兑现了三分之一。**
+`EpubComputedStyle` 有 41 个字段，`background` / `border` / `borderRadius` / `padding` 全算出来了；
+但 `TextLine` 是「字符串 + 行高 + 缩进」，一个盒子字段都没有，
+`EpubBackground.Image` 这个类**全项目零读取**。
+
+所以背景图必然不生效，与 CSS 解析无关。补的是这层，不是逐个打补丁。
+
+### 15.2 分片
+
+| 片 | 内容 | 状态 |
+|---|---|---|
+| P4-1 | `EpubBox` 模型 + `EpubParagraph.box` + builder 提取 + 落盘 `B` 行（`#EPUBP3`） | ✅ |
+| P4-2 | `TextLine.boxFrame` + `drawParagraphBox` + 排版层宽度/起点配合 + 背景图预取 | ✅ |
+| P4-3 | `float` 绕排（首字下沉、图文混排） | 待做 |
+| P4-4 | `box-shadow` / 表格列模型 / 绝对定位 | 明确不做 |
+
+### 15.3 五个必须写下来的判据
+
+1. **垂直 padding 只能消费一次**。`builder` 的 `spaceBeforeEm` 已经在算 `margin.topPx`，
+   padding 垂直部分加在同一处；盒子的 `hasGeometry` 只认水平方向。
+   两边都算 ⇒ 段间距翻倍，而且现象是「有些段特别空」，极难归因。
+2. **`border-color` 缺省是 `currentColor`**。只写 `border:1px solid` 时不回落文字色，
+   边框会画成黑色（或看不见）—— 这是 CSS 语义，不是渲染 bug。
+3. **边框不能整框 STROKE**。一个盒子跨 N 行，每行 `drawRoundRect(STROKE)` 会把
+   上下边各描一遍 ⇒ 行间叠加出横线（中间行宽度倍数更明显）。必须逐边画。
+4. **背景要录制进 `canvasRecorder`**。放在 `TextLine.draw` 外层会让滚动时每帧重画背景图。
+5. **背景图必须预取**。`ImageProvider.getImage` 同步且只读本地缓存，未命中返回错误占位图
+   **并写进 LRU** ⇒ 之后一直命中错误图，看起来像「设置没生效」。正文插图能用是因为排版时
+   为算尺寸调过 `getImageSize`（内部会 `cacheImage`）。背景图不参与尺寸计算，必须显式预热。
+
+### 15.4 标题归属反转
+
+原行为 `dropDuplicatedTitle`：删书里的 `<h1>`，保留阅读器标题。
+对网络小说没错（正文没有标题），对 EPUB 是错的 —— 书的标题带作者的字号/居中/字重/行距，
+换成阅读器的纯文本标题等于把 EPUB 还原成 txt。
+
+新行为：书里正文自带与章节名一致的标题 ⇒ 保留书里的、跳过阅读器标题。
+判据仍用 `isSameTitle`（完全相同，或差异只有标点/空白），**只在能确定是同一个标题时反转**，
+不确定时保持老行为 —— 否则会出现「第一章」+「第一章 xxx」两条。
+
+### 15.5 验证与真机待验
+
+- 单测 **294 项全绿**（新增 `EpubBoxTest` 12 项）
+- 真机待验（这一片只能眼睛看，单测测不出「画得对不对」）：
+  1. 带 `background-image` 的卷首/底图页
+  2. 引用块边框（`blockquote{border-left:3px solid #ccc}`）
+  3. 圆角卡片（`.card{background:#f5f5f5;border-radius:8px;padding:1em}`）
+  4. 图片段底色（`.duokan-image-gallery{background:#f5f5f5}`）
+  5. EPUB 章节开头不再出现两条标题

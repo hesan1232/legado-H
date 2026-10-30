@@ -557,6 +557,89 @@
 - **R8 说明**：`clearStructuredCache` 在 release dex 里被删掉了 —— 它当前**没有调用者**，
   R8 连字符串一起消除，属预期。P3-0d 接 UI 后会自动回来，别按「符号缺失」去查
 
+### 24. `P3-0b` — 书源正文接入精排 + 多级目录 + 两处真 bug
+
+P3-0 的第二片：让书源（不是 EPUB）也能吃 CSS。原料来自 #23 的 `.rh` 旁路。
+
+- **新增** `help/book/SourceStructuredLoader.kt`：`buildFromHtml`（纯函数，单测入口）
+  + `build`（取盘）。raw → `Jsoup.parseBodyFragment` → 复用 `EpubStyleComputer` +
+  `EpubParagraphBuilder`。**`prettyPrint(false)` 必须关** —— 它往 `<pre>` 和行内元素之间
+  补换行/缩进，直接改坏正文
+- **`ContentRule.css`**：书源级样式表字段。走 Gson 存 `ruleContent` 列，**不需要 Room 迁移**
+- **层叠位置**：书源 css 拼成 `<style>` 追加在 raw **末尾**（多看合成 → 站点 `<style>` → 书源 css），
+  同特异度书源赢。`loadCss` 回调返回空串 —— 刻意不抓远程 `<link rel=stylesheet>`：
+  多一次网络请求 + 防盗链 + 404 会让排版随机变化，还会和书源净化规则打架
+- **门禁放宽**：`StructuredContentLoader.load` 与 `TextChapterLayout.resolveStructuredParagraphs`
+  从「必须 `book.isEpub`」改成「有结构化数据源」（EPUB 或 `.rh` 存在）
+- **缓存桶指纹含书源 css**：改 css 立刻重算，否则表现为「改了没反应」
+- **修复：阅读器「图片样式」无条件覆盖书籍语义**。用户设过一次「单图」后，
+  `setTypeStructuredImage` 里 `ownPage = kind.needsOwnPage || bleed != 0 || singleStyle`
+  —— `singleStyle` 无条件是 true ⇒ **书里每张插图都被判独占页 ⇒ 正文被切成两半**。
+  改为 `kindOwnsLayout`（书声明了 imageKind）时听书的，`PLAIN` 才用阅读器设置兜底
+- **放开「编辑正文贴 HTML」**：`ContentEditDialog` / `saveContent` / `reverseContent` 三个出口，
+  内容过 `looksLikeHtml` 就写 `.rh`（而不是一律删），否则保持删除让精排降级
+- **EPUB 多级目录**：`parseMenu` 收到 `level` 却只往递归传、**从不使用** ⇒ 层级在解析时就丢了。
+  改为存 `variable[tocLevel]`（零 DB 迁移），`ChapterListAdapter` 按层级缩进 14dp/级。
+  解析层靠 `EpubFile.TOC_LEVEL_KEY`，UI 侧只读这个键，两边解耦
+- **采集摘要日志去掉 `BuildConfig.DEBUG` 闸**：release 包上此前一条都看不到，
+  等于「给了方法也看不到任何东西」。`AppLog.putDebug` 本身已受 `recordLog` 控制
+- **验证**：单测 **282 项全绿**（新增 `SourceStructuredLoaderTest` 12 项，含层叠顺序两条关键判据）
+
+### 25. `P4` — 盒子层（背景/边框/圆角/内边距）+ 标题归属反转
+
+用户反馈「背景图片不生效」「多看出血图没生效」，根因不是 CSS 解析 ——
+`EpubComputedStyle` 早就算出 41 个字段（含 `background` / `border` / `borderRadius` / `padding`），
+但下游 `TextLine` 是「一串字符 + 行高」，**没有任何盒子字段，全项目也没有一行代码读
+`EpubBackground.Image`**。这一片补的就是这层（Reeden 的自研 `BoxScope` 做的也是这件事）。
+
+**P4-1 模型**
+- 新增 `epubcss/EpubBox.kt`：`backgroundColor` / `background`（href·repeat·size·position）/
+  `border` / `borderRadius` / `padding` / `margin` / `opacity`，外加 `EpubBoxFrame`
+  （盒子在某一行上的形态：left/right/firstLine/lastLine）
+- `EpubParagraph.box` 挂载；`EpubBox.of(style)` 从计算样式提取，**无可见效果且无几何影响时返回 null**
+  （绘制与落盘都靠「null 就是没有」短路，不造空对象）
+- 🔴 **border 无颜色时回落文字色**：CSS 的 `border-color` 初始值是 `currentColor`，
+  不补这条 `border:1px solid` 会画成黑色或看不见
+- 🔴 **垂直 padding 进段距，不进 `hasGeometry`**：builder 里 `margin.topPx` 早就在算
+  `spaceBeforeEm`，padding 垂直部分加在同一处。盒子再算一遍就是**双重计入，段间距翻倍**
+- 落盘新增**可选** `B|` 行（紧跟在 `R` 行之后），`HEADER` `#EPUBP2` → `#EPUBP3`。
+  独立成行而不是塞进 `P` 行：绝大多数段落没有盒子，塞进去每段要多 20 个空字段
+
+**P4-2 绘制**
+- `TextLine.boxFrame` + `drawParagraphBox`：**先画底再画字**，且绘在 `canvasRecorder` 录制范围内
+  （放外面会让滚动时每帧重画背景图）
+- 背景用 `Path.addRoundRect` 的**分角半径**重载：首行给上两角、末行给下两角、中间行全 0
+  ⇒ 跨行拼起来视觉连续，单行盒子等价于普通 `drawRoundRect`
+- 边框**逐边画线**（左右每行、上下仅首末行）+ 首末行两端 90° 圆弧。
+  不能用 `Style.STROKE` 画整框 —— 那样每行都描一遍上下边，行间会出现横线
+- 背景图走 `ImageProvider.getImage`（与正文插图同一 LRU、同一套 epub/书源寻址），
+  排版前 `warmBackgroundImages` 预取最多 8 张。**不预热就永远是占位图**：
+  `getImage` 是同步只读的，未命中会返回错误图并写进 LRU，看起来像「设置没生效」
+
+**排版配合**
+- `setTypeText` 增 `box` 参数：行宽扣 `margin+padding+border` 两侧、文字起点内缩、
+  每行挂 frame；`buildLineSpecs`/`preciseSpecs`/`ZhLayout`/`StaticLayout` 与三个
+  `addCharsToLine*` 统一到 `lineWidth` 一个口径（传了窄宽度却按版心摆放，文字会溢出盒子）
+- 图片段也挂 frame（图集底色），但**纵向不吃 padding** —— 图片可用高度是排版时按图片尺寸
+  算出来的，这里再吃会挤出页面（要做得回到尺寸决策里重算，属另一片）
+
+**标题归属反转**（用户反馈：导入 EPUB 后章节开头被强插标题）
+- 原行为：`dropDuplicatedTitle` 删掉书里的 `<h1>`、保留阅读器画的纯文本标题。
+  对网络小说没问题，对 EPUB 是错的 —— 书里的标题带着作者的字号/居中/字重，换成阅读器标题等于退化成 txt
+- 改为：书里正文自带与章节名一致的标题时**保留书里的**、跳过阅读器标题。
+  判据仍用 `isSameTitle` 收紧（完全相同，或差异只有标点/空白），不确定时保持老行为，
+  免得出现「第一章」+「第一章 xxx」两条标题。卷标题/空章节书里没有正文 ⇒ 必然走老路径
+
+**单据边界（明确不做）**：`box-shadow` / `outline` / `background-clip` 不进白名单；
+`float` 绕排属 P4-3（这里是整行宽盒子，不做文字绕排）；表格无列模型
+
+- **验证**：单测 **294 项全绿**（新增 `EpubBoxTest` 12 项：盒子提取 / 几何判据 /
+  落盘往返 / `B|` 行位置）；出包 `legado_app_3.26.103020.apk`（19.44 MiB，
+  release 签名 V1/V2/V3 通过）。dex 断言：`EpubBoxFrame` / `drawParagraphBox` /
+  `tocLevel` / `.rh` / `<style>` 全在 —— `SourceStructuredLoader` 与
+  `warmBackgroundImages` 这类**方法名找不到是正常的**（R8 内联进调用点），
+  要拿稳定锚点验，别按类名查
+
 ## 构建与签名
 
 ```bash
