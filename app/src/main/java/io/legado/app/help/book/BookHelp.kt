@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.os.ParcelFileDescriptor
 import androidx.documentfile.provider.DocumentFile
 import com.script.rhino.runScriptWithContext
+import io.legado.app.BuildConfig
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.EventBus
@@ -14,6 +15,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.localBook.epubcss.EpubParagraphCache
 import io.legado.app.utils.ArchiveUtils
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.ImageUtils
@@ -64,6 +66,13 @@ object BookHelp {
      * 2 个 = 当前 + 上一次，够用户来回对比字号/三态，又不至于让缓存无上限增长。
      */
     private const val STRUCTURED_BUCKET_KEEP = 2
+
+    /**
+     * 原始 HTML 旁路的后缀（P3-0a），见 [saveRawContent]。
+     *
+     * 文件名形如 `00012-<md5>.rh`，与正文 `.nb`、结构化桶 `.st<四维>` 同目录并列。
+     */
+    private const val RAW_SUFFIX = "rh"
     private val downloadImages = ConcurrentHashMap<String, Mutex>()
 
     val cachePath = FileUtils.getPath(downloadDir, cacheFolderName)
@@ -167,10 +176,19 @@ object BookHelp {
         bookSource: BookSource,
         book: Book,
         bookChapter: BookChapter,
-        content: String
+        content: String,
+        rawHtml: String? = null
     ) {
         try {
             saveText(book, bookChapter, content)
+            /* P3-0a：正文一刷新，旧 raw 必然过时 —— 采到新的就覆盖，没采到就删掉。
+             * 漏掉这一条的话，「重新获取正文」只改 `.nb`、`.rh` 与 `.st` 仍是旧的，
+             * 结构化路径会继续显示旧章节，用户以为修好了却看不到变化。 */
+            if (rawHtml != null) {
+                saveRawContent(book, bookChapter, rawHtml)
+            } else {
+                delRawContent(book, bookChapter)
+            }
             //saveImages(bookSource, book, bookChapter, content)
             postEvent(EventBus.SAVE_CONTENT, Pair(book, bookChapter))
         } catch (e: Exception) {
@@ -234,6 +252,96 @@ object BookHelp {
         }.onFailure {
             // 缓存写不进去只影响下次启动速度，不能影响这次阅读
             AppLog.put("保存结构化章节缓存失败 ${book.name} ${bookChapter.title}", it)
+        }
+    }
+
+    /**
+     * 原始 HTML 旁路（P3-0a）：`<folder>/00012-<md5>.rh`。
+     *
+     * 只做存取，不做任何加工 —— 净化在 [RawContentStore] 里，选哪一页采也在调用方。
+     * 后缀用 `rh` 而不是塞进 `.nb`：正文 `.nb` 是搜索/朗读/导出的唯一来源，
+     * 两者必须能各自单独失效（见 [delContent]）。
+     */
+    fun saveRawContent(book: Book, bookChapter: BookChapter, raw: String) {
+        if (raw.isEmpty()) return
+        runCatching {
+            FileUtils.createFileIfNotExist(
+                downloadDir,
+                cacheFolderName,
+                book.getFolderName(),
+                bookChapter.getFileName(RAW_SUFFIX)
+            ).writeText(raw)
+            /* Debug 版留一行摘要：真机验「这个书源到底有没有值得吃的 CSS」只能靠它 ——
+             * 打开开关读几章，logcat 里就能看出这一章有几个 `<style>`、多少 `class=`。
+             * Release 版被 `BuildConfig.DEBUG` 挡住，不产生任何日志。 */
+            if (BuildConfig.DEBUG) {
+                // 不用 split/windowed：100KB 的章节会造出十万个临时字符串
+                fun count(needle: String) = raw.indices.count { raw.startsWith(needle, it) }
+                AppLog.putDebug(
+                    "原始HTML ${book.name}/${bookChapter.title} ${raw.length}B" +
+                        " style=${count("<style")} class=${count("class=")}"
+                )
+            }
+        }.onFailure {
+            // 采不到 raw 只是精排降级，不能影响这次阅读
+            AppLog.put("保存原始正文失败 ${book.name} ${bookChapter.title}", it)
+        }
+    }
+
+    fun getRawContent(book: Book, bookChapter: BookChapter): String? {
+        val file = downloadDir.getFile(
+            cacheFolderName,
+            book.getFolderName(),
+            bookChapter.getFileName(RAW_SUFFIX)
+        )
+        if (!file.exists()) return null
+        return file.readText().ifEmpty { null }
+    }
+
+    fun delRawContent(book: Book, bookChapter: BookChapter) {
+        runCatching {
+            downloadDir.getFile(
+                cacheFolderName,
+                book.getFolderName(),
+                bookChapter.getFileName(RAW_SUFFIX)
+            ).delete()
+        }
+    }
+
+    /**
+     * 删掉**该章**所有结构化缓存桶。
+     *
+     * 与 [pruneStructuredBuckets] 用同一个前缀，但这里不保留任何桶：
+     * 调用它的场景（正文被重新获取/被手改）意味着「这一章的一切派生数据都过时了」。
+     */
+    private fun delStructuredCache(book: Book, bookChapter: BookChapter) {
+        runCatching {
+            val dir = downloadDir.getFile(cacheFolderName, book.getFolderName())
+            if (!dir.isDirectory) return
+            val prefix = bookChapter.getFileName("st")
+            dir.listFiles()
+                ?.asSequence()
+                ?.filter { it.isFile && it.name.startsWith(prefix) }
+                ?.forEach { it.delete() }
+        }
+    }
+
+    /**
+     * 清理某本书的全部结构化原料与产物（`.rh` + `.st`）。
+     *
+     * raw 是纯文本的 3~5 倍，2000 章的书能到几十兆，必须给用户一个「我不用精排了，
+     * 把空间还给我」的出口。UI 入口在 P3-0d，这里先把能力备好。
+     */
+    fun clearStructuredCache(book: Book) {
+        runCatching {
+            val dir = downloadDir.getFile(cacheFolderName, book.getFolderName())
+            if (!dir.isDirectory) return
+            dir.listFiles()
+                ?.asSequence()
+                ?.filter { it.isFile && (it.name.endsWith(".$RAW_SUFFIX") || it.name.contains(".st")) }
+                ?.forEach { it.delete() }
+        }.onFailure {
+            AppLog.put("清理结构化缓存失败 ${book.name}", it)
         }
     }
 
@@ -494,6 +602,13 @@ object BookHelp {
     /**
      * 删除章节内容
      */
+    /**
+     * 删除章节内容。
+     *
+     * 🔴 三件套必须一起删：正文 `.nb`、原始 HTML `.rh`、结构化桶 `.st*`。
+     * 只删 `.nb` 的话，「重新获取正文」后结构化路径仍然读旧 `.rh` 与旧桶 ——
+     * 表现为「点了重新获取，正文没变」，比显示脏数据更难查。
+     */
     fun delContent(book: Book, bookChapter: BookChapter) {
         FileUtils.createFileIfNotExist(
             downloadDir,
@@ -501,6 +616,10 @@ object BookHelp {
             book.getFolderName(),
             bookChapter.getFileName()
         ).delete()
+        delRawContent(book, bookChapter)
+        delStructuredCache(book, bookChapter)
+        // 进程内 LRU 也要清：否则本次运行里翻回这一章还会拿到旧段落
+        EpubParagraphCache.removeChapter(book.bookUrl, bookChapter.url)
     }
 
     /**

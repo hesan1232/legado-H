@@ -491,6 +491,99 @@ notImgHtmlRegex "</?(?!img)[a-zA-Z]+(?=[ >])[^<>]*>"          -> ""     // 只�
 - 结构化缓存桶无回收：换字号/三态各留一整套全章缓存，`BookHelp` 只在删书时清目录
 - 图表/表格（`<table>`）在结构化路径被当普通块，没有列模型
 
+### 11.5 P3-0 方案评审（2026-10-30，只评审未开工）
+
+§11.3 的三处截断点、四条改造**逐条核对成立**，但方案漏了 6 个硬点，其中 3 个是
+「上线即错」型。以下按「先核对、再补漏、最后重排施工片」组织。
+
+#### 11.5.1 逐条核对
+
+| 方案条目 | 核对结果 |
+|---|---|
+| a `ContentRule.css: String?` | ✅ 零迁移。`ContentRule` 是 `@Parcelize data class`，`ruleContent` 列存 Gson 串；书源编辑器补 2 行（`BookSourceEditActivity.kt:391` 的 `contentEntities`、`:589` 的 `when`）+ 1 条 string |
+| b raw 旁路 | ✅ 思路对，**落点要挪** —— 不是「`formatKeepImg` 前一行」那么简单（见 11.5.2 的 1、2） |
+| c `SourceStructuredLoader` | ✅ 成立，且**比方案说得更便宜**：`EpubStyleComputer.collectRules`（`EpubStyleComputer.kt:55-75`）已经自动从 `root.ownerDocument().head()` 与 `root` 两处收 `<style>`/`<link>`，"吃 `<style>` 和内联 style" = **零额外代码** |
+| d 放开 `isEpub` | ✅ 只有两处门禁：`TextChapterLayout.kt:240`、`StructuredContentLoader.kt:34` |
+
+顺带一个方案没写、但很关键的好消息：`@html` 的语义是 `elements.outerHtml()`
+（`AnalyzeByJSoup.kt:263`），**外层容器的 class 也在 raw 里** ⇒ 书源级 `<style>`
+写 `.font_max p{…}` 能命中。若换成 innerHTML 就要另想办法。
+
+#### 11.5.2 方案漏掉的 6 个硬点
+
+1. **raw 必须先过"像不像 HTML"的 gate**
+   实测本机 3669 个书源、2940 个有正文规则：`@html` 1646（56.0%）、
+   `@text`/`@textNodes` 579（19.7%）、其余 694（23.6%，多为 `$.data.content` 这类
+   JSON API，返回纯文本）。纯文本灌进 `Jsoup.parseBodyFragment` ⇒ 整章塌成一段
+   （builder 会折叠空白）。**判据**：`trimStart().startsWith("<")` 且至少一个块级标签；
+   不过就不写 raw，结构化按原有逻辑降级。
+
+2. **raw 的图片相对路径必须绝对化**
+   raw 不走 `formatKeepImg` ⇒ `NetworkUtils.getAbsoluteURL` 没跑 ⇒ `<img src="/i/a.jpg">` 全 404。
+   落盘前遍历 `img[src]` 绝对化；`a[href]` 一并做（P3 脚注点击要用）。
+   同一处还要处理 `<usehtml>`：**去标签保内容**，并且 `{usehtml_N}` 占位符必须在落盘前
+   还原成真 DOM —— 否则正文里出现占位串（`BookContent.kt:236-250` 的占位逻辑只服务压平路径）。
+
+3. **缓存失效链是断的（最致命）**
+   `BookHelp.delContent`（`:497`）只删 `.nb`。「重新获取正文」走
+   `refreshContentAfter` → `delContent` ⇒ `.nb` 删了、`.rh` 与 `.st` 还在
+   ⇒ **结构化路径显示的仍是旧章节**。这比"脏数据"更坏：用户以为修好了。
+   改为三件套一起删：`getFileName("nb")` + `getFileName("rh")` + 该章所有
+   `getFileName("st")` 前缀桶（复用 `pruneStructuredBuckets` 的匹配方式）。
+
+4. **手改正文会让两条路分叉**
+   `ContentEditDialog`、`ReadBookViewModel.saveContent` / `reverseContent` 都只写 `.nb`。
+   改完压平路径是新内容、结构化路径是旧内容。出口要么同步重写 raw（纯文本包 `<p>`），
+   要么直接删 raw（降级，最省，建议先这样）。
+
+5. **书源级 `replaceRegex` 是第 4 个语义冲突（方案里没有）**
+   24.6% 的书源有 `replaceRegex`，它在 `BookContent.kt:168-175` **获取时**就对
+   `contentStr` 跑了，且**不经过 `ContentProcessor`** ⇒「逐段套用到 `EpubParagraph.text`」
+   这个折中根本覆盖不到它，结果是结构化路径把广告原样显示。
+   建议落盘前对 raw 跑一次 `analyzeRule.getString(replaceRegex, raw)`，并**明确写进说明**：
+   针对压平文本写的 `^…`/`$`/含 `\n` 的正则，对 HTML 命中率会下降。
+
+6. **入口排除**
+   `book.isOnLineTxt`（在线 TXT，正文本来就是纯文本）、`isAudio`、`isVideo` 一律不写 raw、
+   不进结构化。第 1 条的 gate 能兜住前者，但显式排除省一次解析，也更不容易看错。
+
+#### 11.5.3 一个架构判断：`textList` 与 `structured` 的一致性
+
+EPUB 侧靠 `EpubConservation` 保证「段落拼接 == 压平文本」。**书源侧做不到**：
+净化（`ContentProcessor`：去重复标题 / reSegment / 简繁 / 替换规则）只对 `textList` 跑。
+后果不是"显示错"，是**进度**：`durChapterPos` 是字符位置，搜索跳转与朗读也都以
+`textList` 为准 ⇒ 切开关后当前进度会偏几行。可以接受（改字号也会偏），但必须：
+- 写进升级说明；
+- 书源侧也挂 `EpubConservation.compare`（`compare()` 是纯函数，Debug 下每本前 N 章），
+  差异量出来 —— 这是提前发现"整章塌成一段"的唯一手段。
+
+#### 11.5.4 书源级 CSS 的层叠位置（方案没定）
+
+`collectRules` 现有顺序：多看合成规则（前置，让作者赢）→ 站点 `<style>`。
+书源级 `.css` 应注在**最后**（同特异度下书源作者赢）—— 这层就是给书源作者修排版用的。
+实现上把 `ContentRule.css` 拼成一条虚拟 `<style>` 塞进 raw 的 `head` 末尾即可，
+`collectRules` 自动收，不用给 `loadCss` 回调加分支。
+
+#### 11.5.5 体积与清理
+
+raw 3~5 倍：2000 章、纯文本 10 MB ⇒ 30~50 MB，而 `.st` 桶是另一份。
+- 只在开关打开时写；
+- 关掉开关不自动清（否则来回切要重新下载），但提供「清理结构化缓存」入口：
+  `BookHelp.clearStructuredCache(book)` 删全部 `.rh` + `.st`。
+
+#### 11.5.6 重排后的施工片（每片可独立验收）
+
+| 片 | 内容 | 验收 |
+|---|---|---|
+| **P3-0a** | 只做采集：gate + 图片/链接绝对化 + usehtml 还原 + 落 `.rh` + 三件套失效 + 入口排除 | Debug 导出 3 个真实书源的 raw，人工看 DOM 完整、`<style>` 在、img 是绝对 URL。**不接排版，产品行为零变化** |
+| **P3-0b** | `SourceStructuredLoader`（raw → Jsoup → builder）+ `ContentRule.css` 注入位 | 固定 raw 夹具单测（段数/样式断言）+ 守恒对账跑通 |
+| **P3-0c** | 放开两道 `isEpub` 门禁，跟 `useStructuredEpub` 灰度 | 真机：书源书开关打开后样式生效、关掉回压平 |
+| **P3-0d** | 书源级 css 编辑入口 + 升级说明 | 编辑器能存能读，书源导出带 css |
+
+⚠️ **先做 P3-0a 并跑一次侦察**：抽 3~5 个 `@html` 真实源，看正文容器里的 `<style>`
+是"真影响正文的样式"还是"全局 reset / `@media` / 站点壳样式"。若属后者，
+d 片收益撑不起 c 片复杂度 —— 这个判断要在写 loader 之前做，不该做完再看。
+
 ---
 
 ## 十二、P2-10 缓存治理 / 断行开关 / 解析缓存 / 日志分级 / 分隔线 + 竖排（2026-10-30）

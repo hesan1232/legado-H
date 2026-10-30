@@ -410,6 +410,8 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex)
                 ?.let { chapter ->
                     BookHelp.saveText(book, chapter, content)
+                    // P3-0a：手工改过的正文与 `.rh` 里的 DOM 不再对应，删掉让精排降级
+                    BookHelp.delRawContent(book, chapter)
                     ReadBook.loadContent(ReadBook.durChapterIndex, resetPageOffset = false)
                 }
         }
@@ -428,6 +430,8 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 stringBuilder.insert(0, it)
             }
             BookHelp.saveText(book, chapter, stringBuilder.toString())
+            // P3-0a：倒序后的文本与原始 DOM 完全错位，必须让精排降级
+            BookHelp.delRawContent(book, chapter)
             ReadBook.loadContent(ReadBook.durChapterIndex, resetPageOffset = false)
         }
     }

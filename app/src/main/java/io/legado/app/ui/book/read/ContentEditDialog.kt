@@ -128,6 +128,10 @@ class ContentEditDialog : BaseDialogFragment(R.layout.dialog_content_edit) {
                 .getChapter(book.bookUrl, ReadBook.durChapterIndex)
                 ?: return@async
             BookHelp.saveText(book, chapter, content)
+            /* P3-0a：用户手改的是压平文本，`.rh` 里那份 DOM 已经对不上了。
+             * 直接删掉让结构化路径降级 —— 重写 raw（把纯文本包成 <p>）会丢掉
+             * 用户没看到的 class/style，反而制造「一部分有样式一部分没有」的章节。 */
+            BookHelp.delRawContent(book, chapter)
             ReadBook.loadContent(ReadBook.durChapterIndex, resetPageOffset = false)
         }
     }

@@ -62,6 +62,21 @@ object EpubParagraphCache {
         map.clear()
     }
 
+    /**
+     * 丢掉某一章的**全部桶**。
+     *
+     * 正文被重新获取或被手改时调用 —— 此时这一章的所有派生数据都过时了，
+     * 但只清磁盘不够：本次运行里 `map` 还留着旧段落，翻回去照样是旧内容。
+     *
+     * 按前缀匹配而不是按桶：调用方不知道用户当前用的是哪个桶，
+     * 而「这一章的 key 都以 `bookUrl\u0000chapterUrl\u0000` 开头」是结构事实。
+     */
+    @Synchronized
+    fun removeChapter(bookUrl: String, chapterUrl: String) {
+        val prefix = "$bookUrl\u0000$chapterUrl\u0000"
+        map.keys.removeAll { it.startsWith(prefix) }
+    }
+
     @Synchronized
     fun size(): Int = map.size
 

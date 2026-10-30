@@ -98,4 +98,18 @@ class EpubParagraphCacheTest {
         assertEquals(0, EpubParagraphCache.size())
         assertNull(EpubParagraphCache.get(book, chapter1, "a"))
     }
+
+    @Test
+    fun removeChapter_dropsAllBucketsOfThatChapterOnly() {
+        // 容量放大到 4：否则第三个 put 就把第一条挤掉了，测的会是淘汰而不是按章清空
+        EpubParagraphCache.setCapacity(4)
+        // 正文被重新获取时清的是「这一章的一切派生数据」，与用户当前用哪个桶无关
+        EpubParagraphCache.put(book, chapter1, "a", paras("旧桶1"))
+        EpubParagraphCache.put(book, chapter1, "b", paras("旧桶2"))
+        EpubParagraphCache.put(book, chapter2, "a", paras("别的章"))
+        EpubParagraphCache.removeChapter(book, chapter1)
+        assertNull(EpubParagraphCache.get(book, chapter1, "a"))
+        assertNull(EpubParagraphCache.get(book, chapter1, "b"))
+        assertEquals("别的章", EpubParagraphCache.get(book, chapter2, "a")!!.single().text)
+    }
 }
