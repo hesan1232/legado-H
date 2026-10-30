@@ -128,6 +128,17 @@ class EpubParagraphBuilder(
      */
     private val inlineImages = ArrayList<String>()
 
+    /**
+     * 与 [inlineImages] **等长同序**的点击动作（P4-6），空串表示无动作。
+     *
+     * 🔴 必须成对维护：`inlineImages` 加一个就这里加一个，清一个就这里清一个。
+     * 只清一边会让下一段的第一个占位符取到上一段的 click —— 点了会弹出**别的**脚注。
+     */
+    private val inlineImageClicks = ArrayList<String>()
+
+    /** 本章「脚注内容 id → 注释文字」表（P4-6）；空 Map = 本章没有脚注 */
+    private var footnoteTexts: Map<String, String> = emptyMap()
+
     /** 全书 `::first-letter` 规则（[EpubStyleComputer.matchRules] 会跳过它们，这里单独用） */
     private var firstLetterRules: List<EpubCss.Rule> = emptyList()
 
@@ -160,6 +171,10 @@ class EpubParagraphBuilder(
         stack.clear()
         pendingFloats.clear()
         inlineImages.clear()
+        inlineImageClicks.clear()
+        /* P4-6：脚注内容表必须先于 walk 建好 —— 锚点（`<a href="#id">`）在读到时
+         * 就要能立刻查出注释文字，而内容列表通常在章尾，walk 到那里时正文早已排完。 */
+        footnoteTexts = EpubFootnote.collectTexts(root)
 
         val rules = computer.collectRules(root, baseHref)
         firstLetterRules = rules.filter { it.firstLetter }
@@ -200,6 +215,10 @@ class EpubParagraphBuilder(
                 return
             }
             "img" -> {
+                /* P4-6：脚注锚点。`<a class="duokan-footnote" href="#id"><img note.png></a>`
+                 * 读到 img 时 `link` 就是那个 `#id`，本章表里能查到内容才算脚注。
+                 * 查不到（跨文件锚点 / 不是脚注只是普通内链）就给 null，行为与改造前一致。 */
+                val footnote = EpubFootnote.resolveText(link, footnoteTexts)
                 /* P4-3：浮动图片**不打断段落**。它是一段文字旁边的障碍物，
                  * 归属「正在累积的这一段」（若此刻没有累积文本，就顺延到下一段）。 */
                 if (style.isFloating) {
@@ -208,12 +227,16 @@ class EpubParagraphBuilder(
                 }
                 /* P4-5：**行内图**同理不打断段落，而是占一个字符位随文字断行。
                  * 判据见 [isInlineImage]：前后任一侧有正文 ⇒ 行内；孤立成块 ⇒ 走 IMAGE 段。 */
-                if (isInlineImage(element, style)) {
-                    addInlineImage(element, style, link)
+                /* 🔴 脚注锚点**强制**走行内：它是「句末的一个上标标记」，不能因为
+                 * 恰好位于段尾（`<p>正文<a href="#fn"><img note.png></a></p>`）
+                 * 就被 [isInlineImage] 判成独立块 —— 那会让一个 16px 的小喇叭
+                 * 独占一整行并带 0.3em 上下留白。 */
+                if (footnote != null || isInlineImage(element, style)) {
+                    addInlineImage(element, style, link, footnote)
                     return
                 }
                 flush()
-                addImage(element, style)
+                addImage(element, style, footnote)
                 return
             }
             "hr" -> {
@@ -493,14 +516,21 @@ class EpubParagraphBuilder(
      * 少了 src，那个占位符会被当成一个汉字排出来（真的多一个字）。
      * 所以先判 src 再一起提交，任何一步失败就两步都不做。
      */
-    private fun addInlineImage(element: Element, style: EpubComputedStyle, link: String?) {
+    private fun addInlineImage(
+        element: Element,
+        style: EpubComputedStyle,
+        link: String?,
+        footnote: String?
+    ) {
         val src = element.attr("src").trim()
         if (src.isEmpty()) return
         inlineImages += src
+        /* 🔴 无条件 push（无动作时是空串）：两个列表必须等长，下标才对得上。 */
+        inlineImageClicks += footnote?.let { EpubFootnote.clickOf(it) }.orEmpty()
         appendText(EpubParagraph.INLINE_IMAGE_PLACEHOLDER, style, link)
     }
 
-    private fun addImage(element: Element, style: EpubComputedStyle) {
+    private fun addImage(element: Element, style: EpubComputedStyle, footnote: String? = null) {
         val src = element.attr("src").trim()
         if (src.isEmpty()) return
         // 图片块：上下留白各 0.3em；图注紧随其后时会由图注自己的段前距接管
@@ -528,7 +558,10 @@ class EpubParagraphBuilder(
             className = element.className().ifBlank { null },
             /* P4-1：图片容器也可能有底色（`.duokan-image-gallery{background:#f5f5f5}`），
              * 图集和整页底图就靠它。盒子画在这个图片段的整行范围上。 */
-            box = EpubBox.of(style)
+            box = EpubBox.of(style),
+            /* P4-6：`<p><a href="#fn"><img note.png></a></p>` 这种孤立图标走的是
+             * 独立图片段（没有相邻文字），点击动作同样要带上。 */
+            imageClicks = if (footnote == null) emptyList() else listOf(EpubFootnote.clickOf(footnote))
         )
     }
 
@@ -600,6 +633,7 @@ class EpubParagraphBuilder(
             /* 行内图的 src 必须跟着一起丢：`chars` 已经清空，占位符不在了，
              * 留着 src 会让**下一段**的第一个占位符取到这一段的图（静默错位）。 */
             inlineImages.clear()
+            inlineImageClicks.clear()
             return
         }
 
@@ -714,9 +748,16 @@ class EpubParagraphBuilder(
             floats = floats,
             /* P4-5：行内图。（`toList` 而非直接给引用：`inlineImages` 会被复用清空，
              * 直接把同一个 ArrayList 交出去，段落手里的列表会跟着变空。） */
-            imageSrcs = if (inlineImages.isEmpty()) emptyList() else inlineImages.toList()
+            imageSrcs = if (inlineImages.isEmpty()) emptyList() else inlineImages.toList(),
+            /* P4-6：脚注点击动作，与 [imageSrcs] 等长同序（空串 = 这一张无动作）。 */
+            imageClicks = if (inlineImageClicks.all { it.isEmpty() }) {
+                emptyList()
+            } else {
+                inlineImageClicks.toList()
+            }
         )
         inlineImages.clear()
+        inlineImageClicks.clear()
     }
 
     /**

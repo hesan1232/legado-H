@@ -89,7 +89,19 @@ data class EpubParagraph(
      * - 独立图（`<div><img></div>`、`<figure><img><figcaption>`）走 `IMAGE` 段，独占一行；
      * - **夹在文字中间**的图（`<p>文字<img>文字</p>`）走这里，占据一个字符位随文字断行。
      */
-    val imageSrcs: List<String> = emptyList()
+    val imageSrcs: List<String> = emptyList(),
+    /**
+     * 图片的点击动作（P4-6）：与「本段的图片」一一对应，顺序与 [imageSrcs] 一致。
+     *
+     * 🔴 对 [EpubParaType.IMAGE] 段而言它只可能有一个元素，对应 [imageSrc]；
+     * 对正文段则是与 [imageSrcs] 等长同序，空串表示「这一张没有点击动作」。
+     * 用空串而不是 null：保持与 [imageSrcs] 的下标对位，`getOrNull(i)` 就能用，
+     * 插入 null 会让 `List<String>` 变 `List<String?>` 并传染到落盘编码。
+     *
+     * 目前唯一的取值是脚注（`footnote:注释文字`，见 [EpubFootnote]）；
+     * 书源的行内图点击（`@js:` 之类）走的是另一条通路，这里刻意不混。
+     */
+    val imageClicks: List<String> = emptyList()
 ) {
 
     /** 本段被摘出来单独绘制的前置字符（目前只有首字下沉，按顺序拼接） */

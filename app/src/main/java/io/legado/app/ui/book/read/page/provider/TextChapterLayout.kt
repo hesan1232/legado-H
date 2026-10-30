@@ -1808,7 +1808,15 @@ class TextChapterLayout(
             )
         }
         textLine.addColumn(
-            ImageColumn(start = start, end = start + width, src = src, click = null)
+            /* P4-6：孤立成段的脚注图标（`<p><a href="#fn"><img note.png></a></p>`）也带点击动作。
+             * 正常书里脚注都走行内路径（builder 对脚注锚点强制行内），这条是兜底：
+             * 万一锚点位置特殊走了独立图片段，点了也不该没反应。 */
+            ImageColumn(
+                start = start,
+                end = start + width,
+                src = src,
+                click = para.imageClicks.firstOrNull()?.ifEmpty { null }
+            )
         )
         calcTextLinePosition(textPages, textLine, stringBuilder.length)
         stringBuilder.append(" ") // 与压平路径一致：图片在章节文本里占一个位置
@@ -1873,7 +1881,23 @@ class TextChapterLayout(
              * `addCharToLine` 是「遇到占位符就从队头取一个」，错位会让两张图标互换，
              * 且不会有任何报错。 */
             srcList = if (para.imageSrcs.isEmpty()) null else LinkedList(para.imageSrcs),
-            clickList = null,
+            /* P4-6：脚注点击动作，与 `srcList` 等长同序。空串（无动作）在这里归一成 null ——
+             * `ImageColumn.click` 的语义是「null = 不可点」，用空串也能工作（下游都判
+             * `isNullOrBlank`），但会让「有没有动作」这件事在调试时看不出来。
+             *
+             * 🔴 长度**按 srcList 重新对齐**：坏缓存/手改过的缓存可能让 `C|` 行比 `I|` 少一项，
+             * 直接交给 `addCharToLine` 的队头消费就是「第 2 张图吃到第 1 个脚注」。 */
+            clickList = if (para.imageClicks.isEmpty()) {
+                null
+            } else {
+                val n = para.imageSrcs.size
+                val aligned = if (para.imageClicks.size == n) {
+                    para.imageClicks
+                } else {
+                    List(n) { para.imageClicks.getOrNull(it).orEmpty() }
+                }
+                LinkedList(aligned.map { it.ifEmpty { null } })
+            },
             // START/JUSTIFY 交给默认装配分支（JUSTIFY 走两端对齐，START 走不拉伸）
             alignMode = para.align,
             /* 段距来源必须与 builder 的 `useBookSpacing` 用同一个判据，否则会双重叠加或双双为 0：
@@ -2287,7 +2311,10 @@ class TextChapterLayout(
         val column = when {
             !srcList.isNullOrEmpty() && (char == srcReplaceStr || char == reviewStr) -> {
                 val src = srcList.removeFirst()
-                val click = clickList?.removeFirst()
+                /* 🔴 `removeFirst()` 在空表上抛 NoSuchElementException ——
+                 * `clickList` 来自段落数据（可能被坏缓存截断），不能假设它和 `srcList` 等长。
+                 * 少一个动作只是「这张图不可点」，比整章排版崩掉好得多。 */
+                val click = if (clickList.isNullOrEmpty()) null else clickList.removeFirst()
                 ImageProvider.cacheImage(book, src, ReadBook.bookSource)
                 ImageColumn(
                     start = absStartX + xStart,

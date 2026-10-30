@@ -39,10 +39,11 @@ import java.net.URLEncoder
  * P4-1 新增可选的 `B|` 行（段落盒子）⇒ 版本 `#EPUBP2` → `#EPUBP3`。
  * P4-3 新增可选的 `F|` 行（绕排障碍 / 首字下沉）⇒ 版本 `#EPUBP3` → `#EPUBP4`。
  * P4-5 新增可选的 `I|` 行（行内图 src，与正文占位字符一一对应）⇒ `#EPUBP4` → `#EPUBP5`。
+ * P4-6 新增可选的 `C|` 行（图片点击动作 / 脚注）⇒ `#EPUBP5` → `#EPUBP6`。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP5"
+    const val HEADER = "#EPUBP6"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -74,6 +75,24 @@ object EpubStructuredContent {
      * 拆行反而要额外记先后。
      */
     private const val KIND_INLINE_IMG = "I"
+
+    /**
+     * 图片点击动作行（P4-6），紧跟在 `I|` 行之后，**一段最多一行**。
+     *
+     * 字段：`C|click1|click2|...`，每个 click 单独 URL 编码，与 [EpubParagraph.imageSrcs]
+     * 等长同序；**空位就是一段连续的 `||`**，表示「这一张没有点击动作」。
+     *
+     * 🔴 这一行不能合并进 `I|`：`I|` 已经有稳定格式（一个字段一个 src），
+     * 混进来要改老字段的解析口径。而「等长同序 + 空串占位」这件事，独立一行表达得更直白。
+     *
+     * 🔴 解码时**不能**用 `mapNotNull { it.dec() }`（`I|` 行的写法）：空串会被过滤掉，
+     * 后面所有 click 的下标整体前移，表现为「点第 2 个脚注弹出第 3 个的内容」。
+     * 必须 `map { it.dec().orEmpty() }` 保住空位。
+     *
+     * 目前唯一的载荷是脚注（`footnote:注释文字`，见 [EpubFootnote]）：文字直接编进
+     * click 而不是存 id，理由见 [EpubFootnote] 的类注释（锚点是同文件片段，配对在本章内完成）。
+     */
+    private const val KIND_CLICK = "C"
 
     /** 编码后的第一行之后必须跟一行 `#base=`，用于诊断「缓存是不是按另一个字号算的」 */
     private const val BASE_PREFIX = "#base="
@@ -162,6 +181,14 @@ object EpubStructuredContent {
                 }
                 sb.append('\n')
             }
+            /* P4-6：点击动作（脚注）。空位写成空字段，位置本身就是语义。 */
+            if (paragraph.imageClicks.any { it.isNotEmpty() }) {
+                sb.append(KIND_CLICK)
+                paragraph.imageClicks.forEach { click ->
+                    sb.append('|').append(click.enc())
+                }
+                sb.append('\n')
+            }
         }
         return sb.toString()
     }
@@ -216,7 +243,14 @@ object EpubStructuredContent {
                     .filter { it.isNotEmpty() }
                 i++
             }
-            parseParagraph(fields, text, runs, box, floats, imageSrcs)?.let { result += it }
+            // P4-6：点击动作。🔴 空位必须保留（见 [KIND_CLICK]），不能用 mapNotNull
+            var imageClicks: List<String> = emptyList()
+            if (i < lines.size && lines[i].startsWith("$KIND_CLICK|")) {
+                imageClicks = lines[i].split('|').drop(1).map { it.dec().orEmpty() }
+                i++
+            }
+            parseParagraph(fields, text, runs, box, floats, imageSrcs, imageClicks)
+                ?.let { result += it }
         }
         return result
     }
@@ -227,7 +261,8 @@ object EpubStructuredContent {
         runs: List<EpubRun>,
         box: EpubBox?,
         floats: List<EpubFloat>,
-        imageSrcs: List<String> = emptyList()
+        imageSrcs: List<String> = emptyList(),
+        imageClicks: List<String> = emptyList()
     ): EpubParagraph? {
         // fields[0] == "P"，之后 11 个字段（P2-7 起 15 个）
         if (fields.size < 16) return null
@@ -261,7 +296,8 @@ object EpubStructuredContent {
                 runs = runs,
                 box = box,
                 floats = floats,
-                imageSrcs = imageSrcs
+                imageSrcs = imageSrcs,
+                imageClicks = imageClicks
             )
         }.getOrNull()
     }

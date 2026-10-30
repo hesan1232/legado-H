@@ -1246,4 +1246,5 @@
     <string name="record_http_log">记录 HTTP 请求</string>
     <string name="http_log_disabled">HTTP 记录未开启——请先在本面板菜单勾选「记录 HTTP 请求」</string>
     <string name="no_log">暂无日志</string>
+    <string name="footnote">脚注</string>
 </resources>

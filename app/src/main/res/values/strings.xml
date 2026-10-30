@@ -1354,4 +1354,5 @@
     <string name="record_http_log">Record HTTP requests</string>
     <string name="http_log_disabled">HTTP recording is off — enable "Record HTTP requests" in this panel\'s menu</string>
     <string name="no_log">No log</string>
+    <string name="footnote">Footnote</string>
 </resources>
