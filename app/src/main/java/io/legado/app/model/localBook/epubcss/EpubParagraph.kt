@@ -144,7 +144,37 @@ data class EpubParagraph(
     /** 本段是不是 [containerBox] 覆盖的**最后一段**（决定下边框与下圆角） */
     val containerLast: Boolean = false,
     /**
-     * 内嵌字体文件的本机绝对路径（P4-7）。
+     * 表格列模型（P4-10）：非空 = 这一段是一条**表格行**（`<tr>`）。
+     *
+     * 各格的纯文本顺序拼接成本段的 [text]（**不加任何填充字符**），每一格的
+     * 边界/列宽/对齐记在这里，由排版层按「绝对 x 起点」逐格绘制。
+     *
+     * 🔴 这取代了 P4-7d 的「补全角空格」旧方案：空格进正文会污染 [text]
+     * （字数统计、搜索高亮、TTS 偏移全部多出几个不存在的全角空格），
+     * 而「另一列从哪个 x 开始」本来就是排版层的坐标问题，不该用字符表达。
+     */
+    val cells: List<EpubTableCell> = emptyList(),
+    /**
+     * 图集块（P4-11）：非空 = 这一段是**一整个画廊**。
+     *
+     * 与「23 个 [EpubParaType.IMAGE] 段」的分工：多看把 `div.duokan-image-gallery`
+     * 当**单页块 + 页内横向翻帧**，一帧一屏；逐张出图会变成 23 屏长的竖排长卷
+     * （真机表现：翻 20 多页全是图，且每张图下面各带一段图题）。
+     *
+     * 有了这个字段，排版层只需为它开一页、绘制层画当前帧，帧的切换与圆点全在
+     * 那一页内部完成 —— 逐帧成段的老做法做不到「一帧一屏」。
+     */
+    val gallery: EpubGallery? = null,
+    /**
+     * 音视频块（P4-11）：非空 = 这一段是一个可点击播放的媒体块。
+     *
+     * 多看/EPUB3 的 `<audio>` / `<video>` / `a.duokan-audio` 在压平路径里会被整段
+     * 丢掉（不是已知标签 ⇒ 递归子节点 ⇒ 只剩 `<source>` 里没有正文）——
+     * 用户看到的是「这一页什么都没有」。这里把它变成一个居中的可点块。
+     */
+    val media: EpubMedia? = null,
+    /**
+     * 本段该用哪个内嵌字体文件的本机绝对路径（P4-7）。
      *
      * 来自 `@font-face` + `font-family` 的字体回退匹配，文件在生成结构化数据时
      * 已由 `EpubFontStore` 从 zip 解压到缓存目录 —— 这里存**路径**而不是族名，
@@ -173,6 +203,8 @@ data class EpubParagraph(
 
 
     val isImage: Boolean get() = type == EpubParaType.IMAGE
+    val isGallery: Boolean get() = gallery != null && gallery.frames.isNotEmpty()
+    val isMedia: Boolean get() = media != null
     val isBlank: Boolean get() = text.isBlank() && !isImage
     val isEmptyLine: Boolean get() = type == EpubParaType.HR
 
@@ -199,6 +231,9 @@ data class EpubParagraph(
     /** 本段是否含行内图（排版层据此把 `srcList` 传下去） */
     val hasInlineImage: Boolean get() = imageSrcs.isNotEmpty()
 
+    /** 本段是一条表格行（P4-10）—— 排版层走列模型，不走普通断行 */
+    val isTableRow: Boolean get() = cells.isNotEmpty()
+
     companion object {
         /**
          * 行内图占位字符（U+88AE「袮」）。
@@ -218,6 +253,93 @@ data class EpubParagraph(
         /** 同上，字符形态（逐字符比较用，避免每次都建 String） */
         const val INLINE_IMAGE_PLACEHOLDER_CHAR = '\u88AE'
     }
+}
+
+/**
+ * 表格的一个单元格（P4-10）。
+ *
+ * 只带「排版层无法凭.fragment猜出来」的信息：文本、行内样式、列宽、对齐、字号。
+ * 其余（颜色/加粗）已经在 [runs] 里，跟着 [text] 一起走。
+ *
+ * @param widthPx 该格的列宽 px。**由 builder 在整表范围内取每列最大值后写定**
+ *   —— 排版层逐段排版，看不到同一列的其它行，不可能自己算出列宽。
+ * @param align 本格自身的 `text-align`（`td.role{text-align:center}` 那种）
+ * @param padEndPx 本格之后到下一列之间的留白（不写字），让列之间有点呼吸感
+ */
+data class EpubTableCell(
+    val text: String,
+    /** 行内样式区间，偏移相对**本格的 [text]**（不是整段的 [EpubParagraph.text]） */
+    val runs: List<EpubRun> = emptyList(),
+    val align: EpubParaAlign = EpubParaAlign.START,
+    val widthPx: Float = 0f,
+    val sizeScale: Float = 1f,
+    val padEndPx: Float = 0f
+) {
+    val length: Int get() = text.length
+}
+
+/**
+ * 图集块（P4-11）。
+ *
+ * 来源是多看的 `div.duokan-image-gallery`（Reeden 用 `-reeden-image-gallery`），
+ * 里面一串 `div.duokan-image-gallery-cell`，每格 = 一张图 + 图题 + 图注。
+ *
+ * ## 为什么整体建模，而不是复用「一张图一段」
+ *
+ * 看 `gallery.xhtml` 的真身就明白了（诡秘之主插图版，23 格）：
+ * ```
+ * <div class="duokan-image-gallery gallery-pic">
+ *   <div class="duokan-image-gallery-cell">
+ *     <img src="../Images/00.jpg"/>
+ *     <p class="duokan-image-maintitle">22全途径魔药徽章UI设计</p>
+ *   </div>
+ *   … 另 22 格
+ * </div>
+ * ```
+ * 逐格成段 = 23 张图的竖排长卷：每张都要占满一页（`gallery-cell` 有独占页语义），
+ * 图题被排到下一张图的后面，翻二十多页才走完一处插图集。多看侧是**一帧一屏、
+ * 左右滑动翻帧、下方圆点**，所以这里必须先把「23 帧」作为一个整体收下来。
+ */
+data class EpubGallery(
+    val frames: List<EpubGalleryFrame>
+) {
+
+    val size: Int get() = frames.size
+
+    val isEmpty: Boolean get() = frames.isEmpty()
+}
+
+/**
+ * 画廊里的一帧。
+ *
+ * @param src 图片 href（已按章节所在资源绝对化，与 [EpubParagraph.imageSrc] 同一口径）
+ * @param title `duokan-image-maintitle`，通常在图**下方**显示
+ * @param subtitle `duokan-image-subtitle`，图注，比标题小一号
+ */
+data class EpubGalleryFrame(
+    val src: String,
+    val title: String? = null,
+    val subtitle: String? = null
+)
+
+/**
+ * 音视频块（P4-11）。
+ *
+ * @param kind 音频 / 视频 —— 决定播放器（`MediaPlayer` vs `VideoView`）
+ * @param src 媒体文件 href（已绝对化），运行时由 `EpubMediaFile` 从 zip 解到缓存目录
+ * @param poster `<video poster="…">` 封面图，可空。有就画在块里，没有就只画图标
+ * @param label 给用户看的标题：`title` 属性 → 链接文字 → 文件名
+ */
+data class EpubMedia(
+    val kind: Kind,
+    val src: String,
+    val poster: String? = null,
+    val label: String? = null
+) {
+
+    enum class Kind { AUDIO, VIDEO }
+
+    val isVideo: Boolean get() = kind == Kind.VIDEO
 }
 
 /**
@@ -289,6 +411,12 @@ enum class EpubParaType {
 
     /** 独立图片块 */
     IMAGE,
+
+    /** 图集块（P4-11）：独占一页 + 页内横向翻帧，见 [EpubParagraph.gallery] */
+    GALLERY,
+
+    /** 音视频块（P4-11）：居中可点播放，见 [EpubParagraph.media] */
+    MEDIA,
 
     /** 分隔线（`hr`） */
     HR

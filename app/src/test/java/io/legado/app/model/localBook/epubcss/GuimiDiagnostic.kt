@@ -64,13 +64,23 @@ class GuimiDiagnostic {
                 }
             )
         }
+        if (p.cells.isNotEmpty()) {
+            sb.appendLine(
+                "    cells=" + p.cells.joinToString(" / ") { c ->
+                    "[${c.text} W=${c.widthPx} pad=${c.padEndPx} al=${c.align} sz=${c.sizeScale}]"
+                }
+            )
+        }
         p.fontPath?.let { sb.appendLine("    font=$it") }
     }
 
     private fun fmtBox(b: EpubBox): String =
         "bgC=${b.backgroundColor} bgImg=${b.background.imageHref} repeat=${b.background.repeat} " +
             "size=${b.background.size} pos=(${b.background.position.xPercent},${b.background.position.yPercent}) " +
-            "border=${b.border.color}/${b.border.widthPx} radius=${b.borderRadius} " +
+            "border=${b.border.color}/${b.border.widthPx} " +
+            "borderSides=[L ${b.border.leftWidthPx} T ${b.border.topWidthPx} " +
+            "R ${b.border.rightWidthPx} B ${b.border.bottomWidthPx}] " +
+            "w=${b.widthPx} wPct=${b.widthPercent} radius=${b.borderRadius} " +
             "pad=${b.padding} margin=${b.margin} op=${b.opacity} visible=${b.isVisible} geom=${b.hasGeometry}"
 
     @Test

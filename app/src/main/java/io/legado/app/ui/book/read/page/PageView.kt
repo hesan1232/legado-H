@@ -442,6 +442,17 @@ class PageView(context: Context) : FrameLayout(context) {
         return binding.contentTextView.click(x - imgBgPaddingStart, y - contentTopOffset)
     }
 
+    /* ------------------------- P4-11：图集页（整页元素） ------------------------- */
+
+    /** 本页是不是图集页（一帧一屏、页内横向翻帧） */
+    val isGalleryPage: Boolean get() = binding.contentTextView.isGalleryPage
+
+    /** 图集拖动中：位移交给页面对象，只重绘 */
+    fun galleryDrag(dx: Float) = binding.contentTextView.galleryDrag(dx)
+
+    /** 图集松手：吸附/回弹 */
+    fun gallerySettle() = binding.contentTextView.gallerySettle()
+
     /**
      * 长按事件
      */

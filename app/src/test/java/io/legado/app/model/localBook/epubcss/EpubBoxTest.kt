@@ -24,7 +24,8 @@ class EpubBoxTest {
         padding: EpubEdgeValue = EpubEdgeValue.Zero,
         margin: EpubEdgeValue = EpubEdgeValue.Zero,
         opacity: Float = 1f,
-        color: Int? = null
+        color: Int? = null,
+        width: EpubSizeValue = EpubSizeValue.Auto
     ) = EpubComputedStyle(
         backgroundColor = backgroundColor,
         background = background,
@@ -33,7 +34,8 @@ class EpubBoxTest {
         padding = padding,
         margin = margin,
         opacity = opacity,
-        color = color
+        color = color,
+        width = width
     )
 
     @Test
@@ -209,5 +211,45 @@ class EpubBoxTest {
         val bIndex = lines.indexOfFirst { it.startsWith("B|") }
         assertTrue("必须写了盒子行", bIndex > 0)
         assertEquals("盒子行紧跟在最后一条 R 行之后", rIndices.last() + 1, bIndex)
+    }
+
+    /* ---------------- P4-10：显式宽度与单边边框 ---------------- */
+
+    @Test
+    fun explicitWidth_entersBox() {
+        // 诡秘之主卷首 `h1.volume-title{width:35px}`：不消费它，「小丑」会横排铺满版心，
+        // 多看那种「窄窄一条带边框、一个字一行」的竖标题就完全不见
+        val box = EpubBox.of(style(width = EpubSizeValue.Px(35f)))
+        assertNotNull("宽度本身也是几何，必须留下盒子", box)
+        assertEquals(35f, box!!.widthPx, 0.01f)
+        assertTrue("宽度算几何（要收窄行宽）", box.hasGeometry)
+    }
+
+    @Test
+    fun percentWidth_isCarriedNotFolded() {
+        // 百分比宽度在解析层不知道版心多宽，只能原样带给排版层
+        val box = EpubBox.of(style(width = EpubSizeValue.Percent(0.6f)))
+        assertEquals(0.6f, box!!.widthPercent, 0.001f)
+        assertEquals(0f, box.widthPx, 0.01f)
+    }
+
+    @Test
+    fun oneSidedBorder_keepsOtherSidesZero() {
+        // 凡人修仙传 `p.cr{border-left:…}`：只画左边那条竖线，其余三边一条都不画
+        val box = EpubBox.of(
+            style(
+                border = EpubBorderValue(
+                    color = 0xFF999999.toInt(),
+                    widthPx = 0f,
+                    left = EpubBorderSide(widthPx = 2f, color = 0xFF999999.toInt())
+                )
+            )
+        )
+        assertNotNull(box)
+        assertTrue("单边也要算可见（否则这行根本不进绘制）", box!!.isVisible)
+        assertEquals(2f, box.border.leftWidthPx, 0.01f)
+        assertEquals(0f, box.border.rightWidthPx, 0.01f)
+        assertEquals(0f, box.border.topWidthPx, 0.01f)
+        assertEquals(2f, box.horizontalInsetPx, 0.01f)
     }
 }

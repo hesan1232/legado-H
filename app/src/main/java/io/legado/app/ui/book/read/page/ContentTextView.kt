@@ -30,12 +30,14 @@ import io.legado.app.ui.book.read.page.entities.column.BaseColumn
 import io.legado.app.ui.book.read.page.entities.column.ButtonColumn
 import io.legado.app.ui.book.read.page.entities.column.TextHtmlColumn
 import io.legado.app.ui.book.read.page.entities.column.ImageColumn
+import io.legado.app.ui.book.read.page.entities.column.MediaColumn
 import io.legado.app.ui.book.read.page.entities.column.ReviewColumn
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.read.page.provider.TextPageFactory
 import io.legado.app.ui.widget.dialog.FootnoteDialog
+import io.legado.app.ui.widget.dialog.MediaDialog
 import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.utils.activity
 import io.legado.app.utils.dpToPx
@@ -358,6 +360,12 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
      */
     @Suppress("UNUSED_ANONYMOUS_PARAMETER")
     fun click(x: Float, y: Float): Boolean {
+        /* P4-11：图集页的点击先于一切。
+         *
+         * 图集页是一整页的图 + 圆点，没有可以「点中文字/图片列」的东西：
+         * 落在圆点带上就跳帧，落在图上就进全屏，落在缝隙里**也当已处理**
+         * （否则会掉进九宫格点击动作，用户想点下一帧却翻页了）。 */
+        galleryTap(x, y)?.let { return it }
         val currentTime = System.currentTimeMillis()
         val debounceClick = currentTime - lastClickTime < 300L //300毫秒防抖和双击
         lastClickTime = currentTime
@@ -376,6 +384,19 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
 
                 is ReviewColumn -> {
                     context.toastOnUi("Button Pressed!")
+                    handled = true
+                }
+
+                /* P4-11：音视频块 —— 点开播放器。 */
+                is MediaColumn -> {
+                    activity?.showDialogFragment(
+                        MediaDialog(
+                            src = column.media.src,
+                            isVideo = column.media.isVideo,
+                            label = column.media.label,
+                            poster = column.media.poster
+                        )
+                    )
                     handled = true
                 }
 
@@ -452,6 +473,58 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
             }
         }
         return handled
+    }
+
+    /* ------------------------- P4-11：图集页交互 ------------------------- */
+
+    /**
+     * 当前页是不是图集页。
+     *
+     * 触摸层（[io.legado.app.ui.book.read.page.ReadView]）靠它决定「这次手势归谁」：
+     * 图集页上横打算翻帧，不算翻页。
+     */
+    val isGalleryPage: Boolean get() = textPage.gallery != null
+
+    /**
+     * 图集页单击。
+     *
+     * @return null = 本页不是图集（交给常规点击逻辑）；
+     *   true/false = 已/未处理（**永远是 true**，见 [click] 里的注释）
+     */
+    private fun galleryTap(x: Float, y: Float): Boolean? {
+        val gallery = textPage.gallery ?: return null
+        if (gallery.isOnDots(x, y)) {
+            val index = gallery.dotIndexAt(x)
+            if (index >= 0 && gallery.jumpTo(index)) {
+                invalidate()
+            }
+            return true
+        }
+        if (gallery.isOnImage(x, y)) {
+            gallery.current?.let { frame ->
+                activity?.showDialogFragment(PhotoDialog(frame.src, isBook = true))
+            }
+        }
+        return true
+    }
+
+    /** 图集拖动中：只改位移并重绘（不碰录制器，图集页本来就直画） */
+    fun galleryDrag(dx: Float) {
+        val gallery = textPage.gallery ?: return
+        gallery.dragBy(dx)
+        invalidate()
+    }
+
+    /**
+     * 图集松手：过阈值换帧，否则回弹。
+     *
+     * 🔴 必须 `invalidate()` 而不是 `postInvalidate()`：拖动发生在 UI 线程的
+     * `onTouchEvent` 里，`post` 会让松手那一帧仍然画着旧位移（看起来像「粘手」）。
+     */
+    fun gallerySettle() {
+        val gallery = textPage.gallery ?: return
+        gallery.settle()
+        invalidate()
     }
 
     /**

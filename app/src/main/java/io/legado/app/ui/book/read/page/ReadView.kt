@@ -95,6 +95,15 @@ class ReadView(context: Context, attrs: AttributeSet) :
     private var pressOnTextSelected = false
     private val initialTextPos = TextPos(0, 0, 0)
 
+    /**
+     * 本次手势是不是「图集翻帧」（P4-11）。
+     *
+     * 一旦在 ACTION_DOWN 认领，整个手势都不再交给 `pageDelegate`（翻页动画）——
+     * 否则横拖会一边翻帧一边翻页，两套动画互相盖，观感是「卡住不动」。
+     */
+    private var galleryTouch = false
+    private var galleryStartX = 0f
+
     private val slopSquare by lazy { ViewConfiguration.get(context).scaledTouchSlop }
     private var pageSlopSquare: Int = slopSquare
     var pageSlopSquare2: Int = pageSlopSquare * pageSlopSquare
@@ -190,6 +199,49 @@ class ReadView(context: Context, attrs: AttributeSet) :
         //在多点触控时，事件不走ACTION_DOWN分支而产生的特殊事件处理
         if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_UP) {
             pageDelegate?.onTouch(event)
+        }
+        /* P4-11：图集页的手势归属。
+         *
+         * 判据用「按下那一刻这一页是不是图集页」，而不是「松开时」——
+         * 手势过程中可能翻页（例如拖动触发翻页动画），届时 `curPage` 已经换人，
+         * 拿新页去判会把位移送错对象。
+         *
+         * 单击仍走 `onClick`：圆点跳帧、点图进全屏都在那里（见 `ContentTextView.galleryTap`）。 */
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            /* 🔴 滚动翻页模式下**不认领**：那里一屏是多页拼起来的，
+             * `curPage.isGalleryPage` 说的是「当前页」，与手指落在哪一页无关 ——
+             * 认领了会把整个滚动视图的竖滑全吞掉（表现为「这本书滑不动了」）。
+             * 滚动模式下仍然可以点圆点跳帧（走常规点击路径 [ContentTextView.click]）。 */
+            galleryTouch = !isScroll && curPage.isGalleryPage
+            if (galleryTouch) {
+                galleryStartX = event.x
+                /* 单击判定要用按下点，所以这里得把起点记下来（正常分支在下面
+                 * `setStartPoint` 里做，我们提前返回了，必须自己补一次）。 */
+                setStartPoint(event.x, event.y, false)
+                callBack.screenOffTimerStart()
+                return true
+            }
+        }
+        if (galleryTouch) {
+            when (event.action) {
+                MotionEvent.ACTION_MOVE -> curPage.galleryDrag(event.x - galleryStartX)
+                MotionEvent.ACTION_UP -> {
+                    galleryTouch = false
+                    if (abs(event.x - galleryStartX) < slopSquare) {
+                        callBack.screenOffTimerStart()
+                        if (!curPage.onClick(startX, startY)) {
+                            onSingleTapUp()
+                        }
+                    }
+                    curPage.gallerySettle()
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    galleryTouch = false
+                    curPage.gallerySettle()
+                }
+            }
+            return true
         }
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {

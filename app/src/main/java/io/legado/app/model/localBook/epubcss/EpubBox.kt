@@ -42,7 +42,25 @@ data class EpubBox(
     /** `margin`：盒子外边距，行宽要扣掉两侧 */
     val margin: EpubEdgeValue = EpubEdgeValue.Zero,
     /** 0..1，[Float.NaN] 表示未指定（跟随 1.0） */
-    val opacity: Float = 1f
+    val opacity: Float = 1f,
+    /**
+     * 作者写的**内容宽度**（绝对 px，P4-10）。0 = 未指定（auto，撑满可用宽度）。
+     *
+     * 诡秘之主的卷首 `h1.volume-title{width:35px}` 就是靠这条窄宽度让「小丑」
+     * 一个字一行竖着排 —— 不消费它，两字满满当当横排铺满版心，多看那种
+     * 「窄窄一条带边框的白底竖标题」完全不见。
+     *
+     * 🔴 CSS 默认 `box-sizing: content-box`：`width` 是**内容**宽，
+     * 盒子总宽 = 它 + 左右 padding + 左右边框。排版层必须按这个口径扣。
+     */
+    val widthPx: Float = 0f,
+    /**
+     * 作者写的宽度占可用宽度的比例（0..1，P4-10）。0 = 未指定。
+     *
+     * 百分比宽度没办法在解析层折成 px（那时还不知道版心多宽），只能原样落盘，
+     * 由排版层按当前可用宽度换算。祖先链的累乘在 builder 里完成（同图片宽度）。
+     */
+    val widthPercent: Float = 0f
 ) {
 
     /**
@@ -58,7 +76,7 @@ data class EpubBox(
     val isVisible: Boolean
         get() = backgroundColor != null ||
             !background.imageHref.isNullOrEmpty() ||
-            border.widthPx > 0f
+            border.hasAnySide
 
     /**
      * 有没有需要排版层配合的几何。
@@ -67,28 +85,31 @@ data class EpubBox(
      * 垂直方向已经由 [EpubParagraph.spaceBeforeEm] / [spaceAfterEm] 消费掉了
      * （见 `EpubParagraphBuilder` 用 `margin.topPx / paraFontSize` 算段距）。
      * 这里再算一遍垂直就是双重计入，段落间距会翻倍。
+     *
+     * P4-10：显式宽度也算几何 —— `width:35px` 虽然不画东西，但必须收窄行宽。
      */
     val hasGeometry: Boolean
         get() = padding.horizontalPx > 0f || margin.horizontalPx > 0f ||
-            border.widthPx > 0f
+            border.hasAnySide || widthPx > 0f || widthPercent > 0f
 
     /**
-     * 水平方向总共吃掉多少可用宽度（margin + padding + 边框两侧）。
+     * 水平方向总共吃掉多少可用宽度（margin + padding + 左右边框）。
      *
      * 与 [verticalInsetPx] 的不对称是刻意的，见 [hasGeometry]。
      */
     val horizontalInsetPx: Float
-        get() = margin.horizontalPx + padding.horizontalPx + border.widthPx * 2f
+        get() = margin.horizontalPx + padding.horizontalPx +
+            border.leftWidthPx + border.rightWidthPx
 
     /**
-     * 垂直方向吃掉多少高度 —— **只含 border**。
+     * 垂直方向吃掉多少高度 —— **只含上下边框**。
      *
      * margin 已折进段距；padding 垂直部分在 builder 里同样折进段距
      * （那里拿得到 `paraFontSize` 才能换算 em）。所以这里剩下的是纯边框宽度，
      * 它不属于「段距」而属于「盒子本身高出来的那一点」。
      */
     val verticalInsetPx: Float
-        get() = border.widthPx * 2f
+        get() = border.topWidthPx + border.bottomWidthPx
 
     companion object {
         val Empty = EpubBox()
@@ -103,18 +124,42 @@ data class EpubBox(
         fun of(
             style: EpubComputedStyle,
             scale: Float = 1f,
-            borderColorOf: (EpubComputedStyle) -> Int? = { it.color }
+            borderColorOf: (EpubComputedStyle) -> Int? = { it.color },
+            /**
+             * 作者写的百分比宽度（0..1，P4-10）。
+             *
+             * 解析层不知道版心多宽，百分比只能原样带出来给排版层换算；
+             * 这里的入参已经是「祖先链累乘」之后的结果（同图片宽度的算法）。
+             * 0 = 没写百分比宽度。
+             */
+            widthPercent: Float = 0f
         ): EpubBox? {
             val border = style.border
-            val borderVisible = border.widthPx > 0f
+            val borderVisible = border.hasAnySide
             /* CSS 只写 `border-width` 不写颜色时，浏览器用**文字色**画边框
              * （`border-color` 初始值就是 `currentColor`）。这里补同一条规则，
-             * 否则 `border: 1px solid` 这种写法会退化成「看不出有边框」。 */
-            val borderValue = if (borderVisible && border.color == null) {
-                EpubBorderValue(borderColorOf(style) ?: 0xFF000000.toInt(), border.widthPx)
-            } else {
+             * 否则 `border: 1px solid` 这种写法会退化成「看不出有边框」。
+             * P4-10：单边也要跟着回退 —— `border-left:2px` 没有单独色时用文字色。 */
+            val borderValue = if (!borderVisible) {
                 border
+            } else {
+                val fallback = border.color ?: borderColorOf(style) ?: 0xFF000000.toInt()
+                EpubBorderValue(
+                    color = fallback,
+                    widthPx = border.widthPx,
+                    left = border.left?.copy(color = border.left.color ?: fallback),
+                    top = border.top?.copy(color = border.top.color ?: fallback),
+                    right = border.right?.copy(color = border.right.color ?: fallback),
+                    bottom = border.bottom?.copy(color = border.bottom.color ?: fallback)
+                )
             }
+            // P4-10：显式宽度。百分比已经按祖先链累乘过；px 按 sizeScale 缩放。
+            val boxWidthPx = (style.width as? EpubSizeValue.Px)?.value?.times(scale) ?: 0f
+            /* 调用方没给百分比（直接 new 盒子 / 单测）时退回自身声明的那一份 ——
+             * 否则 `EpubBox.of` 单独用起来会把 `width:60%` 静默吃掉。 */
+            val boxWidthPercent = widthPercent.takeIf { it > 0f }
+                ?: (style.width as? EpubSizeValue.Percent)?.value
+                ?: 0f
             val background = style.background
             val hasImage = !background.imageHref.isNullOrEmpty()
             val box = EpubBox(
@@ -127,7 +172,9 @@ data class EpubBox(
                  * 的 padding 是按缩放后的字号算的，builder 传进来的 scale 就是它。 */
                 padding = style.padding.scaled(scale),
                 margin = style.margin.scaled(scale),
-                opacity = style.opacity.coerceIn(0f, 1f)
+                opacity = style.opacity.coerceIn(0f, 1f),
+                widthPx = boxWidthPx.coerceAtLeast(0f),
+                widthPercent = boxWidthPercent.coerceIn(0f, 1f)
             )
             return if (box.isVisible || box.hasGeometry) box else null
         }

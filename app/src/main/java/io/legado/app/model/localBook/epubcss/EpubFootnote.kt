@@ -33,9 +33,12 @@ import org.jsoup.nodes.Element
  *
  * - **跨文件锚点**（`href="notes.xhtml#id"`）：查不到内容就不加 click，
  *   退化成「看得见、点不动」，与改造前行为一致，不会出错。
- * - **章尾内容不删**：与 Reeden 同策略（"Keep footnote text at the end of the
- *   chapter; tapping a note marker still shows the popup"）。删掉会破坏字符守恒，
- *   而「翻到章尾能读到注释」本身就是有用的。
+ * - **章尾内容按多看语义隐藏**（P4-10 改口径）：多看/掌上书苑的 `ol.duokan-footnote-content`
+ *   是给「点小喇叭弹出」用的数据源，正文里不显示那一排注释。此前与 Reeden 同策略
+ *   保留在章尾，真机上就是「正文末尾突然多出一段『注释 1 …』」—— 用户反馈要求与多看一致。
+ *
+ *   🔴 **必须在 [collectTexts] 之后**再 [stripContent]：摘掉节点后锚点就查不到文字了，
+ *   `click` 弹层会变成空白。顺序错了不会崩，只会「点了没反应」——最难查的那种。
  */
 object EpubFootnote {
 
@@ -58,6 +61,30 @@ object EpubFootnote {
     /** 从 click 里取回注释文字；不是脚注动作时返回 null */
     fun textOfClick(click: String?): String? =
         if (isFootnoteClick(click)) click!!.substring(CLICK_PREFIX.length) else null
+
+    /**
+     * P4-10：把章尾脚注正文从 DOM 里摘掉（多看语义：正文只留标记，点开才弹）。
+     *
+     * 两条路都要走：
+     * 1. **容器整块删** —— `ol.duokan-footnote-content` 是最常见的形态，
+     *    整块删比逐条删快，也不会留下空的 `<ol>` 在页面上占一行；
+     * 2. **散落条目** —— 有些书把每条注释做成带 `epub:type="footnote"` 的独立 `<aside>`，
+     *    没有共同容器，只能按条目特征逐个删。
+     *
+     * 🔴 调用顺序：[collectTexts] 在前、本方法在后。反了会让锚点查不到注释文字，
+     * 点小喇叭弹出空白（不崩、不报错，只是「点了没反应」）。
+     */
+    fun stripContent(root: Element) {
+        root.select(".duokan-footnote-content, .epub-footnotes, .footnotes").remove()
+        val loose = root.getAllElements().filter { el ->
+            el !== root && (
+                el.attr("epub:type").equals("footnote", ignoreCase = true) ||
+                    el.hasClass("duokan-footnote-item") ||
+                    el.hasClass("epub-footnote")
+                )
+        }
+        loose.forEach { it.remove() }
+    }
 
     /**
      * 扫出本章的「内容 id → 注释文字」表。

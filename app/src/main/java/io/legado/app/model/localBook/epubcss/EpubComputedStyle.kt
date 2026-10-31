@@ -174,10 +174,61 @@ data class EpubEdgeValue(
     }
 }
 
+/**
+ * 边框的**单边**（P4-10）。
+ *
+ * `border-left: 2px solid gray` 这种写法在中文精排书里极常见 —— 凡人修仙传的
+ * 引用段 `p.cr{border-left:…}` 就是靠一条左侧竖线表达「这是信札/题记」。
+ * 旧模型只有「四边同宽」，单边声明要么被忽略（宣言里有的一侧和没有的一侧分不开），
+ * 真机表现就是「那条竖线的位置空了一块」。
+ */
+data class EpubBorderSide(
+    val widthPx: Float = 0f,
+    val color: Int? = null
+) {
+    companion object {
+        val None = EpubBorderSide()
+    }
+}
+
+/**
+ * 四边边框。
+ *
+ * [color] / [widthPx] 是**统一值**（`border: 1px solid` 展开后就是这个）；
+ * [left]/[top]/[right]/[bottom] 只在作者**显式**写了某一侧时才非 null，
+ * 语义是「这一侧说了算」，没写的回退到统一值。
+ *
+ * 🔴 为什么是「Nullable 覆盖」而不是「四个必填字段」：绝大多数元素四边一致，
+ * 四份重复字段会让 `equals`/落盘/`generateFixtures` 到处出现同值拷贝，
+ * 而 null 天然表达「作者没单独声明」。
+ */
 data class EpubBorderValue(
     val color: Int? = null,
-    val widthPx: Float = 0f
+    val widthPx: Float = 0f,
+    /** 左边（P4-10）；null = 跟随 [widthPx] / [color] */
+    val left: EpubBorderSide? = null,
+    val top: EpubBorderSide? = null,
+    val right: EpubBorderSide? = null,
+    val bottom: EpubBorderSide? = null
 ) {
+    val leftWidthPx: Float get() = left?.widthPx ?: widthPx
+    val topWidthPx: Float get() = top?.widthPx ?: widthPx
+    val rightWidthPx: Float get() = right?.widthPx ?: widthPx
+    val bottomWidthPx: Float get() = bottom?.widthPx ?: widthPx
+
+    val leftColor: Int? get() = left?.color ?: color
+    val topColor: Int? get() = top?.color ?: color
+    val rightColor: Int? get() = right?.color ?: color
+    val bottomColor: Int? get() = bottom?.color ?: color
+
+    /** 四边里有任何一条可见吗（用于「有没有边框」的短路判断） */
+    val hasAnySide: Boolean
+        get() = widthPx > 0f ||
+            left?.widthPx ?: 0f > 0f ||
+            top?.widthPx ?: 0f > 0f ||
+            right?.widthPx ?: 0f > 0f ||
+            bottom?.widthPx ?: 0f > 0f
+
     companion object {
         val None = EpubBorderValue()
     }

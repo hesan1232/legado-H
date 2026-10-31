@@ -80,10 +80,18 @@ class StructuredChapter(
  *    背景静默消失，且因为能 decode 成功而**不会重新生成** —— 正是最难查的那种。）
  * P4-8 `P|` 行尾部追加 `lineHeightEm` 字段 ⇒ `#EPUBP9` → `#EPUBP10`。
  *   （追加在尾部而不是插中间：老字段的下标一个都不动，解析按 `size > 16` 容错。）
+ * P4-10 `B|`/`K|` 行尾部追加 `widthPx|widthPercent` 与四边边框字段 ⇒ `#EPUBP10` → `#EPUBP11`。
+ *   （同样是**追加**：宽度不消费 ⇒ 窄标题撑满版心；单边边框不消费 ⇒
+ *   `p.cr{border-left:…}` 那种引用竖线整段丢失 —— 两者都静默，必须升版让缓存重算。）
+ * P4-11 新增可选的 `GAL|`（图集帧，一段多行）与 `MED|`（音视频块，一段一行）
+ *   ⇒ `#EPUBP11` → `#EPUBP12`。
+ *   （不升版的后果最典型：老缓存里图集被拆成 23 个图片段，新代码看到的是
+ *   「23 张图各占一页」，**不会**去猜「它们本来是一个画廊」—— 而且能 decode 成功，
+ *    于是永远不重算。）
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP10"
+    const val HEADER = "#EPUBP12"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -159,6 +167,13 @@ object EpubStructuredContent {
      */
     private const val KIND_PAGE_BG = "PGB"
 
+    /** 单元格式（P4-10），紧跟 `I|`/`C|` 行之后，**一段最多一行**：
+     * `TB|start0|end0|widthPx|padEndPx|align|sizeScale|…下一格…`（一格 6 个字段） */
+    private const val KIND_TABLE = "TB"
+
+    /** 单元格内的行内样式（P4-10），`TR|cellStart|runStart|runEnd|…`（余下字段同 `R|`） */
+    private const val KIND_CELL_RUN = "TR"
+
     /**
      * 内嵌字体行（P4-7b），**一段最多一行**，只在该段有内嵌字体时出现。
      *
@@ -167,6 +182,24 @@ object EpubStructuredContent {
      * 存路径而不是族名：绘制阶段既拿不到 zip 也拿不到 CSS，只有这里落的字符串可信。
      */
     private const val KIND_FONT = "FN"
+
+    /**
+     * 图集帧行（P4-11），**一段多行**，顺序即帧序。
+     *
+     * 字段：`GAL|src|title|subtitle`（三者都 URL 编码）。
+     *
+     * 为什么一帧一行而不是塞进 `P|` 行：23 帧的 `|` 串会有 70 多个字段，
+     * 一个 `src` 里混进 `|`（转义漏了）就会让后面所有帧错位；一帧一行时坏数据
+     * 只丢那一帧，其余照常显示。
+     */
+    private const val KIND_GALLERY = "GAL"
+
+    /**
+     * 音视频行（P4-11），**一段最多一行**。
+     *
+     * 字段：`MED|kind|src|poster|label`
+     */
+    private const val KIND_MEDIA = "MED"
 
     /** 编码后的第一行之后必须跟一行 `#base=`，用于诊断「缓存是不是按另一个字号算的」 */
     private const val BASE_PREFIX = "#base="
@@ -274,9 +307,60 @@ object EpubStructuredContent {
                 }
                 sb.append('\n')
             }
+            /* P4-10：表格列模型。一行 `TB|`（每格 6 字段）+ 若干 `TR|`（格内行内样式）。 */
+            if (paragraph.cells.isNotEmpty()) {
+                sb.append(KIND_TABLE)
+                var cursor = 0
+                paragraph.cells.forEach { cell ->
+                    sb.append('|').append(cursor)
+                        .append('|').append(cell.widthPx.num())
+                        .append('|').append(cell.padEndPx.num())
+                        .append('|').append(cell.align.name)
+                        .append('|').append(cell.sizeScale.num())
+                        .append('|').append(cell.text.length)
+                    cursor += cell.text.length
+                }
+                sb.append('\n')
+                /* 格内行内样式，区间相对**本格**起点。多数表格一格一整段同样式 ⇒
+                 * 通常一行 `TR|` 都不写，与 `R|` 行一样走「有才写」。 */
+                var cellOffset = 0
+                paragraph.cells.forEach { cell ->
+                    cell.runs.forEach { run ->
+                        sb.append(KIND_CELL_RUN).append('|')
+                            .append(cellOffset).append('|')
+                            .append(run.start).append('|')
+                            .append(run.end).append('|')
+                            .append(if (run.bold) '1' else '0').append('|')
+                            .append(if (run.italic) '1' else '0').append('|')
+                            .append(run.sizeScale.num()).append('|')
+                            .append(run.color?.toString().orEmpty()).append('|')
+                            .append(if (run.underline) '1' else '0').append('|')
+                            .append(run.link.enc())
+                            .append('\n')
+                    }
+                    cellOffset += cell.text.length
+                }
+            }
             /* P4-7b：内嵌字体。 */
             paragraph.fontPath?.takeIf { it.isNotBlank() }?.let { path ->
                 sb.append(KIND_FONT).append('|').append(path.enc()).append('\n')
+            }
+            /* P4-11：图集帧（一帧一行，顺序即帧序）。 */
+            paragraph.gallery?.frames?.forEach { frame ->
+                sb.append(KIND_GALLERY).append('|')
+                    .append(frame.src.enc()).append('|')
+                    .append(frame.title.enc()).append('|')
+                    .append(frame.subtitle.enc())
+                    .append('\n')
+            }
+            /* P4-11：音视频块。 */
+            paragraph.media?.let { media ->
+                sb.append(KIND_MEDIA).append('|')
+                    .append(media.kind.name).append('|')
+                    .append(media.src.enc()).append('|')
+                    .append(media.poster.enc()).append('|')
+                    .append(media.label.enc())
+                    .append('\n')
             }
         }
         return sb.toString()
@@ -307,6 +391,17 @@ object EpubStructuredContent {
         .append(box.margin.rightPx.num()).append('|')
         .append(box.margin.bottomPx.num()).append('|')
         .append(box.opacity.num())
+        // P4-10：显式宽度与四边边框。追加在尾部 —— 老字段下标一个都不动。
+        .append('|').append(box.widthPx.num())
+        .append('|').append(box.widthPercent.num())
+        .append('|').append(box.border.left?.widthPx?.num().orEmpty())
+        .append('|').append(box.border.left?.color?.toString().orEmpty())
+        .append('|').append(box.border.top?.widthPx?.num().orEmpty())
+        .append('|').append(box.border.top?.color?.toString().orEmpty())
+        .append('|').append(box.border.right?.widthPx?.num().orEmpty())
+        .append('|').append(box.border.right?.color?.toString().orEmpty())
+        .append('|').append(box.border.bottom?.widthPx?.num().orEmpty())
+        .append('|').append(box.border.bottom?.color?.toString().orEmpty())
         .toString()
 
     /**
@@ -387,15 +482,52 @@ object EpubStructuredContent {
                 imageClicks = lines[i].split('|').drop(1).map { it.dec().orEmpty() }
                 i++
             }
+            /* P4-10：表格列模型。`TB|` 一行 + 若干 `TR|`（格内行内样式）。
+             * 位置在 `C|` 之后、`FN|` 之前 —— 与 encode 的顺序严格一致。 */
+            var cells: List<EpubTableCell> = emptyList()
+            if (i < lines.size && lines[i].startsWith("$KIND_TABLE|")) {
+                val parsed = parseCells(lines[i], text)
+                i++
+                /* `TR|cellStart|runStart|runEnd|…`：按「格起点」分桶，
+                 * 挑一个 doing：同一个格的多条 run 必须按出现顺序保持有序，
+                 * HashMap + ArrayList 天然保序。 */
+                val runsByCell = HashMap<Int, ArrayList<EpubRun>>()
+                while (i < lines.size && lines[i].startsWith("$KIND_CELL_RUN|")) {
+                    parseCellRun(lines[i])?.let { (cellStart, run) ->
+                        runsByCell.getOrPut(cellStart) { ArrayList() } += run
+                    }
+                    i++
+                }
+                cells = parsed.map { (start, cell) ->
+                    runsByCell[start]?.let { cell.copy(runs = it) } ?: cell
+                }
+            }
             // P4-7b：内嵌字体
             var fontPath: String? = null
             if (i < lines.size && lines[i].startsWith("$KIND_FONT|")) {
                 fontPath = lines[i].substringAfter('|').dec()
                 i++
             }
+            /* P4-11：图集帧（一帧一行）。位置在 `FN|` 之后 —— 与 encode 严格一致。 */
+            var gallery: EpubGallery? = null
+            if (i < lines.size && lines[i].startsWith("$KIND_GALLERY|")) {
+                val frames = ArrayList<EpubGalleryFrame>()
+                while (i < lines.size && lines[i].startsWith("$KIND_GALLERY|")) {
+                    parseGalleryFrame(lines[i])?.let { frames += it }
+                    i++
+                }
+                if (frames.isNotEmpty()) gallery = EpubGallery(frames)
+            }
+            // P4-11：音视频块
+            var media: EpubMedia? = null
+            if (i < lines.size && lines[i].startsWith("$KIND_MEDIA|")) {
+                media = parseMedia(lines[i])
+                i++
+            }
             parseParagraph(
                 fields, text, runs, box, floats, imageSrcs, imageClicks,
-                containerBox, containerFirst, containerLast, fontPath
+                containerBox, containerFirst, containerLast, fontPath, cells,
+                gallery, media
             )?.let { result += it }
         }
         return StructuredChapter(result, pageBackground)
@@ -412,7 +544,13 @@ object EpubStructuredContent {
         containerBox: EpubBox? = null,
         containerFirst: Boolean = false,
         containerLast: Boolean = false,
-        fontPath: String? = null
+        fontPath: String? = null,
+        /** P4-10：表格列模型。空 = 普通段落；非空 ⇒ 这一段是一条表格行 */
+        cells: List<EpubTableCell> = emptyList(),
+        /** P4-11：图集（独占页 + 页内翻帧） */
+        gallery: EpubGallery? = null,
+        /** P4-11：音视频块 */
+        media: EpubMedia? = null
     ): EpubParagraph? {
         // fields[0] == "P"，之后 11 个字段（P2-7 起 15 个）
         if (fields.size < 16) return null
@@ -457,9 +595,45 @@ object EpubStructuredContent {
                 containerBox = containerBox,
                 containerFirst = containerFirst,
                 containerLast = containerLast,
-                fontPath = fontPath
+                fontPath = fontPath,
+                // P4-10：表格列模型
+                cells = cells,
+                // P4-11：图集 / 音视频
+                gallery = gallery,
+                media = media
             )
         }.getOrNull()
+    }
+
+    /** P4-11：`GAL|src|title|subtitle` → 一帧。坏数据返回 null（丢一帧，不丢整段） */
+    private fun parseGalleryFrame(line: String): EpubGalleryFrame? {
+        val f = line.split('|')
+        if (f.size < 2) return null
+        val src = f[1].dec()?.takeIf { it.isNotEmpty() } ?: return null
+        return EpubGalleryFrame(
+            src = src,
+            title = f.getOrNull(2)?.dec()?.takeIf { it.isNotEmpty() },
+            subtitle = f.getOrNull(3)?.dec()?.takeIf { it.isNotEmpty() }
+        )
+    }
+
+    /**
+     * P4-11：`MED|kind|src|poster|label` → 音视频块。
+     *
+     * `kind` 认不出时**按音频**处理：音频播放器对 mp4 只是没有画面（不会崩），
+     * 而视频播放器去开一个 mp3 会黑屏 + 报错，观感更差。
+     */
+    private fun parseMedia(line: String): EpubMedia? {
+        val f = line.split('|')
+        if (f.size < 3) return null
+        val src = f[2].dec()?.takeIf { it.isNotEmpty() } ?: return null
+        return EpubMedia(
+            kind = runCatching { EpubMedia.Kind.valueOf(f[1]) }
+                .getOrDefault(EpubMedia.Kind.AUDIO),
+            src = src,
+            poster = f.getOrNull(3)?.dec()?.takeIf { it.isNotEmpty() },
+            label = f.getOrNull(4)?.dec()?.takeIf { it.isNotEmpty() }
+        )
     }
 
     /**
@@ -511,7 +685,13 @@ object EpubStructuredContent {
                 ),
                 border = EpubBorderValue(
                     color = f[9 + offset].toIntOrNull(),
-                    widthPx = f[10 + offset].toFloatOrNull() ?: 0f
+                    widthPx = f[10 + offset].toFloatOrNull() ?: 0f,
+                    /* P4-10：单边宽/色。字段存在且有值才算「作者单独声明过」——
+                     * `f[26]` 为空串（没写左边）保留为 null，不要臆造成 0px。 */
+                    left = parseBorderSide(f, 26 + offset),
+                    top = parseBorderSide(f, 28 + offset),
+                    right = parseBorderSide(f, 30 + offset),
+                    bottom = parseBorderSide(f, 32 + offset)
                 ),
                 borderRadius = EpubBorderRadius(
                     topLeftPx = f[11 + offset].toFloatOrNull() ?: 0f,
@@ -531,9 +711,78 @@ object EpubStructuredContent {
                     rightPx = f[21 + offset].toFloatOrNull() ?: 0f,
                     bottomPx = f[22 + offset].toFloatOrNull() ?: 0f
                 ),
-                opacity = f[23 + offset].toFloatOrNull() ?: 1f
+                opacity = f[23 + offset].toFloatOrNull() ?: 1f,
+                /* P4-10：追加字段。宽容读法 —— 老缓存（P10 及更早）没有这几项，
+                 * 取不到就当「作者没写」，而不是把整段盒子作废。 */
+                widthPx = f.getOrNull(24 + offset)?.toFloatOrNull() ?: 0f,
+                widthPercent = f.getOrNull(25 + offset)?.toFloatOrNull() ?: 0f
             )
         }.getOrNull()
+    }
+
+    /**
+     * P4-10：解析 `TB|` 行 → 若干单元格。
+     *
+     * 每格 6 个字段：`start|widthPx|padEndPx|align|sizeScale|len`。
+     * 文本不从 `TB` 行取 —— 它在段落正文行里，`start/len` 只是下标。
+     * 坏数据（越界下标）直接丢这一格：少一格还能接着排，整段变成 null 才是丢内容。
+     */
+    private fun parseCells(line: String, text: String): List<Pair<Int, EpubTableCell>> {
+        val f = line.split('|')
+        val out = ArrayList<Pair<Int, EpubTableCell>>(4)
+        var k = 1
+        while (k + 5 < f.size) {
+            val start = f[k].toIntOrNull() ?: break
+            val widthPx = f[k + 1].toFloatOrNull() ?: break
+            val padEndPx = f[k + 2].toFloatOrNull() ?: break
+            val align = runCatching { EpubParaAlign.valueOf(f[k + 3]) }
+                .getOrDefault(EpubParaAlign.START)
+            val sizeScale = f[k + 4].toFloatOrNull() ?: break
+            val len = f[k + 5].toIntOrNull() ?: break
+            if (start >= 0 && len > 0 && start + len <= text.length) {
+                out += start to EpubTableCell(
+                    text = text.substring(start, start + len),
+                    align = align,
+                    widthPx = widthPx,
+                    sizeScale = sizeScale,
+                    padEndPx = padEndPx
+                )
+            }
+            k += 6
+        }
+        return out
+    }
+
+    /** P4-10：`TR|cellStart|runStart|runEnd|bold|italic|sizeScale|color|underline|link` */
+    private fun parseCellRun(line: String): Pair<Int, EpubRun>? {
+        val f = line.split('|')
+        if (f.size < 10) return null
+        val cellStart = f[1].toIntOrNull() ?: return null
+        val start = f[2].toIntOrNull() ?: return null
+        val end = f[3].toIntOrNull() ?: return null
+        if (start !in 0 until end) return null
+        return cellStart to EpubRun(
+            start = start,
+            end = end,
+            bold = f[4] == "1",
+            italic = f[5] == "1",
+            sizeScale = f[6].toFloatOrNull() ?: 1f,
+            color = f[7].toIntOrNull(),
+            underline = f[8] == "1",
+            link = f[9].dec()?.takeIf { it.isNotEmpty() }
+        )
+    }
+
+    /**
+     * P4-10：读一条边框边（`width|color` 两连字段）。
+     *
+     * @return null = 这一侧没有单独声明（跟随统一值），**不是**「宽度为 0」——
+     * 两者的语义刚好相反：`parseBox` 收到 null 会回退到 [EpubBorderValue.widthPx]。
+     */
+    private fun parseBorderSide(f: List<String>, at: Int): EpubBorderSide? {
+        if (f.size <= at) return null
+        val width = f[at].toFloatOrNull() ?: return null
+        return EpubBorderSide(widthPx = width, color = f.getOrNull(at + 1)?.toIntOrNull())
     }
 
     /**

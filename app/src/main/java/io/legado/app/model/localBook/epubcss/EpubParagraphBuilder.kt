@@ -210,6 +210,9 @@ class EpubParagraphBuilder(
         /* P4-6：脚注内容表必须先于 walk 建好 —— 锚点（`<a href="#id">`）在读到时
          * 就要能立刻查出注释文字，而内容列表通常在章尾，walk 到那里时正文早已排完。 */
         footnoteTexts = EpubFootnote.collectTexts(root)
+        /* P4-10：摘掉章尾脚注正文（多看语义）。**必须在 collectTexts 之后**：
+         * 反了会让锚点查不到注释文字，点击弹出空白 —— 不崩不报错，只是「点了没反应」。 */
+        EpubFootnote.stripContent(root)
 
         val rules = computer.collectRules(root, baseHref)
         firstLetterRules = rules.filter { it.firstLetter }
@@ -289,6 +292,39 @@ class EpubParagraphBuilder(
         if (style.isHidden) return
 
         val tag = element.normalName()
+        /* P4-11：图集与音视频是**块级语义**，必须在普通标签分派之前拦下来 ——
+         * 否则图集会被拆成「图片段 + 图题段」逐帧排成长卷（23 帧 = 23 屏），
+         * 播放控件则整段消失（`<audio>` 落到「未知标签 ⇒ 递归子节点」，
+         * 子节点只有 `<source>`，没有任何正文可收）。
+         *
+         * 两者都**不递归子节点**：图题/图注已经搬进 [EpubGalleryFrame]，
+         * 再往下走会把它们当成正文追加一遍。 */
+        EpubGalleryParser.of(element)?.let { gallery ->
+            flush()
+            result += EpubParagraph(
+                type = EpubParaType.GALLERY,
+                text = "",
+                align = EpubParaAlign.CENTER,
+                /* 图集本身的段距给 0：它独占整页，上下留白由页面几何决定，
+                 * 再加 0.3em 会让图被挤出可见区。 */
+                gallery = gallery,
+                className = element.className().ifBlank { null }
+            )
+            return
+        }
+        EpubMediaParser.of(element, baseHref)?.let { media ->
+            flush()
+            result += EpubParagraph(
+                type = EpubParaType.MEDIA,
+                text = "",
+                align = EpubParaAlign.CENTER,
+                spaceBeforeEm = 0.3f,
+                spaceAfterEm = 0.3f,
+                media = media,
+                className = element.className().ifBlank { null }
+            )
+            return
+        }
         when (tag) {
             // 这些标签里的东西不是正文，且 `getBody` 只删了 script/style，保险起见再挡一次
             "script", "style", "title", "head", "link", "meta" -> return
@@ -360,7 +396,8 @@ class EpubParagraphBuilder(
             "table" -> {
                 if (inTableCell) return // 嵌套表格按普通块走，避免递归把行拼错
                 flush()
-                val tableBox = EpubBox.of(style)?.takeIf { it.isVisible }
+                val tableBox = EpubBox.of(style, widthPercent = boxWidthPercent(style))
+                    ?.takeIf { it.isVisible }
                 val start = result.size
                 stack.addLast(
                     BlockCtx(
@@ -446,7 +483,8 @@ class EpubParagraphBuilder(
              * 表现为正文每一段下面都糊着一张底图 —— 比不画还糟。 */
             if (element !== rootElement) {
                 containerStart = result.size
-                containerBox = EpubBox.of(style)?.takeIf { it.isVisible }
+                containerBox = EpubBox.of(style, widthPercent = boxWidthPercent(style))
+                    ?.takeIf { it.isVisible }
             }
             stack.addLast(
                 BlockCtx(
@@ -493,6 +531,28 @@ class EpubParagraphBuilder(
      * 行内图/注音的情况极少，而「先走一遍再走一遍」会让 `compute` 调用次数翻倍
      * （一章上千节点时这是可见的开销）。空格补齐只是观感修正，差一两个字符无妨。
      */
+    /**
+     * 表格 → 若干「一行一段」的段落，**带列模型**（P4-10）。
+     *
+     * 三步：
+     * 1. 逐行走一遍 DOM，把每个 `<td>/<th>` 渲染成 [EpubTableCell]（文本 + 行内样式 + 宽度）；
+     * 2. 按列取「指定宽度 vs 内容估宽」的最大值，得到每列的最终宽度；
+     * 3. 把一行的各格文本顺序拼成一个段落（**不插任何填充字符**）。
+     *
+     * ## 为什么不再补全角空格（P4-7d 的旧方案）
+     *
+     * 补的空格会进 `EpubParagraph.text`，于是字数统计、搜索高亮、TTS 偏移
+     * 全部多出几个正文里不存在的字符 —— 违反字符守恒。而「下一列从哪个 x 开始」
+     * 是排版坐标，本来就该由排版层回答。
+     *
+     * ## 单元格重入
+     *
+     * [renderCell] 借用 builder 自己的累积缓冲（`chars` / `charStyles`），
+     * 走完一个 `<td>` 再把这段承载能力原样回滚 —— 这样表里的 `<b>`/`<a>`/`<br>`
+     * 与正文走完全同一条样式链路，不需要另写一份行内遍历。
+     *
+     * 不处理：`colspan`/`rowspan`、单元格边框、嵌套表格（按普通块退化）。
+     */
     private fun walkTable(table: Element, tableStyle: EpubComputedStyle) {
         val rows = table.select("tr").filter { row ->
             // 只取本表的行：嵌套表格的行归属于它自己的 `<table>` 祖先
@@ -500,34 +560,59 @@ class EpubParagraphBuilder(
         }
         if (rows.isEmpty()) return
         val cellTag = setOf("td", "th")
-        val rowCells = rows.map { row -> row.children().filter { it.normalName() in cellTag } }
-        val columns = rowCells.maxOf { it.size }
-        if (columns == 0) return
-        val maxLen = IntArray(columns)
-        rowCells.forEach { cells ->
+        val rendered = rows.mapNotNull { row ->
+            val cells = row.children().filter { it.normalName() in cellTag }
+                .mapNotNull { renderCell(it, tableStyle) }
+            if (cells.isEmpty()) null else cells
+        }
+        if (rendered.isEmpty()) return
+        val columns = rendered.maxOf { it.size }
+
+        /* 列宽：每列 = max(作者指定宽, 各格估宽) + 列间距。
+         * 估宽没有 Paint（解析层不碰画布），按 CJK=1em / 西文≈0.55em 折算，
+         * 与实际相差通常 <10% —— 表格列本来就不要求像素级。 */
+        val colWidth = FloatArray(columns)
+        val colPad = FloatArray(columns)
+        rendered.forEach { cells ->
             cells.forEachIndexed { index, cell ->
-                if (index < columns) {
-                    val len = cell.text().trim().length
-                    if (len > maxLen[index]) maxLen[index] = len
-                }
+                if (index >= columns) return@forEachIndexed
+                colWidth[index] = maxOf(colWidth[index], cell.widthPx)
+                colPad[index] = maxOf(colPad[index], cell.padEndPx)
             }
         }
-        for (cells in rowCells) {
-            var column = 0
-            for (cell in cells) {
-                val cellStyle = computer.compute(cell, tableStyle, rulesOf(cell), baseHref)
-                inTableCell = true
-                walk(cell, tableStyle, null)
-                inTableCell = false
-                // 非末列补到本列最宽 + 1 个字，末列不补（补了会拖出一行尾空白）
-                if (column < columns - 1) {
-                    val padTo = maxLen[column] + 1
-                    val gap = (padTo - cell.text().trim().length).coerceAtLeast(1)
-                    appendText("　".repeat(gap), cellStyle, null)
+
+        rendered.forEach { cells ->
+            val built = ArrayList<EpubTableCell>(cells.size)
+            val sb = StringBuilder()
+            val allRuns = ArrayList<EpubRun>()
+            cells.forEachIndexed { index, cell ->
+                if (index < columns) {
+                    built += cell.copy(widthPx = colWidth[index], padEndPx = colPad[index])
                 }
-                column++
+                val offset = sb.length
+                sb.append(cell.text)
+                cell.runs.forEach { r ->
+                    allRuns += r.copy(start = r.start + offset, end = r.end + offset)
+                }
             }
-            flush()
+            if (sb.isEmpty()) return@forEach
+            result += EpubParagraph(
+                type = EpubParaType.BODY,
+                text = sb.toString(),
+                runs = allRuns,
+                align = EpubParaAlign.START,
+                /* 表格行的行距：CSS 里 `td{padding:0 0 5px 0}` 那种行下距，
+                 * 这里统一给一个很小的值 —— 表格本来就该挤在一起，间距大了就不像表。 */
+                spaceBeforeEm = 0f,
+                spaceAfterEm = 0.1f,
+                sizeScale = cells.firstOrNull()?.sizeScale ?: 1f,
+                className = table.className().ifBlank { null },
+                lineHeightEm = tableStyle.lineHeightPx
+                    ?.takeIf { it > 0f }
+                    ?.let { (it / (tableStyle.fontSizePx ?: baseTextSizePx)).coerceIn(0.5f, 6f) }
+                    ?: 0f,
+                cells = built
+            )
         }
     }
 
@@ -849,8 +934,9 @@ class EpubParagraphBuilder(
             widthPercent = imageWidthPercent(style),
             className = element.className().ifBlank { null },
             /* P4-1：图片容器也可能有底色（`.duokan-image-gallery{background:#f5f5f5}`），
-             * 图集和整页底图就靠它。盒子画在这个图片段的整行范围上。 */
-            box = EpubBox.of(style),
+             * 图集和整页底图就靠它。盒子画在这个图片段的整行范围上。
+             * P4-10：图片的容器若有底色，盒子宽度跟着图片的祖先累乘比例走。 */
+            box = EpubBox.of(style, widthPercent = imageWidthPercent(style) / 100f),
             /* P4-6：`<p><a href="#fn"><img note.png></a></p>` 这种孤立图标走的是
              * 独立图片段（没有相邻文字），点击动作同样要带上。 */
             imageClicks = if (footnote == null) emptyList() else listOf(EpubFootnote.clickOf(footnote))
@@ -874,6 +960,110 @@ class EpubParagraphBuilder(
         return when {
             own > 0f -> (own * chain).coerceIn(1f, 100f)
             chain < 1f -> (chain * 100f).coerceIn(1f, 100f)
+            else -> 0f
+        }
+    }
+
+    /**
+     * `text-align` → [EpubParaAlign]。
+     *
+     * `start`/`left` 落到 [defaultAlign]（阅读器的两端对齐偏好）—— 中文正文的既定行为；
+     * SETTINGS 态一律按阅读器的偏好，不看书里写的。
+     */
+    private fun alignOf(style: EpubComputedStyle): EpubParaAlign =
+        if (!layoutSource.useBookFlow) {
+            defaultAlign
+        } else when (style.textAlign) {
+            EpubTextAlign.Center -> EpubParaAlign.CENTER
+            EpubTextAlign.End -> EpubParaAlign.END
+            EpubTextAlign.Justify -> EpubParaAlign.JUSTIFY
+            EpubTextAlign.Start -> defaultAlign
+        }
+
+    /**
+     * 渲染一个表格单元格（P4-10）。
+     *
+     * 借用 builder 自己的累积缓冲：走一遍 `<td>`，把这段时间内新增的字符与样式
+     * 取出来 normalize，再把缓冲**原样回滚** —— 这样单元格里的 `<b>`/`<a>`/`<br>`
+     * 与正文走完全同一条样式链路，不需要另写一份行内遍历（写了迟早会和正文分叉）。
+     *
+     * @return null = 空单元格（不占列）
+     */
+    private fun renderCell(cell: Element, tableStyle: EpubComputedStyle): EpubTableCell? {
+        val style = computer.compute(cell, tableStyle, rulesOf(cell), baseHref)
+        if (style.isHidden) return null
+        val paraFontSize = style.fontSizePx ?: tableStyle.fontSizePx ?: baseTextSizePx
+        val savedLen = chars.length
+        val savedInline = inlineImages.size
+        inTableCell = true
+        walk(cell, tableStyle, null)
+        inTableCell = false
+        val raw = chars.substring(savedLen)
+        val rawStyles = charStyles.subList(savedLen, charStyles.size).toList()
+        /* 回滚：这一格的内容不能留在缓冲里，
+         * 否则它会作为「上一格的下半截」被下一格甚至下一个段落接走。 */
+        chars.setLength(savedLen)
+        charStyles.subList(savedLen, charStyles.size).clear()
+        repeat((inlineImages.size - savedInline).coerceAtLeast(0)) {
+            inlineImages.removeAt(inlineImages.lastIndex)
+            /* 成对维护，但坏数据（手改过的缓存来源 DOM）可能让两边长度不一致 ——
+             * 少一个 click 只是「这张图点不动」，不能在这里抛越界。 */
+            if (inlineImageClicks.isNotEmpty()) {
+                inlineImageClicks.removeAt(inlineImageClicks.lastIndex)
+            }
+        }
+        if (raw.isBlank()) return null
+        val (text, runs) = normalizeChars(raw, rawStyles, paraFontSize)
+        if (text.isBlank()) return null
+        /* 列宽：作者写了就用作者的（`td.role{width:4em}`），没写按内容估。
+         * 解析层没有 Paint，估算只求量级正确 —— 真正的对齐由排版层按同一份列宽做。 */
+        val specified = (style.width as? EpubSizeValue.Px)?.value ?: 0f
+        return EpubTableCell(
+            text = text,
+            runs = runs,
+            align = alignOf(style),
+            widthPx = specified.takeIf { it > 0f } ?: estimateWidthPx(text, paraFontSize),
+            sizeScale = paraFontSize / baseTextSizePx.coerceAtLeast(1f),
+            /* 列间距：书里写在 `td{padding-right}` 上的那种；没有就给半个字宽，
+             * 否则两列文字会黏在一起。 */
+            padEndPx = (style.padding.rightPx).takeIf { it > paraFontSize * 0.3f }
+                ?: paraFontSize * 0.6f
+        )
+    }
+
+    /**
+     * 估算一段文本占多少 px（P4-10）。
+     *
+     * CJK 按 1em，西文按 0.55em。够我们用：列宽本来就不追求像素级，
+     * 差个百分之几只是列间空隙略宽略窄。
+     */
+    private fun estimateWidthPx(text: String, fontSizePx: Float): Float {
+        var width = 0f
+        for (i in text.indices) {
+            // CJK 1em、西文 0.55em（与 [isCjk] 同一套判据，别再写一份字符表）
+            width += if (isCjk(text[i])) fontSizePx else fontSizePx * 0.55f
+        }
+        return width
+    }
+
+    /**
+     * P4-10：盒子的最终百分比宽度 = 自身 `width` 百分比 × 祖先链上所有 `width` 百分比。
+     *
+     * 与 [imageWidthPercent] 完全同一个口径（CSS 百分比宽度相对父块），只是这次
+     * 收口在** block 盒子**上而不是图片上 —— `div.note{width:60%}` 包一段文字时，
+     * 段落自己的宽度也需要知道「外面这层把它收窄了多少」。
+     *
+     * @return 0..1；0 = 作者没写任何百分比宽度（交排版层按可用宽度撑满）
+     */
+    private fun boxWidthPercent(style: EpubComputedStyle): Float {
+        var chain = 1f
+        for (ctx in stack) {
+            if (ctx.widthPercent > 0f) chain *= ctx.widthPercent / 100f
+        }
+        val own = (style.width as? EpubSizeValue.Percent)?.value ?: 0f
+        return when {
+            own > 0f -> (own * chain).coerceIn(0f, 1f)
+            chain < 1f -> chain.coerceIn(0f, 1f)
             else -> 0f
         }
     }
@@ -1013,15 +1203,7 @@ class EpubParagraphBuilder(
          * `(visibleWidth - desiredWidth) / 2`，desiredWidth 含缩进 ⇒ 文字整体右移 1 字。
          * 许多书在 `body{text-indent:2em}` 里声明缩进，居中的题记/署名会继承到 ——
          * 必须在这里掐掉，不能指望排版层（它看到的是已经折算好的 Float）。 */
-        val align = if (!layoutSource.useBookFlow) {
-            defaultAlign
-        } else when (style.textAlign) {
-            EpubTextAlign.Center -> EpubParaAlign.CENTER
-            EpubTextAlign.End -> EpubParaAlign.END
-            EpubTextAlign.Justify -> EpubParaAlign.JUSTIFY
-            // `start`/`left` 走阅读器的两端对齐偏好（中文正文的既定行为）
-            EpubTextAlign.Start -> defaultAlign
-        }
+        val align = alignOf(style)
         val indentEm = when {
             align == EpubParaAlign.CENTER -> 0f
             /* P4-3：首字下沉段零缩进（书没显式声明时）。大字自己就是行首视觉起点，
@@ -1089,8 +1271,9 @@ class EpubParagraphBuilder(
             hardBreak = hardBreak,
             role = role,
             /* P4-1：盒子。`padding` 的 em 在 compute 阶段已按本段字号折成 px，
-             * 这里不再乘 `sizeScale`（乘了会二次缩放，块边距比书里写的大一圈）。 */
-            box = EpubBox.of(style),
+             * 这里不再乘 `sizeScale`（乘了会二次缩放，块边距比书里写的大一圈）。
+             * P4-10：宽度按祖先链累乘（见 [boxWidthPercent]）。 */
+            box = EpubBox.of(style, widthPercent = boxWidthPercent(style)),
             /* P4-3：绕排障碍（图片绕排 / 首字下沉）。 */
             floats = floats,
             /* P4-5：行内图。（`toList` 而非直接给引用：`inlineImages` 会被复用清空，
@@ -1144,8 +1327,21 @@ class EpubParagraphBuilder(
      * 规则与浏览器 `white-space: normal` 一致，额外一条中文惯例：
      * **空格两侧都是 CJK 就删掉**（源文件 `</span>\n<span>` 之类的排版换行不该在中文里留缝）。
      */
-    private fun normalize(paraFontSize: Float): Pair<String, List<EpubRun>> {
-        val src = chars
+    private fun normalize(paraFontSize: Float): Pair<String, List<EpubRun>> =
+        normalizeChars(chars, charStyles, paraFontSize)
+
+    /**
+     * 同上，但源是显式的字符/样式序列（P4-10）。
+     *
+     * 表格单元格不能累加进 builder 的缓冲再整体 normalize（那会让一格的下半截
+     * 混进下一格），必须「走一格、取一段、 normalize 一段」。抽参数而不是复制逻辑 ——
+     * 两份折叠/裁剪规则迟早会分叉，而这类分叉是「选定/Search 偏移错位」的经典源头。
+     */
+    private fun normalizeChars(
+        src: CharSequence,
+        srcStyles: List<RunStyle?>,
+        paraFontSize: Float
+    ): Pair<String, List<EpubRun>> {
         val n = src.length
         val text = StringBuilder(n)
         val styles = ArrayList<RunStyle?>(n)
@@ -1157,7 +1353,7 @@ class EpubParagraphBuilder(
             if (isCollapsibleSpace(c)) {
                 if (!pendingSpace) {
                     pendingSpace = true
-                    pendingStyle = charStyles[i]
+                    pendingStyle = srcStyles.getOrElse(i) { null }
                 }
                 i++
                 continue
@@ -1171,7 +1367,7 @@ class EpubParagraphBuilder(
                 pendingSpace = false
             }
             text.append(c)
-            styles.add(if (i < charStyles.size) charStyles[i] else null)
+            styles.add(srcStyles.getOrElse(i) { null })
             i++
         }
         /* 段首/段尾的全角空格必须裁掉。

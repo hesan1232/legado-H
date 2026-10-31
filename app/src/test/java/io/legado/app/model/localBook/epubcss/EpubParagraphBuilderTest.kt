@@ -380,8 +380,14 @@ class EpubParagraphBuilderTest {
     // ---------- P2-7：多看标记 → 图片块语义 / 图注角色 ----------
 
     @Test
-    fun gallery_sampleFromSpec_mapsCellsAndCaptions() {
-        // 《诡秘之主》插图版 gallery.xhtml 原文（§2.2），一字不改地喂进来
+    fun gallery_sampleFromSpec_becomesSinglePageBlock() {
+        /* 《诡秘之主》插图版 gallery.xhtml 原文（§2.2），一字不改地喂进来。
+         *
+         * 🔴 P4-11 行为变更：本用例原来断言「2 个图片段 + 3 个图题段」。
+         * 那正是真机上「一处 23 帧插图集 = 23 屏长卷」的成因 —— 图集被拆成逐帧图片段，
+         * 每张图都带独占页语义，图题被排到下一张图后面。现在整块收成**一段**
+         * [EpubParaType.GALLERY]，帧信息进 `gallery.frames`，由排版层开一页、
+         * 绘制层按帧画（多看的「一帧一屏 + 圆点」）。 */
         val paras = build(
             """
             <h3 class="gallery-title">画廊图</h3>
@@ -399,20 +405,16 @@ class EpubParagraphBuilderTest {
             """.trimIndent(),
             css = "p{text-indent:2em;text-align:justify}"
         )
-        val images = paras.filter { it.type == EpubParaType.IMAGE }
-        assertEquals(2, images.size)
-        assertTrue(images.all { it.imageKind == EpubImageKind.GALLERY_CELL })
-        assertTrue(images.all { it.needsOwnPage })
-        // 图题/图注：居中 + 零缩进（否则整行右移两个字），且字号被 0.9em 压小
-        val captions = paras.filter { it.isCaption }
-        assertEquals(3, captions.size)
-        assertTrue(captions.all { it.align == EpubParaAlign.CENTER })
-        assertTrue(captions.all { it.indentEm == 0f })
-        // 只有图注被合成样式压小（0.9em）；图题跟随正文/书的字号，不额外缩小
-        assertTrue(captions[2].sizeScale < 1f)
-        assertEquals(1f, captions[0].sizeScale, 0.001f)
-        assertEquals(EpubParaRole.IMAGE_MAINTITLE, captions[0].role)
-        assertEquals(EpubParaRole.IMAGE_SUBTITLE, captions[2].role)
+        val gallery = paras.filter { it.type == EpubParaType.GALLERY }
+        assertEquals("整个图集只能是一段", 1, gallery.size)
+        val frames = gallery[0].gallery!!.frames
+        assertEquals(2, frames.size)
+        assertEquals("../Images/00.jpg", frames[0].src)
+        assertEquals("22全途径魔药徽章UI设计", frames[0].title)
+        assertEquals("占卜家", frames[1].title)
+        assertEquals("“半个象征隐秘的无瞳之眼…”", frames[1].subtitle)
+        assertTrue("图集内不能再逐张出图片段", paras.none { it.type == EpubParaType.IMAGE })
+        assertTrue("图题/图注不能再作为独立段落", paras.none { it.isCaption })
         // 普通标题（h3.gallery-title）不受影响，仍按正文缩进规则走
         assertEquals(EpubParaType.HEADING, paras[0].type)
         assertEquals(EpubParaRole.BODY_TEXT, paras[0].role)

@@ -266,7 +266,11 @@ data class TextLine(
 
         val underlineMode = ReadBookConfig.underlineMode
         if (underlineMode == 0) return
-        if (!isImage && !isHtml && ReadBook.book?.isImage != true) {
+        /* P4-11：媒体块行不能画下划线。`MediaColumn` 是一整条圆角「播放条」，
+         * 行首到行尾拉一条下划线看起来像「这个块被划掉了」。判据用「有没有文字列」——
+         * 图集页那一行同样是 0 列，也一起被挡掉（它的 lineStart/lineEnd 都是 0）。 */
+        val hasTextColumn = columns.any { it is TextBaseColumn }
+        if (!isImage && !isHtml && hasTextColumn && ReadBook.book?.isImage != true) {
             drawUnderline(canvas, underlineMode)
         }
     }
@@ -496,35 +500,75 @@ data class TextLine(
             }
         }
 
-        /* ---------------- 边框 ---------------- */
-        val bw = box.border.widthPx
-        if (bw > 0f) {
+        /* ---------------- 边框 ----------------
+         * P4-10：**逐边**画。作者可以只写一边（`p.cr{border-left:2px solid #999}`
+         * 的引用竖线），此时另外三边宽度为 0 ⇒ 一条线都不画。
+         * 旧实现取统一的 `border.widthPx` —— 单边声明会被当成「这一侧也有那么宽」，
+         * 真机表现是「想要的竖线没有、不想要的另外三边多出来」。 */
+        val border = box.border
+        if (border.hasAnySide) {
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = bw
-            paint.color = box.border.color ?: 0xFF000000.toInt()
-            paint.alpha = alpha
-            val half = bw / 2f
-            // 左右贯穿本行（含上下延伸区，接缝在行间与段间，视觉上连续）
-            canvas.drawLine(left + half, top, left + half, bottom, paint)
-            canvas.drawLine(right - half, top, right - half, bottom, paint)
+            val baseColor = border.color ?: 0xFF000000.toInt()
+            /**
+             * 画一条边。`@param x1/y1/x2/y2` 已含半线宽的居中修正。
+             */
+            fun side(widthPx: Float, color: Int?) {
+                paint.strokeWidth = widthPx
+                paint.color = color ?: baseColor
+                paint.alpha = alpha
+            }
+            val lw = border.leftWidthPx
+            if (lw > 0f) {
+                side(lw, border.leftColor)
+                val x = left + lw / 2f
+                canvas.drawLine(x, top, x, bottom, paint)
+            }
+            val rw = border.rightWidthPx
+            if (rw > 0f) {
+                side(rw, border.rightColor)
+                val x = right - rw / 2f
+                canvas.drawLine(x, top, x, bottom, paint)
+            }
+            val tw = border.topWidthPx
+            if (tw > 0f && frame.firstLine) {
+                side(tw, border.topColor)
+                val y = top + tw / 2f
+                canvas.drawLine(left + lw / 2f, y, right - rw / 2f, y, paint)
+            }
+            val bhw = border.bottomWidthPx
+            if (bhw > 0f && frame.lastLine) {
+                side(bhw, border.bottomColor)
+                val y = bottom - bhw / 2f
+                canvas.drawLine(left + lw / 2f, y, right - rw / 2f, y, paint)
+            }
+            // 圆角弧：只有「构成这个角的两条边都画了」才有弧可补
             if (frame.firstLine) {
-                canvas.drawLine(left + half, top + half, right - half, top + half, paint)
+                if (rTL > 0f && lw > 0f && tw > 0f) {
+                    side(kotlin.math.max(lw, tw), border.topColor)
+                    canvas.drawArc(
+                        left, top, left + rTL * 2f, top + rTL * 2f, 180f, 90f, false, paint
+                    )
+                }
+                if (rTR > 0f && rw > 0f && tw > 0f) {
+                    side(kotlin.math.max(rw, tw), border.topColor)
+                    canvas.drawArc(
+                        right - rTR * 2f, top, right, top + rTR * 2f, 270f, 90f, false, paint
+                    )
+                }
             }
             if (frame.lastLine) {
-                canvas.drawLine(left + half, bottom - half, right - half, bottom - half, paint)
-            }
-            // 圆角弧：把直线端点让出来，避免弧与直线重叠加粗
-            if (rTL > 0f && frame.firstLine) {
-                canvas.drawArc(left, top, left + rTL * 2f, top + rTL * 2f, 180f, 90f, false, paint)
-            }
-            if (rTR > 0f && frame.firstLine) {
-                canvas.drawArc(right - rTR * 2f, top, right, top + rTR * 2f, 270f, 90f, false, paint)
-            }
-            if (rBL > 0f && frame.lastLine) {
-                canvas.drawArc(left, bottom - rBL * 2f, left + rBL * 2f, bottom, 90f, 90f, false, paint)
-            }
-            if (rBR > 0f && frame.lastLine) {
-                canvas.drawArc(right - rBR * 2f, bottom - rBR * 2f, right, bottom, 0f, 90f, false, paint)
+                if (rBL > 0f && lw > 0f && bhw > 0f) {
+                    side(kotlin.math.max(lw, bhw), border.bottomColor)
+                    canvas.drawArc(
+                        left, bottom - rBL * 2f, left + rBL * 2f, bottom, 90f, 90f, false, paint
+                    )
+                }
+                if (rBR > 0f && rw > 0f && bhw > 0f) {
+                    side(kotlin.math.max(rw, bhw), border.bottomColor)
+                    canvas.drawArc(
+                        right - rBR * 2f, bottom - rBR * 2f, right, bottom, 0f, 90f, false, paint
+                    )
+                }
             }
         }
 

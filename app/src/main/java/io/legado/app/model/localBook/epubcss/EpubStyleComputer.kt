@@ -272,13 +272,37 @@ class EpubStyleComputer(
         )
     }
 
+    /**
+     * 边框：统一值 + 四边覆盖（P4-10）。
+     *
+     * `border-left-width` 这类 key 由 [io.legado.app.model.localBook.epubcss.EpubCss]
+     * 的简写展开产生 —— `border-left: 2px solid gray` 会拆成 width/style/color 三份，
+     * 这里只读宽度与颜色（style 的虚线/点线形态不进 box 模型，绘制层统一画实线）。
+     *
+     * 🔴 **单边必须单独下限为 0**：CSS 的 `border-left:none`（或只写 `border-left-width:0`）
+     * 在有统一 `border` 时表示「这一侧不画」。如果判断写成 `leftPx > 0f || width > 0f`
+     * 就会把作者的取消意图盖掉。
+     */
     private fun Map<String, EpubStyleValue>.borderValue(fontSizePx: Float): EpubBorderValue {
-        val width = this["border-width"]?.value.toLengthPx(fontSizePx, fontSizePx)
-            ?: this["border-top-width"]?.value.toLengthPx(fontSizePx, fontSizePx)
-            ?: 0f
-        val color = this["border-color"]?.value.toColorInt()
-            ?: this["border-top-color"]?.value.toColorInt()
-        return EpubBorderValue(color = color, widthPx = width)
+        fun widthOf(vararg names: String): Float? =
+            names.firstNotNullOfOrNull { this[it]?.value.toLengthPx(fontSizePx, fontSizePx) }
+        fun colorOf(vararg names: String): Int? =
+            names.firstNotNullOfOrNull { this[it]?.value.toColorInt() }
+        val width = widthOf("border-width", "border-top-width") ?: 0f
+        val color = colorOf("border-color", "border-top-color")
+        fun side(px: String, cx: String): EpubBorderSide? {
+            val w = this[px]?.value.toLengthPx(fontSizePx, fontSizePx)
+            val c = this[cx]?.value.toColorInt()
+            return if (w == null && c == null) null else EpubBorderSide(w ?: 0f, c)
+        }
+        return EpubBorderValue(
+            color = color,
+            widthPx = width,
+            left = side("border-left-width", "border-left-color"),
+            top = side("border-top-width", "border-top-color"),
+            right = side("border-right-width", "border-right-color"),
+            bottom = side("border-bottom-width", "border-bottom-color")
+        )
     }
 
     private fun Map<String, EpubStyleValue>.borderRadiusValue(fontSizePx: Float): EpubBorderRadius {

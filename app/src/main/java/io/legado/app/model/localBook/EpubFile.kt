@@ -13,7 +13,10 @@ import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.localBook.epubcss.EpubConservation
 import io.legado.app.model.localBook.epubcss.EpubCss
+import io.legado.app.model.localBook.epubcss.EpubFootnote
+import io.legado.app.model.localBook.epubcss.EpubGalleryParser
 import io.legado.app.model.localBook.epubcss.EpubLayoutSource
+import io.legado.app.model.localBook.epubcss.EpubMediaParser
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParagraph
 import io.legado.app.model.localBook.epubcss.EpubParagraphBuilder
@@ -91,6 +94,16 @@ class EpubFile(var book: Book) {
         override fun upBookInfo(book: Book) {
             return getEFile(book).upBookInfo()
         }
+
+        /**
+         * P4-11：读 zip 内任意资源的原始字节（音视频落地用）。
+         *
+         * 走 [getEFile] 而不是让调用方自己 new：`EpubFile` 实例缓存在这里，
+         * 自己 new 会把整本 epub 重新解析一遍（几百毫秒），点一下播放卡一下。
+         */
+        @Synchronized
+        fun readResource(book: Book, href: String): ByteArray? =
+            getEFile(book).readResourceBytes(href)
 
         /**
          * 结构化章节入口（P2-3）。返回 null 表示「这本书/这一章拿不到结构」，
@@ -216,6 +229,10 @@ class EpubFile(var book: Book) {
          * 保留到这一步才删，是因为 [getStructuredContent] 还要用它算样式。 */
         elements.select("style").remove()
         elements.select("[style*=display:none]").remove()
+        /* P4-10：章尾脚注正文按多看语义不显示（正文只留 ♪ 标记，点开才弹）。
+         * 压平路径必须与结构化路径（`EpubParagraphBuilder.build` 里的 stripContent）
+         * 同步删，否则 P2-5 对账会把「压平多出一段注释」报成守恒破坏 —— 每天几百条假警报。 */
+        elements.forEach { EpubFootnote.stripContent(it) }
         elements.select("img[src=\"cover.jpeg\"]").forEachIndexed { i, it ->
             if (i > 0) it.remove()
         }
@@ -403,6 +420,14 @@ class EpubFile(var book: Book) {
                     // - 开了「删除注音」时两侧都去 `<rt>/<rp>`，克隆里不做这步，
                     //   注音字符会全部算成结构化侧「吞字」。
                     clone.select("style, script, title").remove()
+                    // P4-10：结构化侧会摘掉章尾脚注正文（见 EpubFootnote.stripContent），
+                    // 对账克隆也必须同样摘，否则每条脚注都被算成「压平多字」。
+                    EpubFootnote.stripContent(clone)
+                    /* P4-11：图集与音视频在结构化侧被收成**文本为空**的块
+                     * （图题/图注/链接文字搬进了 EpubGallery / EpubMedia），
+                     * 压平侧却会把它们当正文 ⇒ 不摘就是每条图题都算「结构化丢字」。 */
+                    EpubGalleryParser.strip(clone)
+                    EpubMediaParser.strip(clone)
                     if (book.getDelTag(Book.rubyTag)) {
                         clone.select("ruby").forEach { it.select("rp, rt").remove() }
                     }

@@ -157,7 +157,7 @@ class EpubInlineImageTest {
     fun `落盘往返保留行内图`() {
         val paragraphs = build("<p>甲<img src=\"a.png\">乙<img src=\"sub/b.png\">丙</p>")
         val encoded = EpubStructuredContent.encode(paragraphs, 20f)
-        assertTrue("版本必须升到 P10", encoded.startsWith("#EPUBP10"))
+        assertTrue("版本必须升到 P12", encoded.startsWith("#EPUBP12"))
         assertTrue("缓存里要能 grep 到 I 行", encoded.contains("\nI|"))
 
         val decoded = EpubStructuredContent.decode(encoded)

@@ -62,6 +62,16 @@ data class TextPage(
     var isCompleted = false
     var hasReadAloudSpan = false
 
+    /**
+     * 图集（P4-11）：非空 = 本页是一张图集页（一帧一屏 + 页内翻帧）。
+     *
+     * 与 [TextLine] 的关系：图集页仍然有**一行**（`isImage = true`，占据整页高度），
+     * 但那一行没有任何列 —— 图、图题、圆点全由 [gallery] 自己画。
+     * 这样做是为了让「行 → 字符」的既有结构不动：`renderHeight`、页码、
+     * `containsPos` 全都按行算，凭空少一行会让上下几页的偏移塌掉。
+     */
+    var gallery: GalleryPage? = null
+
     @JvmField
     var textChapter = emptyTextChapter
     val pageSize get() = textChapter.pageSize
@@ -307,7 +317,10 @@ data class TextPage(
     }
 
     fun draw(view: ContentTextView, canvas: Canvas, relativeOffset: Float) {
-        if (AppConfig.optimizeRender) {
+        /* P4-11：图集页直画（理由见 [render]）。🔴 这里是**另一条**分支：
+         * 上面 `render()` 返回 false 之后若还走录制器，画出来的是上一帧的旧内容，
+         * 表现为「拖动时图不动、松手才跳」。 */
+        if (AppConfig.optimizeRender && gallery == null) {
             render(view)
             canvas.withTranslation(0f, relativeOffset) {
                 canvasRecorder.draw(this)
@@ -341,10 +354,19 @@ data class TextPage(
                 line.draw(view, this)
             }
         }
+        /* P4-11：图集画在所有行之后。它是整页元素（图 + 图题 + 圆点），
+         * 不参与行/列的等距模型 —— 硬塞进列里会让「一行字符数」和绘制内容脱钩，
+         * 选择与进度全乱。 */
+        gallery?.draw(view, canvas)
     }
 
     fun render(view: ContentTextView): Boolean {
         if (!isCompleted) return false
+        /* P4-11：图集页**不录制**。
+         * 录制缓存的前提是「这一页的画法不变」，而图集的帧号/拖动位移每帧都变；
+         * 走缓存就得每次拖动先 `invalidate()` 再重录一整页（含两张图），
+         * 比直接画两遍还慢。图集页只有一帧图 + 几行字，直画的代价可以接受。 */
+        if (gallery != null) return false
         return canvasRecorder.recordIfNeeded(view.width, renderHeight + 10.dpToPx()) { //高度留余，避免图片过高时被截断 下划线最远10dp
             drawPage(view, this)
         }

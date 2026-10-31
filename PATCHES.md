@@ -1028,6 +1028,100 @@ decode 按 `fields.size > 16` 容错）。老缓存 decode 成功但缺字段 �
 - 卷节点（凡人「第一卷」）单独成一页：书里它就是一个独立 xhtml（logo 图 + 卷名 div），
   与多看一致；是否要在目录里隐藏卷节点待用户定
 
+### 34. `P4-10` — 窄盒宽度（一字一行）+ 表格列模型 + 单边边框 + 卷首重复标题 + 脚注隐藏
+
+**触发**：用户对 P4-9 包的四条反馈：
+①「诡秘序列途径/小丑那两页文字不应该竖着吗」→ 澄清为**一个字一行**（要看原始样式）；
+②「序列途径还是分条渲染」→ 要求上**表格列模型**；
+③ 凡人「第一卷」：在看多里，**图片和下面的文字之前**不会多一个「第一卷」标题；
+④ 单边边框 `border-left` 要画出来；`duokan-footnote-content` 的脚注也要处理。
+
+**探针证据**（`GuimiDiagnostic` / `MultiBookDiagnostic` 输出加了 `w=/wPct=/borderSides=/cells=`）：
+
+| 观察 | 证据 | 结论 |
+|---|---|---|
+| 卷首「小丑」横排铺满版心 | `h1.volume-title{width:35px; padding:10px 5px; border:3px solid; border-radius:10px}`，探针 `w=0`（宽度从未被读） | CSS `width` 没进盒子模型 ⇒ 内容宽 35px 的窄盒失效，「一个字一行」排不出来 |
+| 序列途径被压成「一行一段 + 全角空格」 | `table.role` 的每行是 `<td class="role">序列9：</td><td>占卜家</td>`，旧实现拼成 `序列9：　占卜家`（8 字符） | 空格进了 `text` ⇒ 字数/搜索/TTS 偏移全错；列位置是坐标问题，不该用字符表达 |
+| 凡人 `p.cr` 竖线不画 | `borderSides=[L 5.0 T 0.0 R 0.0 B 0.0]`（新探针）—— 旧模型只有统一四边 | `EpubBorderValue` 缺 per-side；`border-left:5px solid #a9b5c1` 被当成「四边 0」 |
+| 凡人卷首多一行「第一卷 七玄门风云」 | `Section0002.xhtml` = `<img>` + `<div class="vol-title">作品相关</div>`，该段 `size=1.4 align=CENTER`；目录名来自 ncx 父节点 | `structuredOwnsTitle` 只认 `type == HEADING`，`div` 卷名是 BODY ⇒ 判成「书里没标题」⇒ 阅读器插一行 |
+
+**改动**
+
+| 症状 | 根因 | 修法 |
+|---|---|---|
+| ① 一个字一行 | CSS `width` 从未进 `EpubBox` | `EpubBox.widthPx` / `widthPercent`；`setTypeText` 按 content-box 口径算内容宽（`width` + padding + 边框，超出可用宽则夹住），盒子在可用区间按 `align` 定位（`margin:auto` 用居中近似）；`hasGeometry` 认宽度 |
+| ② 表格分条 | 补全角空格对齐 | `EpubParagraph.cells: List<EpubTableCell>` + `EpubTableCell(text, runs, align, widthPx, sizeScale, padEndPx)`；builder 逐格渲染（重入累积缓冲并回滚）、整表按列取最大宽；排版层 `setTypeStructuredTableRow` 逐格给绝对 x 起点与格内对齐，**不插任何填充字符** |
+| ③ 卷首重复标题 | 判据只认 HEADING | 新增 `looksLikeTitle`：首段「居中 + 字号 ≥ 正文 + 短句（≤30 字、不以句号类结尾）」就算书自带标题，阅读器不再插 |
+| ④ 单边边框 | 边框只有统一四边 | `EpubBorderValue` 增加 `left/top/right/bottom: EpubBorderSide?`（null = 跟随统一值）+ `leftWidthPx` 等取用器；`borderValue()` 读 `border-*-width/color`；`TextLine.drawParagraphBox` 逐边画（零宽边不画，圆角只在两条邻边都存在时补）；`horizontalInsetPx` / HR 行宽同步 |
+| ④ 脚注正文 | 章尾 `ol.duokan-footnote-content` 直接渲染 | `EpubFootnote.stripContent`：容器整块删 + 散落条目按特征删；**先 `collectTexts` 再 strip**（反了点击弹空白）；压平路径（`EpubFile.getContent`）与对账克隆同口径删 |
+
+**表格列模型的口径**：列宽 = `max(作者指定 width, 内容估宽)`，整表共享（逐行各算会让列边界参差）；
+总宽超可用宽度时**整表等比缩小**（不丢列）；单元格内不折行（与浏览器 `nowrap` 同口径）；
+估宽无 Paint，CJK 1em / 西文 0.55em（只求量级，列间距另给 `0.6em`，书里写了 `td{padding-right}` 则用它）。
+`TB|` 行存每格 6 字段（`start|widthPx|padEndPx|align|sizeScale|len`），`TR|` 行存格内 run（偏移相对本格）。
+
+**落盘**：`#EPUBP10` → `#EPUBP11`（`B|`/`K|` 尾部追加 `widthPx|widthPercent` 与四边 8 个字段；
+新增 `TB|`/`TR|` 行）。老字段下标一个不动，decode 用 `getOrNull` 宽容读。
+
+**单测**：`testAppDebugUnitTest` **369 项全绿**（361 + 8：`EpubBoxTest` 3 条宽度/单边边框，
+`EpubTableCellsTest` 5 条列模型/往返/格内 run）；debug + release 双变体。
+
+**已知取舍 / 待办**
+- 🔴 **`EpubRun` 至今没有被绘制层消费**（全仓 grep 只在解析/落盘出现）—— 加粗/斜体/字号/颜色/
+  链接当前**都不上屏**（只有 block 级 `sizeScale` 生效）。「章节开头的文字效果」很可能就是它，
+  下一批要接：`TextColumn` 带运行样式 + 关闭行内样式不一致行的 fastDraw
+- 竖排（`writing-mode`）仍未实现；诡秘那两页 HTML 里**没有**竖排声明，用户说的「竖着」
+  实际是 `width:35px` 造成的「一字一行」，本批已按窄盒实现
+- 表格行整行排版（不跨页、不折行）：超长单元格会溢出到列外
+- 脚注正文隐藏后，章尾那几段文字不再显示（与多看一致）；压平路径同步删过，守恒对账不受影响
+
+### 35. `P4-11` — 图集（一帧一屏 + 横向翻帧 + 圆点 + 全屏看图）+ 音视频块
+
+**触发**：用户把《多看兼容迁移施工任务表.md》《迁移问题清单与深挖.md》一起丢过来：
+「还有画廊交互，音频、视频、等问题需要优化，优化完再打包」。
+对应任务表里的 `D-06`（画廊块渲染器）、`D-07`（全屏查看器接线）、`D-09`（音视频居中块）。
+
+**探针证据**（`MultiBookDiagnostic` 加 `gallery frames=` / `media kind=` 与一段合成样张）：
+
+| 观察 | 证据 | 结论 |
+|---|---|---|
+| 诡秘「画廊图」页 = 23 帧 | `OEBPS/Text/gallery.xhtml` → `div.duokan-image-gallery` 下 23 个 `div.duokan-image-gallery-cell`（每格 `img` + `p.duokan-image-maintitle` + 可选 `p.duokan-image-subtitle`） | 逐格成段 ⇒ 23 屏长卷（每格都有独占页语义），必须整块收成一段 |
+| 旧判据会把 cell 当容器 | `"duokan-image-gallery-cell".contains("duokan-image-gallery") == true` | 容器判据必须用「class 分词后整 token 相等」，否则每格自成一帧图集 |
+| 四本样书里**没有**音视频 | `duokan-audio` / `<audio>` / `<video>` / `.mp3` / `.mp4` 命中数全 0，zip 内也无媒体文件 | 音视频只能靠**合成样张**验解析（已加进探针），不能拿真书当证据 |
+| 合成样张解析结果 | `[MEDIA] media kind=AUDIO src=OEBPS/Media/bgm.mp3 label=背景音乐`；video 带 `poster=OEBPS/Images/poster.jpg`；`span.duokan-audio` 的 `▶` 链接 ⇒ `label=note1.mp3`（符号文字丢弃，回落文件名） | 相对路径按章节资源解析正确，块语义正确 |
+
+**改动**
+
+| 目标 | 做法 |
+|---|---|
+| 图集解析（`D-06` 前半） | 新增 `EpubGalleryParser`：容器 = class token **等于** `duokan-image-gallery`/`reeden-image-gallery`；cell 取直接子元素（退化到后代，再退化到「容器内所有 img 的父元素」）；`<2` 帧时返回 null（单图仍走普通图片段，保住独占页/出血语义）。图题/图注进 `EpubGalleryFrame` |
+| 图集落盘 | `EpubParaType.GALLERY` + `gallery: EpubGallery?`；`GAL|src|title|subtitle` **一帧一行**（坏数据只丢一帧）。`#EPUBP11` → `#EPUBP12` |
+| 图集排版 | `setTypeGallery`：本页有内容先换页 → 图片区（`contain`）+ 图注带（标题 1 行 + 图注 2 行）+ 圆点带全部在**排版期**算好写进 `GalleryPage` → 段落画完即换页 |
+| 图集绘制 | `GalleryPage.draw`：只画当前帧与左右邻帧、按帧宽平移、图注按字符硬折行、帧数 ≤12 画圆点否则画「3 / 23」。**图集页跳过 `canvasRecorder`**（帧号/位移每帧都变，录制等于每拖一像素重录一页） |
+| 图集交互（`D-06` 后半） | `ReadView` 在 `ACTION_DOWN` 认领：本页是图集就整段手势归图集（横拖改位移、松手过 1/4 帧宽换帧、首尾帧不给位移），不再交给翻页代理；单击走 `ContentTextView.galleryTap`：圆点跳帧 / 点图进全屏 / 其余吞掉（避免掉进九宫格点击动作把页翻走） |
+| 全屏看图（`D-07`） | 复用现成 `PhotoDialog`（`PhotoView` 自带双指缩放 + 双击放大 + 平移），点当前帧即进全屏；退出仍停在本帧（帧号存在页对象里，不重置） |
+| 音视频解析（`D-09`） | 新增 `EpubMediaParser`：`<audio>`/`<video>`（含 `<source src>`、`poster`）+ 多看 `class~=duokan-audio` 容器里的 `<a href>`；相对路径按章节资源解析。`EpubParaType.MEDIA` + `media: EpubMedia?`，落盘 `MED|kind|src|poster|label` |
+| 音视频排版 | `setTypeMediaBlock`：居中一行（高度 `max(2.4 行, 46dp)`），列类型 `MediaColumn` |
+| 音视频绘制 | `MediaColumn`：圆角条 + 描边 + 播放三角 + 标签，有 `poster` 就 centerCrop + 半透明黑蒙版（白字反白），无 poster 用主题色淡底 |
+| 音视频播放 | `MediaDialog`：音频 `MediaPlayer`（播放/暂停 + SeekBar + 时间），视频 `VideoView` + `MediaController`；`EpubMediaFile` 把 zip 内 entry 解到 `cacheDir/epub_media/<书>/<md5>.<后缀>`（**IO 线程**解压，几十 MB 视频不会 ANR）；`onDestroy` 必 `release()/stopPlayback()` |
+| 守恒对账 | 图集/媒体的图题、链接文字在结构化侧搬进了块对象，压平侧仍算正文 ⇒ `EpubGalleryParser.strip` / `EpubMediaParser.strip` 在对账克隆里同步摘掉，避免「结构化丢字」误报 |
+
+**为什么图集页要带一行空行**：`TextPage` 的页码/进度/`renderHeight` 全按「行」算，凭空少一行会让上下几页的
+`chapterPosition` 塌掉。图集页保留一行 `isImage = true` 的满页行，图和圆点由 `gallery` 自己画（不进列模型）。
+
+**单测**：`EpubGalleryMediaTest` 10 条（整块收帧 / cell 不是容器 / 单帧退化 / 往返 / audio / video+poster /
+duokan-audio 链接 / 符号文字回落文件名 / 媒体往返 / strip 不误删正文）；全量 `testAppDebugUnitTest`
+**379 项全绿**（369 + 10）。既有 `EpubParagraphBuilderTest.gallery_sampleFromSpec_*` 由「2 图段 + 3 图题段」
+改成断言「1 段 2 帧」—— 那是**刻意的行为变更**，旧断言描述的正是要修的长卷。
+
+**已知取舍 / 待办**
+- 图集**只支持单页块的页内翻帧**；滚动翻页模式下同一页只显示当前帧（圆点仍可点），没有做「逐帧独立成页」的退化路径（`D-06b`）
+- 帧图**字节**在排版阶段就 `cacheImage` 落盘（否则 `getImage` 未命中会返回错误占位图**并写进 LRU**，
+  翻到第 2 帧就是「加载失败」且不自愈）；但 Bitmap **解码**仍在 `draw` 时发生（与 `ImageColumn` 同口径），
+  首次翻到新帧可能有一次解码抖动，没做后台预解码
+- 视频没有做 `poster` 之外的时长/尺寸探测；`media3` 只在依赖里，本批用的是平台 `MediaPlayer`/`VideoView`
+- `D-08`（脚注弹窗跨文件 `_start_/_end_` 配对）、`D-10`（块原子性）、`D-04/D-05`（出血/spread 细化）不在本批
+
 ## 构建与签名
 
 ```bash

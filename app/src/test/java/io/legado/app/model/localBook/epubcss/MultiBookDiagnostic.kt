@@ -33,7 +33,10 @@ class MultiBookDiagnostic {
     private fun fmtBox(b: EpubBox): String =
         "bgC=${b.backgroundColor} bgImg=${b.background.imageHref} repeat=${b.background.repeat} " +
             "size=${b.background.size} pos=(${b.background.position.xPercent},${b.background.position.yPercent}) " +
-            "border=${b.border.color}/${b.border.widthPx} radius=${b.borderRadius} " +
+            "border=${b.border.color}/${b.border.widthPx} " +
+            "borderSides=[L ${b.border.leftWidthPx} T ${b.border.topWidthPx} " +
+            "R ${b.border.rightWidthPx} B ${b.border.bottomWidthPx}] " +
+            "w=${b.widthPx} wPct=${b.widthPercent} radius=${b.borderRadius} " +
             "pad=${b.padding} margin=${b.margin} op=${b.opacity} visible=${b.isVisible} geom=${b.hasGeometry}"
 
     private fun dumpPara(sb: StringBuilder, p: EpubParagraph) {
@@ -44,6 +47,13 @@ class MultiBookDiagnostic {
                 "spB=${p.spaceBeforeEm} spA=${p.spaceAfterEm} color=${p.color} " +
                 "lh=${p.lineHeightEm} hardBreak=${p.hardBreak} role=${p.role}"
         )
+        if (p.cells.isNotEmpty()) {
+            sb.appendLine(
+                "    cells=" + p.cells.joinToString(" / ") { c ->
+                    "[${c.text} W=${c.widthPx} pad=${c.padEndPx} al=${c.align} sz=${c.sizeScale}]"
+                }
+            )
+        }
         if (p.runs.isNotEmpty()) {
             sb.appendLine(
                 "    runs=" + p.runs.joinToString(" / ") { r ->
@@ -62,6 +72,18 @@ class MultiBookDiagnostic {
             sb.appendLine(
                 "    img src=${p.imageSrc} kind=${p.imageKind} bleed=${p.bleedEdges} " +
                     "widthPct=${p.widthPercent} float=${p.floats.size}"
+            )
+        }
+        /* P4-11：图集与音视频。 */
+        p.gallery?.let { g ->
+            sb.appendLine("    gallery frames=${g.size}")
+            g.frames.take(8).forEachIndexed { i, f ->
+                sb.appendLine("      [$i] ${f.src} title=${f.title} sub=${f.subtitle}")
+            }
+        }
+        p.media?.let { m ->
+            sb.appendLine(
+                "    media kind=${m.kind} src=${m.src} poster=${m.poster} label=${m.label}"
             )
         }
         p.fontPath?.let { sb.appendLine("    font=$it") }
@@ -175,10 +197,43 @@ class MultiBookDiagnostic {
             "《诡秘之主》插图版（含番外）.epub",
             listOf(
                 "OEBPS/Text/copyright.xhtml" to "版权信息",
-                "OEBPS/Text/illustration.xhtml" to "制作说明"
+                "OEBPS/Text/illustration.xhtml" to "制作说明",
+                // P4-11：23 帧图集（多看是「一帧一屏 + 圆点」，不是 23 屏长卷）
+                "OEBPS/Text/gallery.xhtml" to "画廊图(23帧)"
             ),
             rawPages = setOf("OEBPS/Text/copyright.xhtml", "OEBPS/Text/illustration.xhtml")
         )
+        /* P4-11：四本样书里**都没有**音视频，写一段合成样张验证解析与块语义。
+         * 不造整本 epub 的理由：音视频的判据全在 DOM → 段落这一层，
+         * 外面套一层 zip 只会把失败原因藏进打包细节。 */
+        sb.appendLine()
+        sb.appendLine("========== 合成样张：音视频（无真实书，见 PATCHES P4-11）==========")
+        run {
+            val html = """
+                <p>下面是本章配乐：</p>
+                <audio src="../Media/bgm.mp3" title="背景音乐"></audio>
+                <p>以及一段视频：</p>
+                <video poster="../Images/poster.jpg" title="演示">
+                  <source src="../Media/clip.mp4" type="video/mp4"/>
+                </video>
+                <p>多看的行内小喇叭：<span class="duokan-audio"><a href="../Media/note1.mp3">▶</a></span></p>
+            """.trimIndent()
+            val doc = Jsoup.parse("<html><head></head><body>$html</body></html>")
+            val computer = EpubStyleComputer(
+                baseTextSizePx = baseSize,
+                baseTextColor = 0xFF000000.toInt(),
+                loadCss = { _, _ -> "" }
+            )
+            val paras = EpubParagraphBuilder(
+                baseTextSizePx = baseSize,
+                defaultIndentEm = 2f,
+                defaultAlign = EpubParaAlign.JUSTIFY
+            ).build(doc.body(), computer, "OEBPS/Text/ch1.xhtml")
+            paras.forEachIndexed { i, p ->
+                sb.appendLine(" #$i")
+                dumpPara(sb, p)
+            }
+        }
         val out = File("build/tmp/multi_probe.txt")
         out.parentFile?.mkdirs()
         out.writeText(sb.toString())

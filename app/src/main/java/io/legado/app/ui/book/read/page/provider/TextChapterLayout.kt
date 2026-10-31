@@ -34,15 +34,18 @@ import io.legado.app.model.localBook.epubcss.EpubDuokanCompat
 import io.legado.app.model.localBook.epubcss.EpubFloat
 import io.legado.app.model.localBook.epubcss.EpubFloatFrame
 import io.legado.app.model.localBook.epubcss.EpubFloatSide
+import io.legado.app.model.localBook.epubcss.EpubGallery
 import io.legado.app.model.localBook.epubcss.EpubImageKind
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParaType
 import io.legado.app.model.localBook.epubcss.EpubParagraph
 import io.legado.app.model.localBook.epubcss.StructuredChapter
 import io.legado.app.ui.book.read.page.entities.TextChapter
+import io.legado.app.ui.book.read.page.entities.GalleryPage
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.ui.book.read.page.entities.column.ImageColumn
+import io.legado.app.ui.book.read.page.entities.column.MediaColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.fastSum
@@ -271,7 +274,10 @@ class TextChapterLayout(
      * 三个判据，任一成立就算「书的标题作数」，阅读器不再插自己的标题：
      * 1. 第一个非图段是 `h1`..`h6` —— 这就是作者写的章节标题，直接听书的；
      * 2. 第一个非图段是普通块，但文本与章节名一致（[isSameTitle]，含后缀匹配）；
-     * 3. 全章只有图片、没有任何文字 —— 封面页/纯插图页，插一行「Cover」只会破坏版面。
+     * 3. 全章只有图片、没有任何文字 —— 封面页/纯插图页，插一行「Cover」只会破坏版面；
+     * 4. 第一个非图段虽是普通块，但**长得就是个标题**（居中 + 字号不小于正文 + 短句）
+     *    —— 凡人修仙传卷首就是 `div.vol-title{text-align:center;font-size:1.4em}`，
+     *    这类 div 在 CSS 里承担 h1 的角色，`type == HEADING` 那条认不出来。
      *
      * 🔴 第 1 条是 P4-7 新加的，也是真机上「所有章节都插了章节名」的直接原因：
      * 多看制书的目录名几乎都带序号前缀（「第二章 番外：赵霜点」），而书内 `<h2>` 只写
@@ -292,7 +298,31 @@ class TextChapterLayout(
         } ?: return false
         if (first.type == EpubParaType.HEADING) return true
         if (first.type != EpubParaType.BODY) return false
+        if (looksLikeTitle(first)) return true
         return isSameTitle(first.text, displayTitle)
+    }
+
+    /**
+     * 「长得就是个标题」的首段（P4-10）。
+     *
+     * 制书工具产出的 EPUB 里，卷名/部名经常写在 `div` 而不是 `h1`..`h6` 上 ——
+     * 凡人修仙传 `Section0002.xhtml` 就是
+     * `<div class="vol-title">作品相关</div>`（`text-align:center; font-size:1.4em`），
+     * 而这一章的目录名是 ncx 父节点的「第一卷 七玄门风云」。
+     * 只看 `type == HEADING` 会判成「书里没有标题」⇒ 阅读器在图片之前插一行
+     * 「第一卷 七玄门风云」—— 多看不插，因为书的版面本身已经是完整的卷首页。
+     *
+     * 判据三条**同时**成立（刻意收紧：只有第一章雇下的那一版 Mr 喊得住）：
+     * - 居中（`center` 之外还有一种常见写法是 margin auto，但居中足够覆盖九成）；
+     * - 字号不小于正文（标题 ≥ 1em）；
+     * - 短句且不是以句号结尾（引文、题记通常很长或以标点收尾）。
+     */
+    private fun looksLikeTitle(para: EpubParagraph): Boolean {
+        if (para.align != EpubParaAlign.CENTER) return false
+        if (para.sizeScale < 1f) return false
+        val text = para.text.trim()
+        if (text.isEmpty() || text.length > 30) return false
+        return text.last() !in "。，、；：？！.”\"」』"
     }
 
     /**
@@ -1441,27 +1471,60 @@ class TextChapterLayout(
          * 诡秘之主制作说明页 `div.box`（卡片）里的 `p.box-note{padding:1.5px 10px}`
          * 就是如此：只有卡片内缩，注释文字会贴上卡片边框。
          */
+        /**
+         * P4-10：作者写给这个盒子的**内容宽度**（px；0 = 未指定，撑满可用宽度）。
+         *
+         * 诡秘之主卷首 `h1.volume-title{width:35px}`，配上 padding/边框正好一个字宽，
+         * 「小丑」于是一个字一行竖着排 —— 不消费它，两字满满当当横排铺满版心，
+         * 多看那条带边框的窄竖标题完全不见。
+         */
+        boxWidthPx: Float = 0f,
+        /** P4-10：同上，百分比形式（0..1）；排版层才有版心宽度，换算只能在这里做 */
+        boxWidthPercent: Float = 0f,
         extraInsetLeftPx: Float = 0f,
         extraInsetRightPx: Float = 0f,
     ) {
         /* 盒子几何：左侧内缩 = margin + 边框 + padding，右侧同理。
-         * 与 [EpubBox.hasGeometry] 同一个口径，垂直方向不在这里处理（已折进段距）。 */
-        val insetLeft = (if (box != null) {
-            (box.margin.leftPx + box.padding.leftPx + box.border.widthPx).toInt()
+         * 与 [EpubBox.hasGeometry] 同一个口径，垂直方向不在这里处理（已折进段距）。
+         *
+         * P4-10：盒子可能**写死了宽度**（`width:35px` / `width:60%`）。
+         * CSS 默认 content-box：`width` 是内容宽，边框与 padding 加在它外面。
+         * 盒子于是在「版心扣掉 margin」这块地方按 `align` 定位
+         * （居中/靠右来自 `margin:auto` 的书写习惯，这里用 `text-align` 近似），
+         * 剩下的空白不画任何东西 —— 这才是浏览器渲染 `width` 的样子。 */
+        val marginLeftPx = box?.margin?.leftPx ?: 0f
+        val marginRightPx = box?.margin?.rightPx ?: 0f
+        val borderLeftPx = box?.border?.leftWidthPx ?: 0f
+        val borderRightPx = box?.border?.rightWidthPx ?: 0f
+        val padLeftPx = box?.padding?.leftPx ?: 0f
+        val padRightPx = box?.padding?.rightPx ?: 0f
+        val availOuter = visibleWidth - marginLeftPx - marginRightPx
+        val innerInset = borderLeftPx + borderRightPx + padLeftPx + padRightPx +
+            extraInsetLeftPx + extraInsetRightPx
+        val wantedContent = when {
+            boxWidthPercent > 0f -> (availOuter - innerInset) * boxWidthPercent.coerceIn(0.05f, 1f)
+            boxWidthPx > 0f -> boxWidthPx
+            else -> 0f
+        }
+        val contentWidth = if (wantedContent > 0f) {
+            wantedContent.coerceAtMost(availOuter - innerInset)
         } else {
-            0
-        }) + extraInsetLeftPx.toInt()
-        val insetRight = (if (box != null) {
-            (box.margin.rightPx + box.padding.rightPx + box.border.widthPx).toInt()
-        } else {
-            0
-        }) + extraInsetRightPx.toInt()
-        /* 盒子占满版心扣掉 margin 的那块；文字再往里让出边框 + padding */
-        val boxLeft = absStartX + (if (box != null) box.margin.leftPx.toInt() else 0)
-        val boxRight = absStartX + visibleWidth - (if (box != null) box.margin.rightPx.toInt() else 0)
-        val contentStartX = absStartX + insetLeft
-        /* Int 相减仍是 Int：不先 `toFloat()` 就没有 `coerceAtLeast(Float)` 可用 */
-        val lineWidth = (visibleWidth - insetLeft - insetRight).toFloat()
+            availOuter - innerInset
+        }.coerceAtLeast(0f)
+        /* 盒子在自己那块可用区间里的水平偏移量。
+         * 🔴 `align` 之外的 blank/START 都靠左：CSS 里「居中」几乎都伴随
+         * `margin:auto`，而 `left/right:auto` 的默认就是靠左。 */
+        val slack = (availOuter - innerInset - contentWidth).coerceAtLeast(0f)
+        val boxOffset = when (alignMode) {
+            EpubParaAlign.CENTER -> slack / 2f
+            EpubParaAlign.END -> slack
+            else -> 0f
+        }
+        val boxLeft = absStartX + marginLeftPx + boxOffset
+        val boxRight = boxLeft + borderLeftPx + padLeftPx + contentWidth + padRightPx + borderRightPx
+        val contentStartX = (boxLeft + borderLeftPx + padLeftPx + extraInsetLeftPx).roundToInt()
+        /* 断行宽度只到内容宽为止；下限两个字宽（盒子再窄也不能把行宽喂成负数） */
+        val lineWidth = (contentWidth - extraInsetLeftPx - extraInsetRightPx).toFloat()
             .coerceAtLeast(textPaint.textSize * 2f)
 
         /* P4-3：绕排几何。行高口径必须与下方 `durY += lineBox`
@@ -1552,8 +1615,8 @@ class TextChapterLayout(
             if (box != null) {
                 textLine.boxFrame = EpubBoxFrame(
                     box = box,
-                    left = boxLeft.toFloat(),
-                    right = boxRight.toFloat(),
+                    left = boxLeft,
+                    right = boxRight,
                     firstLine = boxFirstLine && lineIndex == 0,
                     lastLine = boxLastLine && lineIndex == specs.lastIndex,
                     extendTop = if (lineIndex == 0) boxExtendTopPx else 0f,
@@ -1722,6 +1785,26 @@ class TextChapterLayout(
                     }
                 }
 
+                /* P4-11：图集 = 独占一页 + 页内横向翻帧（多看语义）。
+                 * 不吃 `\n`：它不是文本段，和其它图片一样只占一个字符位。 */
+                EpubParaType.GALLERY -> {
+                    val gallery = para.gallery
+                    if (gallery != null && !gallery.isEmpty) {
+                        setTypeGallery(
+                            book = book,
+                            gallery = gallery,
+                            hasMore = index < paragraphs.lastIndex
+                        )
+                    }
+                }
+
+                /* P4-11：音视频块。 */
+                EpubParaType.MEDIA -> {
+                    if (para.media != null) {
+                        setTypeMediaBlock(book, para)
+                    }
+                }
+
                 EpubParaType.HR -> {
                     /* 分隔线：压平路径把它变成 `HR_PLACE_CHAR` 一个字符 + 一条
                      * `TextHtmlColumn(HR_PLACE_STR)` 画 3px 横线。结构化路径没有那个字符
@@ -1737,7 +1820,12 @@ class TextChapterLayout(
                     /* `fullText` 而不是 `text`：首字下沉的字符被摘到 floats 里，
                      * 用 text 会让本书字数统计少一个字/段（P4-3）。 */
                     wordCount += para.fullText.replace(noWordCountRegex, "").length
-                    setTypeStyledText(book, para, imageStyle)
+                    /* P4-10：表格行走列模型，普通段走常规结构化排版。 */
+                    if (para.isTableRow) {
+                        setTypeStructuredTableRow(book, para)
+                    } else {
+                        setTypeStyledText(book, para, imageStyle)
+                    }
                     pendingTextPage.lines.lastOrNull()?.isParagraphEnd = true
                     stringBuilder.append("\n")
                 }
@@ -2099,6 +2187,9 @@ class TextChapterLayout(
             extraInsetRightPx = if (para.containerBox != null) {
                 para.box?.padding?.rightPx ?: 0f
             } else 0f,
+            // P4-10：盒子的显式宽度（`width:35px` ⇒ 窄盒 ⇒ 一个字一行）
+            boxWidthPx = boxForExtend?.widthPx ?: 0f,
+            boxWidthPercent = boxForExtend?.widthPercent ?: 0f
         )
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm
@@ -2150,9 +2241,10 @@ class TextChapterLayout(
         val start: Float
         val end: Float
         if (box != null) {
-            start = absStartX + box.margin.leftPx + box.padding.leftPx + box.border.widthPx
+            // P4-10：用**单边**宽：作者只写 `border-left` 时右边不应有 interior offset
+            start = absStartX + box.margin.leftPx + box.padding.leftPx + box.border.leftWidthPx
             end = absStartX + visibleWidth -
-                (box.margin.rightPx + box.padding.rightPx + box.border.widthPx)
+                (box.margin.rightPx + box.padding.rightPx + box.border.rightWidthPx)
             textLine.boxFrame = EpubBoxFrame(
                 box = box,
                 left = absStartX + box.margin.leftPx,
@@ -2187,6 +2279,247 @@ class TextChapterLayout(
         durY += textHeight * lineSpacingExtra
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm
+        }
+    }
+
+    /**
+     * 表格行（P4-10）：按**列模型**把一行摊到一条文本行上。
+     *
+     * 旧实现（P4-7d）把每格文本用全角空格补齐再拼成一段 —— 空格进了正文，
+     * 字数统计/搜索/TTS 全部多出不存在的字符；而 CJK 与西文混排时「N 个全角空格」
+     * 对不齐，观感就是「表格分条渲染、歪歪扭扭」。
+     *
+     * 这里直接给每格算一个**绝对 x 起点**：
+     * - 列宽由解析层按整表最大值写定（见 `EpubParagraphBuilder.walkTable`）；
+     * - 总宽超过可用宽度就整表等比缩小（不会丢列）；
+     * - 每格再按自己的 `text-align` 在列内摆：
+     *   `td.role{text-align:center}` 的「序列9：」才会真的居中停在自己的列里；
+     * - 每格用自己的字号取样 measure（`td.role{font-size:0.9em}` 比第二列小），
+     *   列内有换不开的长文本时按列宽溢出（表格单元格不折行，与浏览器 `nowrap` 同口径）。
+     *
+     * 🔴 文本仍是各格内容的**直接拼接**（不插任何填充字符），`chapterPosition`
+     * 的守恒保证与普通段落完全一致 —— 这也是告别 P4-7d 的主要原因。
+     */
+    private suspend fun setTypeStructuredTableRow(
+        book: Book,
+        para: EpubParagraph
+    ) {
+        val cells = para.cells
+        if (cells.isEmpty()) return
+        val baseHeight = contentPaintTextHeight
+        if (para.spaceBeforeEm > 0f) {
+            durY += baseHeight * para.spaceBeforeEm
+        }
+        /* 可用区间：容器盒子（`div.intro-box` 卡片）与其它段同一个口径 ——
+         * 否则表格会画到卡片边框外面，看着像「表格不归容器管」。 */
+        val box = para.containerBox
+        val start = if (box != null) {
+            absStartX + box.margin.leftPx + box.padding.leftPx + box.border.leftWidthPx
+        } else {
+            absStartX.toFloat()
+        }
+        val availWidth = (if (box != null) {
+            absStartX + visibleWidth -
+                (box.margin.rightPx + box.padding.rightPx + box.border.rightWidthPx)
+        } else {
+            absStartX + visibleWidth.toFloat()
+        } - start).coerceAtLeast(contentPaint.textSize * 2f)
+        val totalWidth = cells.sumOf { (it.widthPx + it.padEndPx).toDouble() }.toFloat()
+        val scale = if (totalWidth > availWidth && totalWidth > 0f) {
+            availWidth / totalWidth
+        } else {
+            1f
+        }
+        val rowScale = cells.maxOf { it.sizeScale }.coerceIn(0.5f, 4f)
+        val textHeight = contentPaintTextHeight * rowScale
+        val lineBox = if (para.lineHeightEm > 0.01f) {
+            (para.lineHeightEm * contentPaint.textSize * rowScale).coerceAtLeast(textHeight)
+        } else {
+            textHeight * lineSpacingExtra
+        }
+        prepareNextPageIfNeed(durY + lineBox)
+        val textLine = TextLine()
+        textLine.text = para.text
+        if (box != null) {
+            textLine.boxFrame = EpubBoxFrame(
+                box = box,
+                left = absStartX + box.margin.leftPx,
+                right = absStartX + visibleWidth - box.margin.rightPx,
+                firstLine = para.containerFirst,
+                lastLine = para.containerLast,
+                extendTop = boxExtendPx(
+                    para.spaceBeforeEm, baseHeight, box.margin.topPx, contentPaint.textSize
+                ),
+                extendBottom = boxExtendPx(
+                    para.spaceAfterEm, baseHeight, box.margin.bottomPx, contentPaint.textSize
+                )
+            )
+        }
+        var cellX = 0f
+        for (cell in cells) {
+            val cellWidth = cell.widthPx * scale
+            if (cell.text.isNotEmpty()) {
+                val paint = if (kotlin.math.abs(cell.sizeScale - 1f) > 0.01f) {
+                    TextPaint(contentPaint).apply {
+                        textSize = contentPaint.textSize * cell.sizeScale
+                    }
+                } else {
+                    contentPaint
+                }
+                val widthsArray = allocateFloatArray(cell.text.length)
+                paint.getTextWidthsCompat(cell.text, widthsArray, reviewCharWidth)
+                val widths = widthsArray.take(cell.text.length)
+                val words = Array(cell.text.length) { cell.text[it].toString() }.asList()
+                val desired = widths.sum()
+                /* 格内对齐：`td.role{text-align:center}` 让「序列9：」居中停在本列 */
+                val offsetInCell = when (cell.align) {
+                    EpubParaAlign.CENTER -> (cellWidth - desired) / 2f
+                    EpubParaAlign.END -> cellWidth - desired
+                    else -> 0f
+                }.coerceAtLeast(0f)
+                addCharsToLineNatural(
+                    book, start.roundToInt(), textLine, words, paint,
+                    cellX + offsetInCell, false, null, widths, null, null, 0, availWidth, 0f
+                )
+            }
+            cellX += cellWidth + cell.padEndPx * scale
+        }
+        calcTextLinePosition(textPages, textLine, stringBuilder.length)
+        stringBuilder.append(para.text)
+        textLine.upTopBottom(
+            durY + (lineBox - textHeight) / 2f, textHeight, contentPaintFontMetrics
+        )
+        val textPage = pendingTextPage
+        textPage.addLine(textLine)
+        durY += lineBox
+        if (textPage.height < durY) {
+            textPage.height = durY
+        }
+        if (para.spaceAfterEm > 0f) {
+            durY += baseHeight * para.spaceAfterEm
+        }
+    }
+
+    /**
+     * 图集页（P4-11）：一帧一屏，横向翻帧由触摸层驱动（[GalleryPage]）。
+     *
+     * ## 版面几何
+     *
+     * ```
+     * ┌──────────────── 本页 ────────────────┐
+     * │            （上图：contain 缩放）      │  imageRect
+     * │                                        │
+     * ├────────────────────────────────────────┤
+     * │  图题（居中，正文号）                    │  captionTop
+     * │  图注（居中，0.85 号，最多 2 行）        │
+     * │              ● ○ ○                     │  dotsCenterY
+     * └────────────────────────────────────────┘
+     * ```
+     *
+     * 尺寸全部在**排版期**定好写进 [GalleryPage]：绘制层只按帧号取图，
+     * 不再做一次几何计算 —— 一边画一边算，翻页动画期间同一页会算出不同高度，
+     * 图跟着上下跳。
+     *
+     * 🔴 图集**必须**从新页开始、且画完就换页：它是「单页块」。
+     * 不换页的后果是正文接着排在圆点下面，而图集占满了整页 ⇒ 那几行字永远看不见
+     * （看得见的那点会盖在圆点上）。
+     */
+    private suspend fun setTypeGallery(book: Book, gallery: EpubGallery, hasMore: Boolean) {
+        if (pendingTextPage.lines.isNotEmpty()) {
+            prepareNextPageIfNeed()
+        }
+        /* 🔴 **必须先把每一帧的图片落到缓存目录**，再让绘制层去取。
+         *
+         * `ImageProvider.getImage` 只查本地缓存文件，文件不存在时返回错误占位图
+         * **并把占位图写进 LRU** —— 之后一直命中它。图集是「翻一帧画一帧」，
+         * 排版阶段不预热的话，用户翻到第 2 帧看到的就是一张「加载失败」，
+         * 而且不会自愈（除非清缓存）。整页图片段没有这个坑：它的排版路径
+         * （`setTypeStructuredImage`）会先 `getImageSize` 顺手把文件解出来。
+         *
+         * 用 `cacheImage` 而不是 `getImageSize`：只解压字节，不做 Bitmap 解边界，
+         * 23 帧加起来也只是一次顺序解压。 */
+        gallery.frames.forEach { frame ->
+            runCatching { ImageProvider.cacheImage(book, frame.src, ReadBook.bookSource) }
+        }
+        val base = contentPaintTextHeight
+        val pageTop = paddingTop.toFloat()
+        val pageBottom = paddingTop + visibleHeight.toFloat()
+        /* 图注带：标题 1.15 行 + 图注 2 行 × 0.9，再留 0.35 行呼吸。
+         * 取「最多」而不是按当前帧实测：不同帧的图注长短不一，按当前帧算会让
+         * 每翻一帧图的大小都变一次（视觉上像在缩放）。 */
+        val captionBand = base * (1.15f + 0.9f * 2f + 0.35f)
+        val dotsBand = 14.dpToPx().toFloat()
+        val imageTop = pageTop + base * 0.2f
+        val imageBottom = (pageBottom - captionBand - dotsBand)
+            .coerceAtLeast(imageTop + base * 3f)
+        val left = absStartX.toFloat()
+        val imageRect = android.graphics.RectF(
+            left, imageTop, left + visibleWidth.toFloat(), imageBottom
+        )
+        val textLine = TextLine(isImage = true)
+        textLine.text = " "
+        textLine.lineTop = 0f
+        textLine.lineBottom = pageBottom
+        calcTextLinePosition(textPages, textLine, stringBuilder.length)
+        val textPage = pendingTextPage
+        textPage.gallery = GalleryPage(
+            frames = gallery.frames,
+            imageRect = imageRect,
+            captionTop = imageBottom + base * 0.3f,
+            dotsCenterY = pageBottom - dotsBand / 2f
+        )
+        textPage.addLine(textLine)
+        durY = visibleHeight.toFloat()
+        if (textPage.height < durY) {
+            textPage.height = durY
+        }
+        /* 与图片段一致：占一个字符位（进度/偏移按行文本累计）。 */
+        stringBuilder.append(" ")
+        if (hasMore) {
+            prepareNextPageIfNeed()
+        }
+    }
+
+    /**
+     * 音视频块（P4-11）：居中一行，画成带圆角的「播放条」，点开播放器。
+     *
+     * 为什么不做成行内小图标（多看原样）：正文里一个 16px 的三角几乎点不中，
+     * 而书里这类音频往往是「本章配乐」，值得占一整行。
+     */
+    private suspend fun setTypeMediaBlock(book: Book, para: EpubParagraph) {
+        val media = para.media ?: return
+        /* 同图集：poster 若不预热，`MediaColumn` 画出来是错误占位图（见 [setTypeGallery]）。 */
+        media.poster?.let { poster ->
+            runCatching { ImageProvider.cacheImage(book, poster, ReadBook.bookSource) }
+        }
+        val base = contentPaintTextHeight
+        if (para.spaceBeforeEm > 0f) {
+            durY += base * para.spaceBeforeEm
+        }
+        val height = (base * 2.4f).coerceAtLeast(46.dpToPx().toFloat())
+        prepareNextPageIfNeed(durY + height)
+        val inset = contentPaint.textSize * 0.5f
+        val left = absStartX.toFloat()
+        val textLine = TextLine()
+        textLine.text = " "
+        textLine.addColumn(
+            MediaColumn(
+                start = left + inset,
+                end = left + visibleWidth.toFloat() - inset,
+                media = media
+            )
+        )
+        calcTextLinePosition(textPages, textLine, stringBuilder.length)
+        textLine.upTopBottom(durY, height, contentPaintFontMetrics)
+        val textPage = pendingTextPage
+        textPage.addLine(textLine)
+        durY += height
+        if (textPage.height < durY) {
+            textPage.height = durY
+        }
+        stringBuilder.append(" ")
+        if (para.spaceAfterEm > 0f) {
+            durY += base * para.spaceAfterEm
         }
     }
 
