@@ -50,14 +50,38 @@ data class EpubPageBackground(
          * 🔴 只认 [EpubComputedStyle] 上已经算好的字段，**不重新解析 CSS** ——
          * `background` 简写在 compute 阶段已经拆成 color/image/repeat/size/position
          * （见 `EpubStyleComputer`），这里再解析一遍必然与盒子层口径不一致。
+         *
+         * P4-8：`root` 是 `<body>` 元素本身。老制书工具喜欢写
+         * `<body bgcolor="#CC9966">` / `<body background="x.jpg">` ——
+         * HTML 表现属性**不进** CSS 计算样式，只读 style 会整个漏掉
+         * （诡秘之主简介页的土黄底就是 `bgcolor`）。属性只作兜底：
+         * CSS 里写过的以 CSS 为准。
          */
-        fun of(style: EpubComputedStyle): EpubPageBackground? {
+        fun of(
+            style: EpubComputedStyle,
+            root: org.jsoup.nodes.Element? = null,
+            /** 章节 xhtml 的 zip 内路径，用于解析 `background` 属性的相对地址 */
+            baseHref: String? = null
+        ): EpubPageBackground? {
             val background = style.background
             val hasImage = !background.imageHref.isNullOrEmpty()
-            val result = EpubPageBackground(
-                color = style.backgroundColor,
-                background = if (hasImage) background else EpubBackground.None
-            )
+            var color = style.backgroundColor
+            var bg = if (hasImage) background else EpubBackground.None
+            if (root != null) {
+                if (color == null) {
+                    color = root.attr("bgcolor").trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { EpubColor.parse(it) }
+                }
+                if (bg.imageHref.isNullOrEmpty()) {
+                    val attr = root.attr("background").trim()
+                    if (attr.isNotEmpty() && baseHref != null) {
+                        // HTML 属性里的相对路径与 CSS url() 同一套解析
+                        bg = bg.copy(imageHref = EpubPath.resolve(baseHref, attr))
+                    }
+                }
+            }
+            val result = EpubPageBackground(color = color, background = bg)
             return if (result.isVisible) result else null
         }
     }

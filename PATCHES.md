@@ -940,6 +940,54 @@ CSS 里 `background-color` **不继承** —— 这个错误被 P4-1 的盒子�
 - 画廊单元的 `box-shadow` 仍不画（绘制层没有阴影支持）
 - 图集单元的 8em 上边距（在 `.duokan-image-gallery` 容器上，容器本身不产段）仍然丢失
 
+### 32. `P4-8` — 空页崩溃 + 书籍行距 + 容器面板连续化 + 封面 cover + 目录补层级失效修复
+
+**触发**：用户真机回归《诡秘之主》插图版，六条反馈（附 15 张对比截图）：
+① `NoSuchElementException: List is empty` 崩在 `TextPage.upRenderHeight`；
+② 「制作说明行距丢失」（用户澄清：截图里的重影是翻页动画截图假象，忽略）；
+③ 简介页背景色没加上；④ 序列途径列表行间白条；⑤ 封面不全屏；⑥ 二级目录还是不支持。
+
+**探针**：`GuimiDiagnostic`（保留在 `src/test`，非 `@Test`，产物 `app/build/tmp/guimi_probe.txt`）
+拿真实 EPUB 跑解析链，逐页 dump `PAGE_BG` / 段落 / runs / box / containerBox / img / RAW HTML。
+关键证据：
+
+| 观察 | 证据 | 结论 |
+|---|---|---|
+| 简介页背景丢失 | `introduction.xhtml` 的 `<body bgcolor="#CC9966">` 是 **HTML 属性**，不进 CSS 计算样式 | `EpubPageBackground.of` 只读 style 必漏，属性要兜底 |
+| 序列途径白条 | 11 段全挂同一个 `.intro-box` 容器盒（白底+1px 边框），`containerFirst/Last` 正确 | 背景**按行拼贴**，段距不在任何一行的覆盖范围 |
+| 行距丢失 | `style.css` 里 `body{line-height:1.5em}`、`.box-note{line-height:1.35em}` 等 | `EpubComputedStyle.lineHeightPx` 一直在算但**从未被消费** |
+| 封面不全屏 | `cover.xhtml` 是 `<svg viewBox="0 0 1000 1333" width="100%" height="100%">` → `FULLSCREEN` | FULLSCREEN 按 contain 缩放，3:4 图在 9:19.5 屏上下留大条 |
+| 章节标题无样式 | `chapter1_1.xhtml` 标题 `size=1.6 color=-14211287` + bold run，**数据完整** | 非解析层过滤；等行距/标题归属修复后真机再验 |
+
+**六条改动**
+
+| 症状 | 根因 | 修法 |
+|---|---|---|
+| ① 崩溃 | P4-7c 之后「0 段落 + 有页面背景」的章（简介/卷首）走结构化路径不产行，`onPageCompleted` 拿空页走到 `lines.last()` | `TextPage.upRenderHeight` 空行守卫：`textLines.isEmpty()` ⇒ `renderHeight = height` |
+| ② 行距 | `lineHeightPx` 解析了没人用，行进距恒为 `textHeight × 阅读器行距` | `EpubParagraph.lineHeightEm`（em，落盘解耦字号）→ `setTypeText` 的 `lineBox = bookLineHeight × paint.textSize`（≥ 字形高），字形在行盒内垂直居中；书没写行距回退阅读器设置 |
+| ③ 背景色 | HTML 表现属性不进 CSS | `EpubPageBackground.of` 增加 `root: Element?`：CSS 优先，`bgcolor` / `background` 属性兜底（`EpubColor.parse` + `EpubPath.resolve`） |
+| ④ 白条 | 容器盒背景逐行拼贴，段与段的空隙没人画 | `EpubBoxFrame.extendTop/Bottom`：排版层把「本行上/下方到相邻段落的空隙」记在帧上（`boxExtendPx` = 段距 − margin，margin 在盒子外面不能涂），绘制层背景与左右边框延伸进空隙；HR 也挂容器帧 |
+| ⑤ 封面 | FULLSCREEN 按 contain | 改 cover（`maxOf(w比, h比)` 越界裁切），且 `lineTop = -contentTopInset` 顶到屏幕物理顶端 |
+| ⑥ 二级目录 | **`RuleDataInterface.getVariable(key)` 缺键返回 `""` 永不返回 null**，`alreadyTagged = any { getVariable(...) != null }` 恒真 ⇒ P4-7c 的重解析一次都没触发过 | 判定改 `isNotEmpty()`；且旧 bug 版本已把 `tocLevelChecked` 打上，标记键换代为 `tocLevelCheckedV2` 让它必再补一次 |
+
+**④ 的口径细节**：段距 = `(自身 margin + padding) / 字号`（builder 折的）。
+延伸量 = 整段距 **减掉 margin 那部分**（CSS 里 margin 在盒子外面，涂上去面板会撑大一圈，
+`.intro-box` 的 18px margin 会把卡片顶到紧贴上一块），下限 0（段距被 `maxSpaceEm`
+截断而 margin 更大时宁可不延伸）。容器优先于自身盒（与 `box = containerBox ?: box` 同口径）。
+
+**落盘**：`#EPUBP9` → `#EPUBP10`（`P|` 行尾部追加 `lineHeightEm`，追加在尾部不动老字段下标，
+decode 按 `fields.size > 16` 容错）。老缓存 decode 成功但缺字段 ⇒ 行距静默消失。
+
+**单测**：4 个测试文件的 `#EPUBP9` 断言同步 P10；全量 `testAppDebugUnitTest` **360 项全绿**
+（debug + release 双变体）。
+
+**已知取舍 / 待真机**
+- 书写了行距的 EPUB（多看系几乎都写）行距以书为准，阅读器「行间距」设置对它们失效 ——
+  与段距同一条政策（BOOK/MIXED = 书的设计优先）；`.coerceAtLeast(textHeight)` 防压叠
+- 章节标题样式（#51）：探针证明解析数据完整，待真机复验
+- 画廊（GALLERY_CELL）：解析层 70 段/23 cell 结构正确，边框已随容器帧绘制；网格布局不在本批
+- 修复 ⑥ 之后首次打开目录会重解析一次（1474 章，秒级）
+
 ## 构建与签名
 
 ```bash

@@ -438,6 +438,12 @@ data class TextLine(
         val h = height
         if (h <= 0f || right <= left + 0.5f) return
 
+        /* P4-8：延伸区。容器盒子跨段连续的空隙（段距）由排版层记在 frame 上，
+         * 背景与左右边框要画进这块空隙，上下边框/圆角仍按 first/last 只在真正的
+         * 盒子端点画。非容器盒子（单段盒子）延伸为 0，行为与之前完全一致。 */
+        val top = -frame.extendTop
+        val bottom = h + frame.extendBottom
+
         val paint = PaintPool.obtain()
         paint.isAntiAlias = true
         val alpha = (box.opacity.coerceIn(0f, 1f) * 255f).toInt()
@@ -456,7 +462,7 @@ data class TextLine(
             null
         }
         if (hasColor || shader != null) {
-            val rect = RectF(left, 0f, right, h)
+            val rect = RectF(left, top, right, bottom)
             if (rTL > 0f || rTR > 0f || rBL > 0f || rBR > 0f) {
                 val path = Path()
                 path.addRoundRect(
@@ -498,27 +504,27 @@ data class TextLine(
             paint.color = box.border.color ?: 0xFF000000.toInt()
             paint.alpha = alpha
             val half = bw / 2f
-            // 左右贯穿本行（接缝在行间，视觉上连续）
-            canvas.drawLine(left + half, 0f, left + half, h, paint)
-            canvas.drawLine(right - half, 0f, right - half, h, paint)
+            // 左右贯穿本行（含上下延伸区，接缝在行间与段间，视觉上连续）
+            canvas.drawLine(left + half, top, left + half, bottom, paint)
+            canvas.drawLine(right - half, top, right - half, bottom, paint)
             if (frame.firstLine) {
-                canvas.drawLine(left + half, half, right - half, half, paint)
+                canvas.drawLine(left + half, top + half, right - half, top + half, paint)
             }
             if (frame.lastLine) {
-                canvas.drawLine(left + half, h - half, right - half, h - half, paint)
+                canvas.drawLine(left + half, bottom - half, right - half, bottom - half, paint)
             }
             // 圆角弧：把直线端点让出来，避免弧与直线重叠加粗
             if (rTL > 0f && frame.firstLine) {
-                canvas.drawArc(left, 0f, left + rTL * 2f, rTL * 2f, 180f, 90f, false, paint)
+                canvas.drawArc(left, top, left + rTL * 2f, top + rTL * 2f, 180f, 90f, false, paint)
             }
             if (rTR > 0f && frame.firstLine) {
-                canvas.drawArc(right - rTR * 2f, 0f, right, rTR * 2f, 270f, 90f, false, paint)
+                canvas.drawArc(right - rTR * 2f, top, right, top + rTR * 2f, 270f, 90f, false, paint)
             }
             if (rBL > 0f && frame.lastLine) {
-                canvas.drawArc(left, h - rBL * 2f, left + rBL * 2f, h, 90f, 90f, false, paint)
+                canvas.drawArc(left, bottom - rBL * 2f, left + rBL * 2f, bottom, 90f, 90f, false, paint)
             }
             if (rBR > 0f && frame.lastLine) {
-                canvas.drawArc(right - rBR * 2f, h - rBR * 2f, right, h, 0f, 90f, false, paint)
+                canvas.drawArc(right - rBR * 2f, bottom - rBR * 2f, right, bottom, 0f, 90f, false, paint)
             }
         }
 
@@ -538,8 +544,11 @@ data class TextLine(
     private fun backgroundShader(frame: EpubBoxFrame): BitmapShader? {
         val book = ReadBook.book ?: return null
         val href = frame.box.background.imageHref ?: return null
+        /* P4-8：取样高度与定位都按含延伸区的完整盒子算 —— 背景图属于整个盒子，
+         * 不属于「行」。 */
+        val fullH = height + frame.extendTop + frame.extendBottom
         val w = frame.width.toInt().coerceAtLeast(1)
-        val hh = height.toInt().coerceAtLeast(1)
+        val hh = fullH.toInt().coerceAtLeast(1)
         val bitmap = runCatching { ImageProvider.getImage(book, href, w, hh) }.getOrNull()
             ?: return null
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
@@ -558,7 +567,7 @@ data class TextLine(
         val bw = bitmap.width.toFloat()
         val bh = bitmap.height.toFloat()
         val boxW = frame.width
-        val boxH = height
+        val boxH = fullH
         val scale = when (val size = frame.box.background.size) {
             is EpubBackgroundSize.Cover -> maxOf(boxW / bw, boxH / bh)
             is EpubBackgroundSize.Contain -> minOf(boxW / bw, boxH / bh)
@@ -578,9 +587,11 @@ data class TextLine(
         val scaledW = bw * scale
         val scaledH = bh * scale
         val pos = frame.box.background.position
+        /* 本行绘制坐标系的原点在 lineTop，延伸区往上多出 extendTop ——
+         * 背景要按整个盒子定位，先抵消这段偏移。 */
         matrix.postTranslate(
             (boxW - scaledW) * pos.xPercent,
-            (boxH - scaledH) * pos.yPercent
+            (boxH - scaledH) * pos.yPercent - frame.extendTop
         )
         shader.setLocalMatrix(matrix)
         return shader

@@ -106,11 +106,15 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
      */
     fun upgradeTocLevelIfNeeded(book: Book) {
         if (!book.isLocal) return
-        if (book.getVariable(TOC_LEVEL_CHECKED_KEY) == "1") return
+        if (book.getVariable(TOC_LEVEL_CHECKED_KEY_V2) == "1") return
         // `execute` 的 block 跑在 IO，onSuccess 跑回 Main —— 刷新列表必须在 Main
         execute {
             val chapters = appDb.bookChapterDao.getChapterList(book.bookUrl)
-            val alreadyTagged = chapters.any { it.getVariable(BookChapter.TOC_LEVEL_KEY) != null }
+            /* 🔴 P4-8 修复：`getVariable(key)` 缺键返回 `""`，**永远不是 null**
+             * （见 `RuleDataInterface.getVariable`）。写成 `!= null` 判定恒真，
+             * 「老书补目录层级」的重解析一次都不会触发 —— 这就是二级目录
+             * 真机一直不生效的根因。缺键的口径是空串。 */
+            val alreadyTagged = chapters.any { it.getVariable(BookChapter.TOC_LEVEL_KEY).isNotEmpty() }
             if (!alreadyTagged && chapters.isNotEmpty()) {
                 /* 重解析一次。与 [loadChapter] 同样口径：先删后插，
                  * 否则 `insert` 遇主键冲突是 REPLASE，会把旧行的 `variable` 一起带走。 */
@@ -121,7 +125,7 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
             }
             /* 不管这次有没有补出层级都打标记：解析口径已经跑过一遍了，
              * 下次开目录不必再来。放在 `execute` 内部而不是外面 —— 外面是 UI 线程。 */
-            book.putVariable(TOC_LEVEL_CHECKED_KEY, "1")
+            book.putVariable(TOC_LEVEL_CHECKED_KEY_V2, "1")
             appDb.bookDao.update(book)
         }.onError {
             AppLog.put("补目录层级失败\n${it.localizedMessage}", it)
@@ -131,8 +135,10 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
     }
 
     companion object {
-        /** 这本书的目录是否已按「带层级」的口径解析过（存在 [Book] 的 variable 里） */
-        private const val TOC_LEVEL_CHECKED_KEY = "tocLevelChecked"
+        /**
+         * 这本书的目录是否已按「带层级」的口径解析过（存在 [Book] 的 variable 里）。
+         */
+        private const val TOC_LEVEL_CHECKED_KEY_V2 = "tocLevelCheckedV2"
     }
 
     fun saveBookmark(treeUri: Uri) {

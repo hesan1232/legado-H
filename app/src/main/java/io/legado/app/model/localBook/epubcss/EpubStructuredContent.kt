@@ -78,10 +78,12 @@ class StructuredChapter(
  * P4-7c `PGB|` 行从「首段组尾部」移到「章节头部」⇒ `#EPUBP8` → `#EPUBP9`。
  *   （不升版的后果：老缓存里 `PGB|` 在段落组尾部，会被新代码当成「未知行跳过」，
  *    背景静默消失，且因为能 decode 成功而**不会重新生成** —— 正是最难查的那种。）
+ * P4-8 `P|` 行尾部追加 `lineHeightEm` 字段 ⇒ `#EPUBP9` → `#EPUBP10`。
+ *   （追加在尾部而不是插中间：老字段的下标一个都不动，解析按 `size > 16` 容错。）
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP9"
+    const val HEADER = "#EPUBP10"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -216,6 +218,8 @@ object EpubStructuredContent {
                 .append(paragraph.bleedEdges).append('|')
                 .append(paragraph.widthPercent.num()).append('|')
                 .append(paragraph.role.name)
+                // P4-8：书籍行距（em）。追加在尾部，老字段下标不动。
+                .append('|').append(paragraph.lineHeightEm.num())
                 .append('\n')
             // 正文里的换行在 builder 阶段已被折叠掉；这里兜一道，避免破坏行式结构
             sb.append(paragraph.text.replace('\n', ' ').replace('\r', ' ')).append('\n')
@@ -438,6 +442,12 @@ object EpubStructuredContent {
                 widthPercent = fields[14].toFloatOrNull() ?: 0f,
                 role = runCatching { EpubParaRole.valueOf(fields[15]) }
                     .getOrDefault(EpubParaRole.BODY_TEXT),
+                // P4-8：行距（追加字段，老缓存没有 ⇒ 0 = 跟随阅读器行距）
+                lineHeightEm = if (fields.size > 16) {
+                    fields[16].toFloatOrNull()?.coerceIn(0f, 8f) ?: 0f
+                } else {
+                    0f
+                },
                 text = text,
                 runs = runs,
                 box = box,

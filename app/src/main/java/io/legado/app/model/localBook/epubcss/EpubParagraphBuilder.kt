@@ -229,8 +229,12 @@ class EpubParagraphBuilder(
          * 🔴 挂在首段上的写法在**空章**上必然失败：道诡异仙的「内容简介」「第壹卷」
          * 只有 `<h1 style="display:none">` + `<p>&nbsp;</p>`，段落数为 0，
          * 没有首段可挂 ⇒ 背景丢失 ⇒ 用户看到白页。而这类「整页就一张底图」的章节
-         * 恰恰是最依赖背景的。 */
-        pageBackground = EpubPageBackground.of(rootStyle)
+         * 恰恰是最依赖背景的。
+         *
+         * P4-8：`<body bgcolor="#CC9966">` 这种 **HTML 属性**写法不进 CSS 计算样式
+         * （诡秘之主的简介页就是它），只读计算样式会漏 —— 把根元素一并交给
+         * [EpubPageBackground.of]，属性作为 CSS 之后的兜底。 */
+        pageBackground = EpubPageBackground.of(rootStyle, rootElement, baseHref)
         return result
     }
 
@@ -1032,6 +1036,13 @@ class EpubParagraphBuilder(
             } else {
                 1f
             },
+            /* P4-8：书籍行距（em）。`lineHeightPx` 是 compute 阶段折算的 px 值
+             * （可继承，`body{line-height:1.5em}` 会传给每个段落），
+             * 换回 em 存 —— 落盘后与字号解耦。0 = 书里没写。 */
+            lineHeightEm = style.lineHeightPx
+                ?.takeIf { it > 0f && paraFontSize > 0f }
+                ?.let { (it / paraFontSize).coerceIn(0.5f, 6f) }
+                ?: 0f,
             color = style.color?.takeIf { it != baseTextColor },
             runs = runs,
             className = ctx?.className,

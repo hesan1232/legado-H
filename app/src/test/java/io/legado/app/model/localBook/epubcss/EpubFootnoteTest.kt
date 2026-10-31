@@ -212,7 +212,7 @@ class EpubFootnoteTest {
             )
         )
         val encoded = EpubStructuredContent.encode(original, 20f)
-        assertTrue("版本必须升到 P9", encoded.startsWith("#EPUBP9"))
+        assertTrue("版本必须升到 P10", encoded.startsWith("#EPUBP10"))
         assertTrue("C 行必须在", encoded.contains("\nC|"))
 
         val decoded = EpubStructuredContent.decode(encoded)

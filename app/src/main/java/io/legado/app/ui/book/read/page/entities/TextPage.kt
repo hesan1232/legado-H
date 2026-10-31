@@ -365,6 +365,15 @@ data class TextPage(
     }
 
     fun upRenderHeight() {
+        /* P4-8：0 行页必须守卫。结构化路径下「整章只有一张页面背景」的章节
+         * （简介/卷首，正文是 display:none 的隐藏标题）段落数为 0，
+         * `setTypeStructured` 不产生任何行，收尾的 [onPageCompleted] 会拿着
+         * 空页面走到这里 —— 真机崩溃 `NoSuchElementException: List is empty`
+         * 就是从 `lines.last()` 来的。空页高度取页面逻辑高度（背景要铺满它）。 */
+        if (textLines.isEmpty()) {
+            renderHeight = height.toInt().coerceAtLeast(0)
+            return
+        }
         renderHeight = ceil(lines.last().lineBottom).toInt()
         if (leftLineSize > 0 && leftLineSize != lines.size) {
             val leftHeight = ceil(lines[leftLineSize - 1].lineBottom).toInt()

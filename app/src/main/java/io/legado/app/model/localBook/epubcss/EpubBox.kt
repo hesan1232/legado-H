@@ -161,7 +161,21 @@ data class EpubBoxFrame(
     /** 本行是否为盒子首行（决定画上边框与上圆角） */
     val firstLine: Boolean,
     /** 本行是否为盒子末行（决定画下边框与下圆角） */
-    val lastLine: Boolean
+    val lastLine: Boolean,
+    /**
+     * 本行向上延伸的背景高度 px（P4-8）。
+     *
+     * 容器盒子（`div.intro-box` 这类横跨多段的块）的背景/左右边框此前**按行拼贴**，
+     * 段与段之间的段距（spaceBefore/After）不在任何一行的覆盖范围内 ——
+     * 真机表现就是「序列途径列表每一行背后一条白条，行间露出深色底」。
+     * 排版层把「本行上方/下方到相邻段落之间的空隙」记在这里，
+     * 绘制层把背景与左右边框延伸进这块空隙，拼出来的才是连续面板。
+     *
+     * 只有背景、左右边框延伸；上下边框/圆角仍严格按 [firstLine] / [lastLine]。
+     */
+    val extendTop: Float = 0f,
+    /** 本行向下延伸的背景高度 px（P4-8，语义同 [extendTop]） */
+    val extendBottom: Float = 0f
 ) {
     val width: Float get() = (right - left).coerceAtLeast(0f)
 }

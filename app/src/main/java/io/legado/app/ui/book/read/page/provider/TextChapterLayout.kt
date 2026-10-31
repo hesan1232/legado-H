@@ -1417,6 +1417,23 @@ class TextChapterLayout(
          * 两者同时存在时先按 box 扣 inset，再在剩余宽度上算绕排。
          */
         floats: List<EpubFloat> = emptyList(),
+        /**
+         * 书籍 CSS 的行距（em，相对本段字号）（P4-8）。
+         *
+         * > 0 时每行的行进距 = `bookLineHeight * paint.textSize`（即书籍声明的
+         * 行盒高度），替换阅读器的 `textHeight * lineSpacingExtra` ——
+         * 多看系制书几乎都在样式表里写行距，不消费它就是「制作说明行行叠字」。
+         * 字形在行盒内垂直居中（浏览器行为），行盒不小于字形高度。
+         */
+        bookLineHeight: Float = 0f,
+        /**
+         * 盒子背景在本段首行向上 / 末行向下延伸的高度 px（P4-8）。
+         *
+         * 段距（spaceBefore/After）产生行与行之间的空隙，容器盒子的背景与左右
+         * 边框必须画进空隙，拼出来才是连续面板（序列途径页的白条就是缺它）。
+         */
+        boxExtendTopPx: Float = 0f,
+        boxExtendBottomPx: Float = 0f,
     ) {
         /* 盒子几何：左侧内缩 = margin + 边框 + padding，右侧同理。
          * 与 [EpubBox.hasGeometry] 同一个口径，垂直方向不在这里处理（已折进段距）。 */
@@ -1438,10 +1455,17 @@ class TextChapterLayout(
         val lineWidth = (visibleWidth - insetLeft - insetRight).toFloat()
             .coerceAtLeast(textPaint.textSize * 2f)
 
-        /* P4-3：绕排几何。行高口径必须与下方 `durY += textHeight * lineSpacingExtra`
+        /* P4-3：绕排几何。行高口径必须与下方 `durY += lineBox`
          * 完全一致，否则「障碍占 2 行」会算成 3 行或 1 行，文字要么压图要么留空。 */
-        val lineHeightPx = textHeight * lineSpacingExtra
-        val floatFrames = resolveFloatFrames(book, floats, lineWidth, lineHeightPx, textPaint)
+        /* P4-8：行盒高度。书籍声明了 line-height 就用书的（换算成 px），
+         * 且不小于字形高度（防止 `line-height:1.2em` 之类把行压叠）；
+         * 没声明回退阅读器行距。 */
+        val lineBox = if (bookLineHeight > 0.01f) {
+            (bookLineHeight * textPaint.textSize).coerceAtLeast(textHeight)
+        } else {
+            textHeight * lineSpacingExtra
+        }
+        val floatFrames = resolveFloatFrames(book, floats, lineWidth, lineBox, textPaint)
         val flow = ParagraphFlow(lineWidth, floatFrames)
 
         val widthsArray = allocateFloatArray(text.length)
@@ -1499,7 +1523,7 @@ class TextChapterLayout(
         specs.forEachIndexed { lineIndex, spec ->
             val textLine = TextLine(isTitle = isTitle)
             if (fontPath != null) textLine.fontPath = fontPath
-            prepareNextPageIfNeed(durY + textHeight)
+            prepareNextPageIfNeed(durY + lineBox)
             val lineText = spec.text
             val words = spec.words
             val widths = spec.widths
@@ -1514,14 +1538,17 @@ class TextChapterLayout(
             val lineCompress = spec.compress
             textLine.text = lineText
             /* P4-2：盒子帧。首行/末行标记决定这一行画不画上下边框与上下圆角。
-             * 单行段落时两者同时为 true，四个角都生效。 */
+             * P4-8：首行/末行携带段距延伸量，容器盒子的背景与左右边框
+             * 要连续地画过段与段之间的空隙。 */
             if (box != null) {
                 textLine.boxFrame = EpubBoxFrame(
                     box = box,
                     left = boxLeft.toFloat(),
                     right = boxRight.toFloat(),
                     firstLine = boxFirstLine && lineIndex == 0,
-                    lastLine = boxLastLine && lineIndex == specs.lastIndex
+                    lastLine = boxLastLine && lineIndex == specs.lastIndex,
+                    extendTop = if (lineIndex == 0) boxExtendTopPx else 0f,
+                    extendBottom = if (lineIndex == specs.lastIndex) boxExtendBottomPx else 0f
                 )
             }
             /* P4-3：绕排障碍只在**首行**挂 —— 图形/大字跨 N 行，但绘制对象只有一套，
@@ -1600,10 +1627,12 @@ class TextChapterLayout(
             }
             calcTextLinePosition(textPages, textLine, stringBuilder.length)
             stringBuilder.append(lineText)
-            textLine.upTopBottom(durY, textHeight, fontMetrics)
+            /* P4-8：字形在行盒内垂直居中（浏览器 line-height 语义）。
+             * 行盒比字形高出来的部分均分到上下。 */
+            textLine.upTopBottom(durY + (lineBox - textHeight) / 2f, textHeight, fontMetrics)
             val textPage = pendingTextPage
             textPage.addLine(textLine)
-            durY += textHeight * lineSpacingExtra
+            durY += lineBox
             if (textPage.height < durY) {
                 textPage.height = durY
             }
@@ -1821,6 +1850,16 @@ class TextChapterLayout(
             width *= maxHeight / height
             height = maxHeight
         }
+        /* P4-8：`duokan-page-fullscreen`（含 SVG 封面）是 **cover** 语义 ——
+         * 铺满整页，比例差的部分越界裁掉（视图层裁剪兜着）。
+         * 之前按 contain 处理：3:4 的封面图在 9:19.5 的屏上上下留出大条主题底色，
+         * 真机反馈就是「封面页面没全屏」。仅对 FULLSCREEN 收紧；SINGLE/GALLERY_CELL
+         * 仍按「完整看到这张图」处理。 */
+        if (kind == EpubImageKind.FULLSCREEN) {
+            val coverScale = maxOf(contentWidth / naturalW, maxHeight / naturalH)
+            width = naturalW * coverScale
+            height = naturalH * coverScale
+        }
 
         // ---- 分页 ----
         /* `startsNewPage`：必须从页顶开始的三种图 —— 独占页语义、阅读器「单图」、
@@ -1853,7 +1892,9 @@ class TextChapterLayout(
          * 所以「顶到屏幕」在本坐标系里就是负值。改造前这里写 0f，等于顶到页眉下方，
          * 状态栏那一条永远是背景色（用户看到的「空白」）。
          * 左右同理：`slotLeft` 的下限是 0（内容视图左边缘 = 屏幕左边缘）。 */
-        val lineTop = if (bleedTop) {
+        val lineTop = if (bleedTop || kind == EpubImageKind.FULLSCREEN) {
+            /* P4-8：全屏页与上出血一样，顶到屏幕物理顶端（含状态栏），
+             * 否则封面页上面永远留着一条页眉底色。 */
             -ChapterProvider.contentTopInset.toFloat()
         } else {
             durY + paddingTopF
@@ -1969,6 +2010,11 @@ class TextChapterLayout(
         if (para.leadingLetter.isNotEmpty()) {
             stringBuilder.append(para.leadingLetter)
         }
+        /* P4-8：盒子背景延伸量的口径。容器优先（与下方 `box = containerBox ?: box` 一致）。
+         * 延伸的是「段距里属于盒子内部的那一半」—— 段距 = 自身 margin + padding
+         * （builder 把它们一起折进 spaceBefore/AfterEm），而 CSS 里 margin 在盒子**外面**，
+         * 背景不该涂过去；padding 则必须涂（见 EpubParagraphBuilder 段距处的注释）。 */
+        val boxForExtend = para.containerBox ?: para.box
         setTypeText(
             book = book,
             text = withIndent(para),
@@ -2023,10 +2069,43 @@ class TextChapterLayout(
             fontPath = para.fontPath,
             // P4-3：绕排障碍（浮动图 / 首字下沉）—— 有值就逐行变宽度
             floats = para.floats,
+            // P4-8：书籍行距（em）与盒子背景的段距延伸。
+            bookLineHeight = para.lineHeightEm,
+            boxExtendTopPx = boxExtendPx(
+                spaceEm = para.spaceBeforeEm,
+                textHeight = textHeight,
+                marginPx = boxForExtend?.margin?.topPx ?: 0f,
+                fontPx = paint.textSize
+            ),
+            boxExtendBottomPx = boxExtendPx(
+                spaceEm = para.spaceAfterEm,
+                textHeight = textHeight,
+                marginPx = boxForExtend?.margin?.bottomPx ?: 0f,
+                fontPx = paint.textSize
+            ),
         )
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm
         }
+    }
+
+    /**
+     * P4-8：盒子背景要往段距里延伸多少 px。
+     *
+     * 段距 [spaceEm] 是 `(margin + padding) / 字号`（builder 折的），
+     * 延伸量 = 整段距 **减掉 margin 那部分** —— margin 在盒子外面，涂上去
+     * 等于把面板撑大一圈（`.intro-box` 的 18px margin 会把卡片顶到紧贴上一块）。
+     * 结果下限为 0：`margin` 比段距还大（段距被 `maxSpaceEm` 截断）时宁可不延伸。
+     */
+    private fun boxExtendPx(
+        spaceEm: Float,
+        textHeight: Float,
+        marginPx: Float,
+        fontPx: Float
+    ): Float {
+        if (spaceEm <= 0f || fontPx <= 0f) return 0f
+        val spacePx = textHeight * spaceEm
+        return (spacePx - marginPx).coerceIn(0f, spacePx)
     }
 
     /**
@@ -2048,8 +2127,33 @@ class TextChapterLayout(
         }
         val textLine = TextLine()
         prepareNextPageIfNeed(durY + textHeight)
-        val start = absStartX.toFloat()
-        val end = start + visibleWidth.toFloat()
+        /* P4-8：HR 也要挂容器盒子帧。制作说明页的 `<hr class="box-line">` 在
+         * `div.zzsm` 容器里 —— 不挂帧，这一行既不画容器背景也不延伸，
+         * 容器面板在分隔线处断开（真机见「白条中间缺一口」）。 */
+        val box = para.containerBox
+        val start: Float
+        val end: Float
+        if (box != null) {
+            start = absStartX + box.margin.leftPx + box.padding.leftPx + box.border.widthPx
+            end = absStartX + visibleWidth -
+                (box.margin.rightPx + box.padding.rightPx + box.border.widthPx)
+            textLine.boxFrame = EpubBoxFrame(
+                box = box,
+                left = absStartX + box.margin.leftPx,
+                right = absStartX + visibleWidth - box.margin.rightPx,
+                firstLine = para.containerFirst,
+                lastLine = para.containerLast,
+                extendTop = boxExtendPx(
+                    para.spaceBeforeEm, textHeight, box.margin.topPx, contentPaint.textSize
+                ),
+                extendBottom = boxExtendPx(
+                    para.spaceAfterEm, textHeight, box.margin.bottomPx, contentPaint.textSize
+                )
+            )
+        } else {
+            start = absStartX.toFloat()
+            end = start + visibleWidth.toFloat()
+        }
         textLine.text = HR_PLACE_CHAR
         textLine.addColumn(
             TextHtmlColumn(

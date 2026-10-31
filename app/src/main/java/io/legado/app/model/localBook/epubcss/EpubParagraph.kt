@@ -37,6 +37,17 @@ data class EpubParagraph(
     val spaceAfterEm: Float = 0f,
     /** 本段主字号相对基准字号的缩放（h1=2.0、正文=1.0） */
     val sizeScale: Float = 1f,
+    /**
+     * 书籍 CSS 的 `line-height`（em，相对本段字号）（P4-8）。
+     *
+     * 多看系制书几乎都在样式表里写 `body{line-height:1.5em}`、
+     * `.box-note{line-height:1.35em}` —— 没有这个字段的年代，排版层的行进距
+     * 只能用 `textHeight * 阅读器行距`，书籍声明的行距被整个丢掉，
+     * 真机表现就是「制作说明的小字行行叠在一起」。
+     *
+     * 0 = 书里没写（绝大多数网络小说转的 EPUB），排版层回退阅读器行距设置。
+     */
+    val lineHeightEm: Float = 0f,
     /** 段级文字色（ARGB）；null = 跟随阅读主题色。只有作者显式指定且与正文不同时才非空 */
     val color: Int? = null,
     /** 行内样式区间（相对 [text] 的 UTF-16 偏移，已升序、无重叠、无空区间） */
