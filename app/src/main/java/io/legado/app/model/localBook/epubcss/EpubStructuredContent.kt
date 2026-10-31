@@ -253,6 +253,8 @@ object EpubStructuredContent {
                 .append(paragraph.role.name)
                 // P4-8：书籍行距（em）。追加在尾部，老字段下标不动。
                 .append('|').append(paragraph.lineHeightEm.num())
+                // P4-12：分页控制位掩码（老缓存没有这一格 ⇒ 读侧按 0）
+                .append('|').append(paragraph.pageBreak)
                 .append('\n')
             // 正文里的换行在 builder 阶段已被折叠掉；这里兜一道，避免破坏行式结构
             sb.append(paragraph.text.replace('\n', ' ').replace('\r', ' ')).append('\n')
@@ -266,6 +268,8 @@ object EpubStructuredContent {
                     .append(run.color?.toString().orEmpty()).append('|')
                     .append(if (run.underline) '1' else '0').append('|')
                     .append(run.link.enc())
+                    // P4-12：上下标。**追加在尾部**，老缓存没有这一段，读侧按 0 处理
+                    .append('|').append(run.script)
                     .append('\n')
             }
             paragraph.box?.let { box ->
@@ -586,6 +590,8 @@ object EpubStructuredContent {
                 } else {
                     0f
                 },
+                // P4-12：分页控制位掩码（追加字段，老缓存没有 ⇒ 0 = 不控制分页）
+                pageBreak = if (fields.size > 17) fields[17].toIntOrNull() ?: 0 else 0,
                 text = text,
                 runs = runs,
                 box = box,
@@ -830,7 +836,10 @@ object EpubStructuredContent {
                 sizeScale = f[5].toFloatOrNull() ?: 1f,
                 color = f[6].toIntOrNull(),
                 underline = f[7] == "1",
-                link = f[8].dec()
+                link = f[8].dec(),
+                /* P4-12：第 10 个字段才出现 ⇒ 老缓存（9 段）读不到就是 0（基线）。
+                 * 这里**不做严格校验**：多一个字段不影响老数据的语义。 */
+                script = f.getOrNull(9)?.toIntOrNull() ?: EpubRun.SCRIPT_NONE
             )
         }.getOrNull()
     }

@@ -470,6 +470,31 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                         handled = true
                     }
                 }
+
+                /* P4-12（#51）：正文里的超链接。
+                 *
+                 * 结构化路径的链接不像压平路径那样有 `TextHtmlColumn`（那是 `Spanned`
+                 * 的 `URLSpan` 产物），它只是「这个字带 href」⇒ 挂在列的 [RunStyle] 上。
+                 *
+                 * `#片段` 是章节内锚点：本期没有锚点索引，**保持点了不动**
+                 * （旧行为就是这样，退了也不比现在差）；外链/相对路径交给确认页，
+                 * 与 `TextHtmlColumn` 同一个出口。 */
+                is TextColumn -> {
+                    val link = column.runStyle?.link
+                    /* D-08：文字脚注锚点（`<sup><a href="#fn1">[1]</a></sup>`）。
+                     * builder 把注释文字编进了 link（`footnote:` 前缀），与图片脚注
+                     * 共用同一个弹窗 —— 用户在两种制书风格里点到的都是同一种东西。 */
+                    val footnote = EpubFootnote.textOfClick(link)
+                    if (footnote != null) {
+                        activity?.showDialogFragment(FootnoteDialog(footnote))
+                        handled = true
+                    } else if (!link.isNullOrEmpty() && !link.startsWith("#")) {
+                        activity?.startActivity<OpenUrlConfirmActivity> {
+                            putExtra("uri", link)
+                        }
+                        handled = true
+                    }
+                }
             }
         }
         return handled

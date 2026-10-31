@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.read.page.provider
 
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.text.Layout
 import android.text.Spanned
 import android.text.StaticLayout
@@ -9,6 +10,8 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.ImageSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.ReplacementSpan
+import android.text.style.StyleSpan
+import android.text.style.UnderlineSpan
 import android.text.style.URLSpan
 import io.legado.app.BuildConfig
 import io.legado.app.constant.AppLog
@@ -39,6 +42,8 @@ import io.legado.app.model.localBook.epubcss.EpubImageKind
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParaType
 import io.legado.app.model.localBook.epubcss.EpubParagraph
+import io.legado.app.model.localBook.epubcss.EpubRun
+import io.legado.app.model.localBook.epubcss.EpubTableCell
 import io.legado.app.model.localBook.epubcss.StructuredChapter
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.GalleryPage
@@ -46,6 +51,7 @@ import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.ui.book.read.page.entities.column.ImageColumn
 import io.legado.app.ui.book.read.page.entities.column.MediaColumn
+import io.legado.app.ui.book.read.page.entities.column.RunStyle
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.fastSum
@@ -133,6 +139,8 @@ class TextChapterLayout(
     private val textFullJustify = ReadBookConfig.textFullJustify
     private val adaptSpecialStyle = AppConfig.adaptSpecialStyle
     private val pageAnim = book.getPageAnim()
+    /** 滚动模式（D-06b 图集退化、滚动下的手势归属都用它） */
+    private val isScrollMode = pageAnim == PageAnim.scrollPageAnim
 
     private var pendingTextPage = TextPage()
 
@@ -868,6 +876,12 @@ class TextChapterLayout(
 
             val columns = mutableListOf<BaseColumn>()
             var charIndex = lineStart
+            /* P4-13：整行先探一次「有没有加粗/斜体/下划线」。
+             * 绝大多数正文行一个都没有 ⇒ 下面逐字的判定全部短路，热路径零成本；
+             * 只有真带样式的行才付出 `getSpans` 的代价。 */
+            val lineHasStyleSpan =
+                spanned.getSpans(lineStart, lineEnd, StyleSpan::class.java).isNotEmpty() ||
+                    spanned.getSpans(lineStart, lineEnd, UnderlineSpan::class.java).isNotEmpty()
             while (charIndex < lineEnd) {
                 val char = spanned[charIndex].toString()
                 lineText.append(char)
@@ -881,6 +895,7 @@ class TextChapterLayout(
                 val textSize = extractTextSize(spanned, charIndex, textPaint.textSize)
                 val textColor = extractTextColor(spanned, charIndex)
                 val linkUrl = extractLinkUrl(spanned, charIndex)
+                val styleBits = if (lineHasStyleSpan) extractHtmlStyleBits(spanned, charIndex) else 0
                 val charRight = if (charIndex + 1 < lineEnd) {
                     staticLayout.getPrimaryHorizontal(charIndex + 1)
                 } else {
@@ -979,7 +994,10 @@ class TextChapterLayout(
                             char,
                             textSize,
                             textColor,
-                            linkUrl
+                            linkUrl,
+                            bold = (styleBits and HTML_STYLE_BOLD) != 0,
+                            italic = (styleBits and HTML_STYLE_ITALIC) != 0,
+                            underline = (styleBits and HTML_STYLE_UNDERLINE) != 0
                         )
                     )
                 }
@@ -1112,6 +1130,35 @@ class TextChapterLayout(
             return span.url
         }
         return null
+    }
+
+    /* ---------------- `<usehtml>` 的粗体/斜体/下划线（P4-13） ----------------
+     *
+     * androidx 的 `HtmlCompat` 把 `<b>/<strong>` 映射成 `StyleSpan(Typeface.BOLD)`、
+     * `<i>/<em>` → `StyleSpan(ITALIC)`、`<u>` → `UnderlineSpan`。
+     * 这三种 span 原先一条都没被读，书源按老版本兼容写法输出 `<b>` 时读者看不到任何差别。
+     *
+     * 返回值是位掩码而不是三个 Boolean：逐字判定要调三次 `getSpans`，
+     * 合成一次调用 + 一次返回能少两次数组分配（这段代码在每章每字的循环里）。
+     */
+    private fun extractHtmlStyleBits(spanned: Spanned, index: Int): Int {
+        var bits = 0
+        for (span in spanned.getSpans(index, index + 1, StyleSpan::class.java)) {
+            when (span.style) {
+                Typeface.BOLD, Typeface.BOLD_ITALIC -> bits = bits or HTML_STYLE_BOLD
+                Typeface.ITALIC -> bits = bits or HTML_STYLE_ITALIC
+            }
+        }
+        if (spanned.getSpans(index, index + 1, UnderlineSpan::class.java).isNotEmpty()) {
+            bits = bits or HTML_STYLE_UNDERLINE
+        }
+        return bits
+    }
+
+    private companion object {
+        const val HTML_STYLE_BOLD = 1
+        const val HTML_STYLE_ITALIC = 2
+        const val HTML_STYLE_UNDERLINE = 4
     }
 
 
@@ -1483,6 +1530,32 @@ class TextChapterLayout(
         boxWidthPercent: Float = 0f,
         extraInsetLeftPx: Float = 0f,
         extraInsetRightPx: Float = 0f,
+        /**
+         * P4-12（#51）：本段的行内样式区间。
+         *
+         * 偏移相对**段落正文**（`EpubParagraph.runs` 的口径），而本函数的 `text` 是
+         * `缩进 + 正文` ⇒ 内部一律加 [indentChars] 再比。这里做两件事：
+         * 1. **字宽按 `sizeScale` 缩放**（在断行**之前**）—— 不缩就是「按原宽占位、
+         *    按放大后的尺寸绘制」，相邻两字直接叠在一起；
+         * 2. 每行装配完之后把样式挂到列上（加粗/斜体/颜色/下划线/链接），
+         *    绘制层逐列换 paint，见 `TextColumn.drawStyled`。
+         */
+        runs: List<EpubRun> = emptyList(),
+        /**
+         * P4-12（D-10）：本段已经预支的段前距（px）。
+         *
+         * 只有「块原子性」要用：判断「整段能不能塞进本页剩余空间」时，剩余空间不能把
+         * 已经预支的段前距算成本段占用的高度；换页之后也要把它补回来
+         * （`prepareNextPageIfNeed` 会把 `durY` 归零）。
+         */
+        spaceBeforePx: Float = 0f,
+        /**
+         * P4-12：`page-break-inside: avoid` —— 作者的显式「这段别切开」要求。
+         *
+         * 与 [box] 那个「有边框就猜它是卡片」的启发式分开：有的书没有边框但明确写了
+         * avoid（题记、版权块），有的书有边框却允许切开（长表格）。
+         */
+        keepTogether: Boolean = false,
     ) {
         /* 盒子几何：左侧内缩 = margin + 边框 + padding，右侧同理。
          * 与 [EpubBox.hasGeometry] 同一个口径，垂直方向不在这里处理（已折进段距）。
@@ -1542,6 +1615,9 @@ class TextChapterLayout(
 
         val widthsArray = allocateFloatArray(text.length)
         textPaint.getTextWidthsCompat(text, widthsArray, reviewCharWidth)
+        /* P4-12：行内字号缩放折进字宽。必须在断行之前 —— 断行、两端对齐、压缩
+         * 全都读这份 widths，晚一步就是「按原宽断行、按缩放绘制」。 */
+        if (runs.isNotEmpty()) applyRunWidthScale(widthsArray, runs, indentChars, text.length)
         /* A4：中西文间距并进字符 advance（只作用于精排；旧两态保持上游宽度，便于逐像素对比） */
         if (layoutMode == LayoutMode.PRECISE) {
             CjkSpacing.apply(text, widthsArray, textPaint.textSize)
@@ -1557,6 +1633,30 @@ class TextChapterLayout(
             )
         }
         val lineCount = specs.size
+        /* P4-12（D-10 块原子性）：**带边框/底色的卡片不许被页边界切开**。
+         *
+         * 判据不是「这段有没有盒子」，而是三条同时成立：
+         * 1. 盒子上真的看得见东西（`isVisible`：底色/背景图/任意一条边框）；
+         * 2. 本段**整段**在空白页上放得下（`total <= 0.95 页`）—— 放不下的长段落
+         *    必须允许切分，否则一页放不下就会无限换页（死循环）；
+         * 3. 本页已经排了别的内容（空页上「放不下」是伪命题，直接排就是了）。
+         *
+         * 满足就整段挪到下一页。做成「先量整段再决定」而不是「逐行看看还剩多少」，
+         * 是因为逐行判断要等到切开的**那一刻**才发现 —— 那时前半段已经进了当前页，
+         * 想撤回就得把行从 `textPage` 里摘掉，`chapterPosition` 也已累计，风险远大于收益。
+         */
+        if ((box != null && box.isVisible || keepTogether) &&
+            lineCount > 1 && pendingTextPage.lines.isNotEmpty()
+        ) {
+            val total = lineCount * lineBox
+            val remaining = visibleHeight - (durY - spaceBeforePx)
+            if (total > remaining && total <= visibleHeight * 0.95f) {
+                prepareNextPageIfNeed()
+                /* 换页后把段前距补回来：`prepareNextPageIfNeed` 已把 `durY` 归零，
+                 * 不补的话「跨页的卡片」会比同页的卡片顶得更高一截。 */
+                durY = spaceBeforePx
+            }
+        }
         durY = when {
             //标题y轴居中
             emptyContent && textPages.isEmpty() -> {
@@ -1592,6 +1692,9 @@ class TextChapterLayout(
 
             else -> durY
         }
+        /* P4-12：本段已排版到的字符位置（**含缩进**的坐标，与 `text` 同口径）。
+         * runs 的偏移是「段落正文」坐标，比对时统一减掉 `indentChars`。 */
+        var paraCharOffset = 0
         specs.forEachIndexed { lineIndex, spec ->
             val textLine = TextLine(isTitle = isTitle)
             if (fontPath != null) textLine.fontPath = fontPath
@@ -1697,6 +1800,12 @@ class TextChapterLayout(
             if (doublePage) {
                 textLine.isLeftLine = absStartX < viewWidth / 2
             }
+            /* P4-12：把行内样式挂到列上。放在装配**之后**（列已经对齐、压缩、缩进都定了），
+             * 只写样式不改几何 —— 列坐标是断行/对齐算出来的真值，绘制层不许碰。 */
+            if (runs.isNotEmpty()) {
+                applyRunStyle(textLine, runs, paraCharOffset, indentChars)
+                paraCharOffset += lineText.length
+            }
             calcTextLinePosition(textPages, textLine, stringBuilder.length)
             stringBuilder.append(lineText)
             /* P4-8：字形在行盒内垂直居中（浏览器 line-height 语义）。
@@ -1768,20 +1877,34 @@ class TextChapterLayout(
         warmBackgroundImages(book, chapter)
         val paragraphs = chapter.paragraphs
         var wordCount = 0
+        /* D-05：跨页图的右半由左半一起画掉，轮到它自己时直接跳过（不产生任何行）。 */
+        var skipSpreadRight = false
         paragraphs.forEachIndexed { index, para ->
             currentCoroutineContext().ensureActive()
             when (para.type) {
                 EpubParaType.IMAGE -> {
-                    // 图片段不产生文本行，也不吃 `\n`（守恒判据的 +1 只属于文本段）
-                    val src = para.imageSrc
-                    if (!src.isNullOrEmpty()) {
-                        setTypeStructuredImage(
-                            book = book,
-                            para = para,
-                            src = src,
-                            imageStyle = imageStyle,
-                            hasMore = index < paragraphs.lastIndex
-                        )
+                    if (skipSpreadRight) {
+                        skipSpreadRight = false
+                    } else {
+                        // 图片段不产生文本行，也不吃 `\n`（守恒判据的 +1 只属于文本段）
+                        val src = para.imageSrc
+                        if (!src.isNullOrEmpty()) {
+                            /* D-05：双页模式下，`spread-left` + `spread-right` 合成一幅跨页图。
+                             * 单页模式不做（两半各自独占一页才是多看单页的观感）。 */
+                            val right = spreadRightOf(paragraphs, index, para)
+                            if (right != null) {
+                                setTypeStructuredSpread(book, src, right)
+                                skipSpreadRight = true
+                            } else {
+                                setTypeStructuredImage(
+                                    book = book,
+                                    para = para,
+                                    src = src,
+                                    imageStyle = imageStyle,
+                                    hasMore = index < paragraphs.lastIndex
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -2101,6 +2224,15 @@ class TextChapterLayout(
         if (para.spaceBeforeEm > 0f) {
             durY += textHeight * para.spaceBeforeEm
         }
+        /* P4-12：`page-break-before: always`（同时补回段前距）。
+         * 多看制书的卷首/扉页都这么写 —— 此前这条声明**解析了但没人读**，
+         * 于是「卷首大标题直接接在上一章末尾」，一页里凭空冒出一个标题。 */
+        if ((para.pageBreak and EpubParagraph.BREAK_BEFORE) != 0 &&
+            pendingTextPage.lines.isNotEmpty()
+        ) {
+            prepareNextPageIfNeed()
+            if (para.spaceBeforeEm > 0f) durY += textHeight * para.spaceBeforeEm
+        }
         /* P4-3：首字下沉的字符已经不在 `para.text` 里，但它仍占一个字符位置 ——
          * 先把它记进章节字符串，否则本段之后所有行的 `chapterPosition` 会少 1，
          * 表现为进度条与跳转偏移、选中取不到首字。 */
@@ -2166,6 +2298,12 @@ class TextChapterLayout(
             fontPath = para.fontPath,
             // P4-3：绕排障碍（浮动图 / 首字下沉）—— 有值就逐行变宽度
             floats = para.floats,
+            // P4-12（#51）：行内样式（加粗/斜体/字号/颜色/下划线/链接）
+            runs = para.runs,
+            // P4-12（D-10）：块原子性要区分「段前距」与「本段高度」
+            spaceBeforePx = if (para.spaceBeforeEm > 0f) textHeight * para.spaceBeforeEm else 0f,
+            // P4-12：作者显式声明的 `page-break-inside: avoid`
+            keepTogether = (para.pageBreak and EpubParagraph.KEEP_TOGETHER) != 0,
             // P4-8：书籍行距（em）与盒子背景的段距延伸。
             bookLineHeight = para.lineHeightEm,
             boxExtendTopPx = boxExtendPx(
@@ -2193,6 +2331,12 @@ class TextChapterLayout(
         )
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm
+        }
+        /* P4-12：`page-break-after: always` —— 章节/卷尾「本页到此为止」的声明。 */
+        if ((para.pageBreak and EpubParagraph.BREAK_AFTER) != 0 &&
+            pendingTextPage.lines.isNotEmpty()
+        ) {
+            prepareNextPageIfNeed()
         }
     }
 
@@ -2384,6 +2528,13 @@ class TextChapterLayout(
             }
             cellX += cellWidth + cell.padEndPx * scale
         }
+        /* P4-12：单元格的行内样式（加粗/颜色/链接）与**格级字号缩放**。
+         *
+         * `cell.sizeScale` 此前只用来量宽（`paint.textSize * cell.sizeScale`），绘制却用
+         * 全局 paint ⇒ 量出来占得宽、画出来是基准字号，字与字之间空出一截。
+         * 折进列样式之后，量宽与绘制用的是同一个倍率。 */
+        val cellRuns = buildCellRuns(cells)
+        if (cellRuns.isNotEmpty()) applyRunStyle(textLine, cellRuns, 0, 0)
         calcTextLinePosition(textPages, textLine, stringBuilder.length)
         stringBuilder.append(para.text)
         textLine.upTopBottom(
@@ -2425,6 +2576,30 @@ class TextChapterLayout(
      * （看得见的那点会盖在圆点上）。
      */
     private suspend fun setTypeGallery(book: Book, gallery: EpubGallery, hasMore: Boolean) {
+        /* D-06b：**滚动模式逐帧成页**。
+         *
+         * 滚动模式下页面是竖着叠的，横向拖动会被当成竖向滚动的一部分（`ReadView`
+         * 在这种情况下把图集手势整个让给滚动视图，只留圆点可点）⇒ 页内 Pager 等于没有：
+         * 用户只能看到第 1 帧，后面 22 帧必须靠点圆点才翻得过去。
+         *
+         * 所以退化成一帧一页：每页 [GalleryPage] 只装一帧（`drawDots` 在 `count<=1` 时
+         * 自动不画圆点），竖着滑下去就是逐帧浏览，点击仍然进全屏。
+         * 观感损失是「一帧一屏、不能横滑」，但比「23 帧只看得到 1 帧」好得多。
+         */
+        if (isScrollMode && gallery.size > 1) {
+            gallery.frames.forEachIndexed { index, frame ->
+                setTypeGalleryPage(
+                    book = book,
+                    gallery = EpubGallery(listOf(frame)),
+                    hasMore = hasMore || index < gallery.size - 1
+                )
+            }
+            return
+        }
+        setTypeGalleryPage(book, gallery, hasMore)
+    }
+
+    private suspend fun setTypeGalleryPage(book: Book, gallery: EpubGallery, hasMore: Boolean) {
         if (pendingTextPage.lines.isNotEmpty()) {
             prepareNextPageIfNeed()
         }
@@ -2478,6 +2653,114 @@ class TextChapterLayout(
         if (hasMore) {
             prepareNextPageIfNeed()
         }
+    }
+
+    /**
+     * 跨页大图的右半（D-05）。不是「左半 + 紧邻的右半」时返回 null。
+     *
+     * 三个条件缺一不可：
+     * 1. **双页模式** —— 单页模式两半各自独占一页才是多看的样子；
+     * 2. 本段是 `spread-left`、下一段是 `spread-right`（顺序反了说明书里就写错了，
+     *    硬拼只会拼出左右颠倒的图）；
+     * 3. 下一段确实是图片段且拿得到 src。
+     */
+    private fun spreadRightOf(
+        paragraphs: List<EpubParagraph>,
+        index: Int,
+        left: EpubParagraph
+    ): EpubParagraph? {
+        if (!doublePage) return null
+        if (EpubDuokanCompat.spreadSideOf(left.className) != EpubDuokanCompat.SPREAD_LEFT) {
+            return null
+        }
+        val right = paragraphs.getOrNull(index + 1) ?: return null
+        if (right.type != EpubParaType.IMAGE) return null
+        if (EpubDuokanCompat.spreadSideOf(right.className) != EpubDuokanCompat.SPREAD_RIGHT) {
+            return null
+        }
+        if (right.imageSrc.isNullOrEmpty()) return null
+        return right
+    }
+
+    /**
+     * 跨页图拼合（D-05）：左右两半并排画在**同一行**里，占满整屏宽度。
+     *
+     * ## 为什么是「一行两列」而不是合成一张 Bitmap
+     *
+     * 两半本来就是两张独立的 jpg。合成一张要么每次排版都做一次位图拼接（几 MB 的内存 + 一次
+     * 缩放），要么缓存一张派生图（图变了要失效、缓存目录要治理）。而 `ImageColumn` 本来就是
+     * 「在 [start, end] 之间画一张图、高度取行高」—— 两个列首尾相接就是完整跨页，
+     * 中间那道缝在原书里也是两个文件的分界，拼起来与多看一致。
+     *
+     * ## 几何
+     *
+     * 缩放按「**整幅** 宽高比同时塞进整屏」算（`min(屏宽/总宽, 可用高/总高)`），
+     * 所以两半的缩放系数相同 —— 各自按自己的列宽算会让左右半边高度不一致，
+     * 中间出现台阶。
+     */
+    private suspend fun setTypeStructuredSpread(
+        book: Book,
+        leftSrc: String,
+        right: EpubParagraph
+    ) {
+        val rightSrc = right.imageSrc ?: return
+        val leftSize = ImageProvider.getImageSize(book, leftSrc, ReadBook.bookSource)
+        val rightSize = ImageProvider.getImageSize(book, rightSrc, ReadBook.bookSource)
+        if (leftSize.width <= 0 || rightSize.width <= 0) return
+        if (leftSize.height <= 0 || rightSize.height <= 0) return
+        val totalW = (leftSize.width + rightSize.width).toFloat()
+        val totalH = maxOf(leftSize.height, rightSize.height).toFloat()
+        val availW = viewWidth.toFloat()
+        val availH = visibleHeight.toFloat()
+        val scale = minOf(availW / totalW, availH / totalH)
+        if (scale <= 0f) return
+        val w1 = leftSize.width * scale
+        val w2 = rightSize.width * scale
+        val height = totalH * scale
+        val left0 = (availW - (w1 + w2)) / 2f
+        val top = paddingTop + (availH - height) / 2f
+
+        /* 整屏页：本页已有内容就先收页；画完再收一次（跨页图后面必须换页，
+         * 否则正文会紧贴在整屏图下面，一半在屏幕外）。 */
+        closeFullWidthPage()
+        val textLine = TextLine(isImage = true)
+        textLine.text = " "
+        textLine.lineTop = top
+        textLine.lineBottom = top + height
+        textLine.addColumns(
+            listOf(
+                ImageColumn(start = left0, end = left0 + w1, src = leftSrc),
+                ImageColumn(start = left0 + w1, end = left0 + w1 + w2, src = rightSrc)
+            )
+        )
+        calcTextLinePosition(textPages, textLine, stringBuilder.length)
+        val textPage = pendingTextPage
+        textPage.addLine(textLine)
+        stringBuilder.append(" ")
+        durY = availH
+        if (textPage.height < durY) {
+            textPage.height = durY
+        }
+        closeFullWidthPage()
+    }
+
+    /**
+     * 收掉当前这一页（D-05 跨页图专用）。
+     *
+     * 与 [prepareNextPageIfNeed] 的差别只有一处：双页模式下**整屏元素**要一次跨过两栏。
+     * 原函数看到 `absStartX < viewWidth/2` 会以为「左栏满了、该排右栏了」，
+     * 于是整屏图之后还剩半页空白；这里先把左栏标记为整页、把起点推到右栏，
+     * 再走原函数，页面才会真正关闭。
+     *
+     * 空页直接返回：不返回的话，章节开头一张跨页图会先吐出一张空白页。
+     */
+    private suspend fun closeFullWidthPage() {
+        if (pendingTextPage.lines.isEmpty()) return
+        if (doublePage) {
+            pendingTextPage.leftLineSize = pendingTextPage.lineSize
+            absStartX = viewWidth / 2 + paddingLeft
+        }
+        prepareNextPageIfNeed()
     }
 
     /**
@@ -2856,6 +3139,127 @@ class TextChapterLayout(
         if (inkEnd > limit + 0.5f) {
             LineBreakProbe.overflow(textLine.text, inkEnd - limit)
         }
+    }
+
+    /**
+     * 行内字号缩放折进字宽（P4-12）。**必须在断行之前调用**。
+     *
+     * 偏移口径：`runs` 相对段落正文，`widthsArray` 相对 `缩进 + 正文`，所以要加 [indent]。
+     * 只用乘不用重测：`getTextWidthsCompat` 是逐簇量出来的，缩放是线性的
+     * （字体的字形 advance 与字号成正比，`text-size-adjust` 之外没有例外），
+     * 重测一遍要遍历所有簇的 paint 调用，收益为零。
+     */
+    private fun applyRunWidthScale(
+        widthsArray: FloatArray,
+        runs: List<EpubRun>,
+        indent: Int,
+        textLength: Int
+    ) {
+        for (run in runs) {
+            val scale = run.sizeScale
+            if (scale <= 0f || kotlin.math.abs(scale - 1f) <= 0.001f) continue
+            val from = (run.start + indent).coerceIn(0, textLength)
+            val to = (run.end + indent).coerceIn(from, textLength)
+            for (i in from until to) widthsArray[i] *= scale
+        }
+    }
+
+    /**
+     * 把行内样式挂到本行的列上（P4-12）。
+     *
+     * @param lineStart 本行首字在**段落正文**里的偏移（已扣掉缩进）
+     * @param indent 缩进字符数 —— 列偏移是「缩进 + 正文」，比对前要减掉
+     *
+     * ## 为什么按列走而不是按 run 走
+     *
+     * 一个 run 可以跨行：本行只知道「我这一段字符落在哪个范围」，把范围换算成列才是
+     * 这一行关心的事。按 run 走还得处理「run 起点在本行之前」「run 终点在本行之后」，
+     * 而按列走只要问一句「这个字符位置有没有样式」。
+     *
+     * 🔴 缩进列（`indentChar`）也要走一遍：它们的位置落在正文偏移的**负数区**
+     * （`pos - indent < 0`），自然取不到样式 —— 不能因为「缩进不该加粗」就跳过循环，
+     * 否则后面所有列的偏移都少算两位。
+     */
+    private fun applyRunStyle(
+        textLine: TextLine,
+        runs: List<EpubRun>,
+        lineStart: Int,
+        indent: Int
+    ) {
+        var pos = lineStart
+        var styled = false
+        for (column in textLine.columns) {
+            val length = (column as? TextBaseColumn)?.charData?.length ?: 1
+            if (column is TextColumn) {
+                val style = styleAt(runs, pos - indent)
+                if (style != null) {
+                    column.runStyle = style
+                    /* 纯链接（`<a href="#fn1">`）不算「有样式」：它画法与正文一致，
+                     * 只是可点 —— 为它让整行退出快绘制是纯亏。 */
+                    if (style.needsOwnPaint) styled = true
+                }
+            }
+            pos += length
+        }
+        if (styled) textLine.hasRunStyle = true
+    }
+
+    /** 段落偏移 → 列样式（runs 有序，命中率最高的就是当前段，线性扫足够） */
+    private fun styleAt(runs: List<EpubRun>, position: Int): RunStyle? {
+        if (position < 0) return null
+        for (run in runs) {
+            if (position < run.start) return null
+            if (position < run.end) return RunStyle.of(run)
+        }
+        return null
+    }
+
+    /**
+     * 表格行的「整行列样式表」（P4-12）。
+     *
+     * 单元格的 runs 偏移相对**本格**文本，而列是整行连续的 ⇒ 先按格起始位置平移，
+     * 再把**格级字号**合进每一段：格级 `sizeScale` 是「这一列的字比正文小一号」
+     * （`td.role{font-size:0.85em}` 用得很广），run 自己的 `font-size` 是格内的再缩放，
+     * 两者相乘才是最终倍率。格内没有 run 覆盖的字符也要吃到格级倍率，所以空缺处补一段
+     * 只带 `sizeScale` 的 run。
+     */
+    private fun buildCellRuns(cells: List<EpubTableCell>): List<EpubRun> {
+        val out = ArrayList<EpubRun>()
+        var offset = 0
+        for (cell in cells) {
+            val length = cell.length
+            if (length > 0) {
+                val base = cell.sizeScale
+                val hasBaseScale = kotlin.math.abs(base - 1f) > 0.01f
+                if (cell.runs.isEmpty()) {
+                    if (hasBaseScale) out += EpubRun(offset, offset + length, sizeScale = base)
+                } else {
+                    var cursor = 0
+                    for (run in cell.runs) {
+                        val from = run.start.coerceIn(0, length)
+                        if (from > cursor && hasBaseScale) {
+                            out += EpubRun(offset + cursor, offset + from, sizeScale = base)
+                        }
+                        val mergedScale = if (kotlin.math.abs(run.sizeScale - 1f) <= 0.01f) {
+                            base
+                        } else {
+                            run.sizeScale * base
+                        }
+                        out += run.copy(
+                            start = offset + from,
+                            end = offset + run.end.coerceIn(from, length),
+                            sizeScale = mergedScale
+                        )
+                        cursor = maxOf(cursor, run.end.coerceIn(from, length))
+                    }
+                    if (cursor < length && hasBaseScale) {
+                        out += EpubRun(offset + cursor, offset + length, sizeScale = base)
+                    }
+                }
+            }
+            offset += length
+        }
+        return out
     }
 
     /**

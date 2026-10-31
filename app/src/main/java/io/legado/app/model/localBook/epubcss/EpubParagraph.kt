@@ -71,6 +71,20 @@ data class EpubParagraph(
      */
     val hardBreak: Boolean = false,
     /**
+     * 分页控制（P4-12）：`page-break-before/after/inside` 的位掩码。
+     *
+     * | 位 | 常量 | CSS | 排版行为 |
+     * |---|---|---|---|
+     * | 1 | [BREAK_BEFORE] | `page-break-before: always` | 本段之前换页 |
+     * | 2 | [BREAK_AFTER] | `page-break-after: always` | 本段之后换页 |
+     * | 4 | [KEEP_TOGETHER] | `page-break-inside: avoid` | 整段不许被页边界切开 |
+     *
+     * 🔴 这三个值此前**解析了但零消费**（`EpubComputedStyle` 里有字段、没人读），
+     * 而`page-break-inside: avoid` 正是书籍作者对「块原子性」的**显式要求**，
+     * 比 P4-12 靠「有边框就猜它是个卡片」可靠得多。多看制书的卷首/扉页几乎都写它。
+     */
+    val pageBreak: Int = 0,
+    /**
      * 段落盒子（P4-1）：背景色/背景图/边框/圆角/内边距/外边距/透明度。
      *
      * null = 这一段没有可见盒子和几何影响（绝大多数正文段都是 null）。
@@ -235,6 +249,15 @@ data class EpubParagraph(
     val isTableRow: Boolean get() = cells.isNotEmpty()
 
     companion object {
+        /** `page-break-before: always`（[pageBreak] 位 1） */
+        const val BREAK_BEFORE = 1
+
+        /** `page-break-after: always`（[pageBreak] 位 2） */
+        const val BREAK_AFTER = 2
+
+        /** `page-break-inside: avoid`（[pageBreak] 位 4） */
+        const val KEEP_TOGETHER = 4
+
         /**
          * 行内图占位字符（U+88AE「袮」）。
          *
@@ -450,12 +473,30 @@ data class EpubRun(
     val color: Int? = null,
     val underline: Boolean = false,
     /** 超链接目标（`a[href]`），null = 非链接 */
-    val link: String? = null
+    val link: String? = null,
+    /**
+     * 上下标（P4-12）：[SCRIPT_NONE] / [SCRIPT_SUPER] / [SCRIPT_SUB]。
+     *
+     * 为什么单独一个字段而不是并进 `sizeScale`：缩字号只让字变小，**基线不动** ——
+     * 脚注标记 `[1]` 会压在「字腰」上，看起来像加粗的正文。浏览器是「缩到 0.75 +
+     * 基线上移」两件事一起做，所以这里也必须两件都有。
+     *
+     * 落盘兼容：`R|` 行第 10 个字段，老缓存读不到就按 0 处理（见 `EpubStructuredContent`），
+     * **不需要升 HEADER** —— 加在尾部、读侧宽容，正是当初设计行格式时的约定。
+     */
+    val script: Int = SCRIPT_NONE
 ) {
 
     val isStyled: Boolean
         get() = bold || italic || underline || link != null ||
-            color != null || kotlin.math.abs(sizeScale - 1f) > 0.001f
+            color != null || script != SCRIPT_NONE ||
+            kotlin.math.abs(sizeScale - 1f) > 0.001f
 
     val length: Int get() = end - start
+
+    companion object {
+        const val SCRIPT_NONE = 0
+        const val SCRIPT_SUPER = 1
+        const val SCRIPT_SUB = 2
+    }
 }

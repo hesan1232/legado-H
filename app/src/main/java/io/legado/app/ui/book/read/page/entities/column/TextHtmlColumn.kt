@@ -22,7 +22,14 @@ data class TextHtmlColumn(
     override val charData: String,
     val mTextSize: Float,
     val mTextColor: Int?,
-    val linkUrl: String?
+    val linkUrl: String?,
+    /* P4-13：`<usehtml>` 这条 Span 通路此前只认字号/字色/链接三种 span，
+     * `<b>/<i>/<u>` 在 androidx 里是 StyleSpan / UnderlineSpan，被整条丢掉
+     * ⇒ 书源按「老版本也能看的写法」输出 `**粗体**` 结构，读者却看不到粗细差别。
+     * 三个标志都由 [TextChapterLayout.setTypeHtml] 逐字判定（整行无 span 时零开销）。 */
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false
 ) : TextBaseColumn {
 
     override var textLine: TextLine = emptyTextLine
@@ -30,6 +37,11 @@ data class TextHtmlColumn(
     private val textPaint: TextPaint by lazy {
         TextPaint(ChapterProvider.contentPaint).apply {
             textSize = mTextSize
+            /* 粗体/斜体是**列常量**，建 paint 时设一次即可。
+             * 斜体用 skew 而不是 Typeface.ITALIC：中文字体大多没有真斜体字形，
+             * Typeface.ITALIC 会退化成「没有效果」，skew 至少能看出倾斜。 */
+            isFakeBoldText = bold
+            textSkewX = if (italic) -0.25f else 0f
         }
     }
 
@@ -70,7 +82,9 @@ data class TextHtmlColumn(
             } else {
                 mTextColor ?: ReadBookConfig.textColor
             }
-            isUnderlineText = false
+            /* 链接分支直接 return 了，所以这里只处理 `<u>`：
+             * 两者视觉相同（下划线 + 强调色），但 `<u>` 不该被当成链接着色。 */
+            isUnderlineText = underline
         }
         drawText(view, canvas, y, textPaint)
     }

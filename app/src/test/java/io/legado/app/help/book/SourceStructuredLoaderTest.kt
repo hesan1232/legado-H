@@ -5,6 +5,7 @@ import io.legado.app.model.localBook.epubcss.EpubLayoutSource
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParaType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -214,5 +215,24 @@ class SourceStructuredLoaderTest {
             "https://m.example.com/ch/bg.jpg",
             para.box?.background?.imageHref
         )
+    }
+
+    /* ---------------- P4-13：动态 css 判定 ---------------- */
+
+    @Test
+    fun isDynamicCss_recognizesJsForms() {
+        assertTrue(SourceStructuredLoader.isDynamicCss("@js: book.name"))
+        assertTrue("前导空白也算", SourceStructuredLoader.isDynamicCss("  \n@js: 1"))
+        assertTrue(SourceStructuredLoader.isDynamicCss("<js>return ''</js>"))
+        assertTrue("大小写不敏感", SourceStructuredLoader.isDynamicCss("@JS: 1"))
+    }
+
+    @Test
+    fun isDynamicCss_plainCssStaysStatic() {
+        // 普通样式表必须原样走，不能被当成规则去求值（求值失败 = 全书没样式）
+        assertFalse(SourceStructuredLoader.isDynamicCss(".zw{text-indent:2em}"))
+        assertFalse(SourceStructuredLoader.isDynamicCss("@css: .zw{color:red}"))
+        assertFalse(SourceStructuredLoader.isDynamicCss(""))
+        assertFalse("注释里出现 @js: 不算", SourceStructuredLoader.isDynamicCss("/* @js: x */ .a{}"))
     }
 }

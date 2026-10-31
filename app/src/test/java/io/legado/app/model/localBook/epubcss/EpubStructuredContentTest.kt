@@ -270,6 +270,45 @@ class EpubStructuredContentTest {
     }
 
     @Test
+    fun pageBreakAndScript_roundTrip() {
+        // P4-12：两个新字段都是**追加在行尾**的，老缓存读不到要按 0 退化（不升 HEADER）
+        val paras = listOf(
+            EpubParagraph(
+                type = EpubParaType.BODY,
+                text = "上标1正文",
+                runs = listOf(
+                    EpubRun(0, 2, script = EpubRun.SCRIPT_SUPER),
+                    EpubRun(2, 3, bold = true)
+                ),
+                pageBreak = EpubParagraph.BREAK_BEFORE or EpubParagraph.KEEP_TOGETHER
+            )
+        )
+        val back = EpubStructuredContent.decode(EpubStructuredContent.encode(paras, 20f))
+        assertEquals(EpubRun.SCRIPT_SUPER, back[0].runs[0].script)
+        assertEquals(EpubRun.SCRIPT_NONE, back[0].runs[1].script)
+        assertEquals(
+            EpubParagraph.BREAK_BEFORE or EpubParagraph.KEEP_TOGETHER,
+            back[0].pageBreak
+        )
+    }
+
+    @Test
+    fun oldParagraphLineWithoutNewFields_stillDecodes() {
+        // 9 段/17 段的旧行：pageBreak 缺字段 ⇒ 0（不控制分页），段落不能丢
+        val raw = buildString {
+            append("#EPUBP12\n#base=20.0\n")
+            append("P|BODY|0|2.0|J|0.0|0.5|1.0|0|0|||PLAIN|0|0.0|BODY_TEXT\n")
+            append("旧行正文\n")
+            append("R|0|1|1|0|1.0||0|\n")
+            append("\n")
+        }
+        val back = EpubStructuredContent.decode(raw)
+        assertEquals(1, back.size)
+        assertEquals(0, back[0].pageBreak)
+        assertEquals(EpubRun.SCRIPT_NONE, back[0].runs[0].script)
+    }
+
+    @Test
     fun badImageKind_degradesToPlainButKeepsParagraph() {
         // 枚举改名后老缓存不该整章少一张图：kind/role 无效就退化，只有 type 严格
         val raw = buildString {

@@ -45,11 +45,17 @@ object EpubFontStore {
     fun materialize(epubFile: EpubFile, href: String): String? {
         if (href.isBlank()) return null
         return runCatching {
-            val name = md5("${epubFile.book.bookUrl}\u0000$href") + ".ttf"
+            /* 🔴 名字里带版本前缀 `d02`：D-02 之前落盘的字体是**混淆态**（头 1040 字节
+             * 是噪声），那批文件永远加载失败。不带前缀的话，升级后仍然命中旧文件，
+             * 表现就是「改了代码字体还是不生效，除非清缓存」。 */
+            val name = md5("d02\u0000${epubFile.book.bookUrl}\u0000$href") + ".ttf"
             val file = File(fontDir, name)
             if (file.exists() && file.length() > 0) return file.absolutePath
             if (name in written) return null
-            val bytes = epubFile.readResourceBytes(href) ?: return null
+            /* D-02：`readFontBytes` 会在字体被 IDPF/Adobe 混淆过时先解出干净的字节。
+             * 用 `readResourceBytes` 的话，落盘的是一个「头 1040 字节是噪声」的 ttf：
+             * `createFromFile` 不报错、直接返回默认字体 —— 「内嵌字体不生效」的经典成因。 */
+            val bytes = epubFile.readFontBytes(href) ?: return null
             if (bytes.size < 1024) return null
             val tmp = File(fontDir, "$name.tmp")
             tmp.writeBytes(bytes)

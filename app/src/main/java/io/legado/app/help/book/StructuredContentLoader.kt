@@ -40,14 +40,17 @@ object StructuredContentLoader {
         if (!book.isEpub && !BookHelp.hasRawContent(book, chapter)) return null
         if (baseTextSizePx <= 0f) return null
         return runCatching {
+            /* P4-13：书源 css 现在可能是动态的（`@js:`），**只求值一次**：
+             * 既要进桶指纹，又要喂给 builder。求值两遍等于每章跑两次 JS。 */
+            val sourceCss = if (book.isEpub) null else {
+                SourceStructuredLoader.resolveCss(book, chapter)
+            }
             val bucket = EpubStructuredContent.cacheSuffix(
                 baseTextSizePx, layoutSource, defaultIndentEm, defaultAlign,
                 /* 「删除注音」直接改 builder 的输入（`<rt>/<rp>` 删不删），产出文本不同 ⇒
                  * 必须进桶。否则改这个设置后仍命中旧桶，表现为「设置了没反应」。 */
                 delRuby = book.getDelTag(Book.rubyTag)
-            ) + if (book.isEpub) "" else SourceStructuredLoader.cssCacheTag(
-                SourceStructuredLoader.sourceCssOf(book)
-            )
+            ) + SourceStructuredLoader.cssCacheTag(sourceCss)
 
             // ⓪ 进程内 LRU：翻回读过的章节不必再读文件 + 反序列化
             EpubParagraphCache.get(book.bookUrl, chapter.url, bucket)?.let { return it }
@@ -76,7 +79,8 @@ object StructuredContentLoader {
             } else {
                 SourceStructuredLoader.build(
                     book, chapter, baseTextSizePx, baseTextColor,
-                    defaultIndentEm, defaultAlign, layoutSource
+                    defaultIndentEm, defaultAlign, layoutSource,
+                    css = sourceCss
                 )
             } ?: return null
             /* 只有「既没段落又没背景」才降级：空章 + 有底图是合法的（整页就是一张图），

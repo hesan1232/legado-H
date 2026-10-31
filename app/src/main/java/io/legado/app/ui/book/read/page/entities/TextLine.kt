@@ -125,6 +125,15 @@ data class TextLine(
     var fontPath: String? = null
 
     /**
+     * 本行是否有带行内样式的字（P4-12 / #51）。
+     *
+     * 有就必须退出快绘制：`drawText` 一次只带一个 paint，画不出「一半加粗一半红色」。
+     * 判据是**本行有没有带样式的列**，不是「本段有没有 runs」—— 一段的斜体只在前三个字时，
+     * 后面几十行都该继续走快路径。
+     */
+    var hasRunStyle: Boolean = false
+
+    /**
      * 绕排障碍（P4-3）：浮动图片 / 首字下沉。
      *
      * 只有**段落首行**持有它 —— 障碍跨 N 行，但绘制对象只有一个。
@@ -691,6 +700,8 @@ data class TextLine(
         if (!AppConfig.optimizeRender || !fastDrawSafe || !onlyTextColumn || textPage.isMsgPage) {
             return false
         }
+        /* P4-12：有行内样式的行只能逐列画（一次 drawText 只有一个 paint）。 */
+        if (hasRunStyle) return false
         if (wordSpacing != 0f && (!atLeastApi26 || !wordSpacingWorking)) {
             return false
         }

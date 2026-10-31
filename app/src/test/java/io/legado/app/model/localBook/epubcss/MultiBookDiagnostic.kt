@@ -58,7 +58,7 @@ class MultiBookDiagnostic {
             sb.appendLine(
                 "    runs=" + p.runs.joinToString(" / ") { r ->
                     "(${r.start}-${r.end} b=${r.bold} i=${r.italic} sz=${r.sizeScale} " +
-                        "c=${r.color} u=${r.underline})"
+                        "c=${r.color} u=${r.underline} sc=${r.script} link=${r.link})"
                 }
             )
         }
@@ -69,9 +69,11 @@ class MultiBookDiagnostic {
             )
         }
         if (p.imageKind != EpubImageKind.PLAIN || !p.imageSrc.isNullOrBlank()) {
+            /* P4-12：`spread` 是 D-05 的唯一可观测口 —— 双页模式下它决定「两半拼不拼」。 */
+            val spread = EpubDuokanCompat.spreadSideOf(p.className)
             sb.appendLine(
                 "    img src=${p.imageSrc} kind=${p.imageKind} bleed=${p.bleedEdges} " +
-                    "widthPct=${p.widthPercent} float=${p.floats.size}"
+                    "widthPct=${p.widthPercent} float=${p.floats.size} spread=$spread"
             )
         }
         /* P4-11：图集与音视频。 */

@@ -3,6 +3,7 @@ package io.legado.app.model.localBook.epubcss
 import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -516,6 +517,64 @@ class EpubParagraphBuilderTest {
         val builder = EpubParagraphBuilder(baseTextSizePx = baseSize)
         builder.build(doc.body(), computer, "")
         assertFalse(builder.verticalWriting)
+    }
+
+    /* ---------------- P4-12：分页控制 / 上下标 ---------------- */
+
+    @Test
+    fun pageBreak_declarations_becomeBitmask() {
+        val doc = Jsoup.parse(
+            """
+            <html><head><style>
+              .before{page-break-before:always}
+              .after{page-break-after:always}
+              .keep{page-break-inside:avoid}
+            </style></head><body>
+              <p class="before">甲</p>
+              <p class="after">乙</p>
+              <p class="keep">丙</p>
+              <p>丁</p>
+            </body></html>
+            """.trimIndent()
+        )
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val paras = EpubParagraphBuilder(baseTextSizePx = baseSize).build(doc.body(), computer, "")
+        assertEquals(EpubParagraph.BREAK_BEFORE, paras.first { it.text == "甲" }.pageBreak)
+        assertEquals(EpubParagraph.BREAK_AFTER, paras.first { it.text == "乙" }.pageBreak)
+        assertEquals(EpubParagraph.KEEP_TOGETHER, paras.first { it.text == "丙" }.pageBreak)
+        /* 🔴 没写 `page-break-*` 的段落必须是 0：否则「整本书每段都另起一页」 */
+        assertEquals(0, paras.first { it.text == "丁" }.pageBreak)
+    }
+
+    @Test
+    fun superscript_getsSuperScriptAndSmallerSize() {
+        val doc = Jsoup.parse(
+            "<html><body><p>正文<sup>1</sup>继续</p></body></html>"
+        )
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val paras = EpubParagraphBuilder(baseTextSizePx = baseSize).build(doc.body(), computer, "")
+        assertEquals(1, paras.size)
+        val run = paras[0].runs.firstOrNull { it.script == EpubRun.SCRIPT_SUPER }
+        assertNotNull("`<sup>` 必须产出上标 run（UA 默认 vertical-align:super）", run)
+        // UA 默认 `font-size:0.75em` ⇒ 字号也该跟着缩小（浏览器语义）
+        assertTrue("上标字号应小于正文，实际 ${run!!.sizeScale}", run.sizeScale < 0.9f)
+    }
+
+    @Test
+    fun subscript_detected() {
+        val doc = Jsoup.parse("<html><body><p>H<sub>2</sub>O</p></body></html>")
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val paras = EpubParagraphBuilder(baseTextSizePx = baseSize).build(doc.body(), computer, "")
+        assertTrue(paras[0].runs.any { it.script == EpubRun.SCRIPT_SUB })
+    }
+
+    @Test
+    fun plainText_hasNoSuperscriptRun() {
+        // 不能因为 sup 的 UA 默认让**所有**段落都带上标
+        val doc = Jsoup.parse("<html><body><p>普通正文</p></body></html>")
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val paras = EpubParagraphBuilder(baseTextSizePx = baseSize).build(doc.body(), computer, "")
+        assertTrue(paras[0].runs.none { it.script != EpubRun.SCRIPT_NONE })
     }
 
 }

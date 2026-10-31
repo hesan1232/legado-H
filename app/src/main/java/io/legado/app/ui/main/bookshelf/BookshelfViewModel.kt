@@ -185,9 +185,20 @@ class BookshelfViewModel(application: Application) : BaseViewModel(application) 
                 if (name.isEmpty() || appDb.bookDao.has(name, author)) {
                     return@forEach
                 }
+                /* 书单可以带 `origin`（书源地址）。带了就只在这一个书源里精确匹配：
+                 * 番茄/微信读书这类书单动辄上百本，同名书在全网书源里非常常见
+                 * （尤其是聚合源），不锁源就会「导进来一本封面简介全错的同名书」。
+                 * 没带或该书源已被删掉时退回「在所有启用书源里搜」，老书单照常能用。 */
+                val origin = bookInfo["origin"]
+                val sourceParts = if (origin.isNullOrBlank()) {
+                    bookSourceParts
+                } else {
+                    bookSourceParts.filter { it.bookSourceUrl == origin }
+                        .ifEmpty { bookSourceParts }
+                }
                 semaphore.withPermit {
                     WebBook.preciseSearch(
-                        this, bookSourceParts, name, author,
+                        this, sourceParts, name, author,
                         semaphore = semaphore
                     ).onSuccess {
                         val book = it.first

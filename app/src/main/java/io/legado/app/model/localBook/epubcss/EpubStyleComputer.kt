@@ -352,6 +352,18 @@ class EpubStyleComputer(
             "b", "strong" -> add("font-weight", "bold")
             "i", "em", "cite" -> add("font-style", "italic")
             "u", "a" -> add("text-decoration", "underline")
+            /* P4-12：`<sup>` / `<sub>` 的浏览器默认行为 = 缩字号 + 基线偏移。
+             * 真书里脚注标记几乎都是 `<sup><a href="#fn1">[1]</a></sup>`，
+             * 少了这两条会排成「正文大小、压在字腰上」的一坨。
+             * 作者写了 `sup{font-size:.8em}` 就按作者的（author 规则优先于本表）。 */
+            "sup" -> {
+                add("vertical-align", "super")
+                add("font-size", "0.75em")
+            }
+            "sub" -> {
+                add("vertical-align", "sub")
+                add("font-size", "0.75em")
+            }
             "center" -> add("text-align", "center")
             "h1" -> {
                 add("font-size", "2em")

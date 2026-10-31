@@ -1,6 +1,7 @@
 package io.legado.app.model.localBook
 
 import android.net.Uri
+import android.os.Looper
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
 import com.script.ScriptBindings
@@ -41,6 +42,7 @@ import io.legado.app.utils.FileDoc
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.MD5Utils
+import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getFile
@@ -92,6 +94,9 @@ object LocalBook {
                     }
                 } else if (webDavUrl != null && downloadRemoteBook(book)) {
                     // 下载远程链接
+                    getBookInputStream(book)
+                } else if (downloadRemoteBookByName(book)) {
+                    // 本地文件丢了，但云端书库里还有同名文件（换机/清缓存后的自愈）
                     getBookInputStream(book)
                 } else {
                     null
@@ -524,5 +529,69 @@ object LocalBook {
             return false
         }
     }
+
+    /**
+     * 按**文件名**回云端书库找书的兜底。
+     *
+     * ## 它解决什么
+     *
+     * [downloadRemoteBook] 只认 `origin` 以 `webDav::` 开头的书 —— 那是「上传过 WebDAV」
+     * 留下的记号。可换机、清缓存、恢复备份之后，书架上很多书是**普通本地书**
+     * （`origin == loc_book`），文件却已经不在了：这时旧逻辑直接抛
+     * 「文件不存在」，哪怕云端 `books/` 目录里正躺着一模一样的文件。
+     *
+     * 这里补的就是这条缝：书打不开时，拿 `originName` 去云端书库根目录找同名文件，
+     * 找到就下载回本地并把 `bookUrl` 改成新地址，下一次读的就是本地文件。
+     *
+     * ## 四个必须守住的边界
+     *
+     * 1. **只在读文件失败后才调**。成功路径一次网络请求都不该有。
+     * 2. **同一本书 60 秒内只找一次**。否则一本云端也没有的书，每次翻页失败都会
+     *    重新列一次目录（一次 500ms 起步），表现为「iOS 一样卡」。
+     * 3. **文件名必须完全相等**，不做模糊匹配 —— `第1章.txt` 和 `第10章.txt`
+     *    的相似度很高，猜错了就是串书。
+     * 4. **压缩包要走解压导入**，不能只换 `bookUrl`（原逻辑同款：包内文件的 uri
+     *    和包本身的 uri 不是一回事）。
+     */
+    private fun downloadRemoteBookByName(localBook: Book): Boolean {
+        val fileName = localBook.originName
+        if (fileName.isBlank()) return false
+        // 老书在「封面/目录」阶段可能被主线程读一次，那里绝不能发网络请求
+        if (Looper.myLooper() == Looper.getMainLooper()) return false
+        if (!NetworkUtils.isAvailable()) return false
+        val remoteWebDav = AppWebDav.defaultBookWebDav ?: return false
+        val key = localBook.bookUrl
+        val now = System.currentTimeMillis()
+        val last = webDavFindTime[key]
+        if (last != null && now - last < 60_000L) return false
+        webDavFindTime[key] = now
+        return try {
+            val remoteBook = runBlocking {
+                remoteWebDav.getRemoteBookList(remoteWebDav.rootBookUrl)
+            }.firstOrNull { !it.isDir && it.filename == fileName }
+                ?: return false
+            AppConfig.defaultBookTreeUri ?: throw NoBooksDirException()
+            val newUri = runBlocking { remoteWebDav.downloadRemoteBook(remoteBook) }
+            if (localBook.isArchive) {
+                val newBook = importArchiveFile(newUri, localBook.originName) { name ->
+                    name.contains(localBook.originName)
+                }.first()
+                localBook.origin = newBook.origin
+                localBook.bookUrl = newBook.bookUrl
+            } else {
+                localBook.bookUrl = FileDoc.fromUri(newUri, false).toString()
+                localBook.save()
+            }
+            AppLog.put("已从 WebDAV 找回书籍文件：$fileName")
+            true
+        } catch (e: Exception) {
+            // 云端也没有 / 没网 / 密码失效都很正常，不打扰用户，交给调用方抛文件不存在
+            e.printOnDebug()
+            false
+        }
+    }
+
+    /** [downloadRemoteBookByName] 的节流表：bookUrl → 上次查找时间戳 */
+    private val webDavFindTime = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
 }

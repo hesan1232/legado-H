@@ -64,7 +64,14 @@ class EpubParagraphBuilder(
      * 注入而不是在 builder 里直接读 zip/写文件：这一层是纯 JVM 单测的重点对象，
      * 一旦 import `android.*` 或 `appCtx` 就再也测不了。null = 不加载字体。
      */
-    private val fontLoader: ((String) -> String?)? = null
+    private val fontLoader: ((String) -> String?)? = null,
+    /**
+     * D-08：zip 内路径 → xhtml 文本。跨文件脚注（`notes.xhtml#n1`）按需读目标文件用。
+     *
+     * 同样注入而不是直接读 zip：这一层要保持**纯 JVM**（单测可以喂一段字符串当整个文件）。
+     * null = 不解析跨文件脚注（锚点退化成「看得见、点不动」）。
+     */
+    private val resourceLoader: ((String) -> String?)? = null
 ) {
 
     /** 一个块级上下文：决定「这段叫什么、什么样式、class 是什么」 */
@@ -111,7 +118,9 @@ class EpubParagraphBuilder(
         val fontSizePx: Float,
         val color: Int?,
         val underline: Boolean,
-        val link: String?
+        val link: String?,
+        /** 0 = 基线，1 = 上标（`<sup>`），2 = 下标（`<sub>`） */
+        val script: Int = 0
     ) {
         fun toRun(start: Int, end: Int, paraFontSizePx: Float): EpubRun = EpubRun(
             start = start,
@@ -121,11 +130,12 @@ class EpubParagraphBuilder(
             sizeScale = if (paraFontSizePx > 0f) fontSizePx / paraFontSizePx else 1f,
             color = color,
             underline = underline,
-            link = link
+            link = link,
+            script = script
         )
 
         fun isStyled(paraFontSizePx: Float): Boolean =
-            bold || italic || underline || link != null || color != null ||
+            bold || italic || underline || link != null || color != null || script != 0 ||
                 abs(fontSizePx - paraFontSizePx) > 0.01f
     }
 
@@ -161,6 +171,10 @@ class EpubParagraphBuilder(
 
     /** 本章「脚注内容 id → 注释文字」表（P4-6）；空 Map = 本章没有脚注 */
     private var footnoteTexts: Map<String, String> = emptyMap()
+
+    /** D-08：脚注解析器（本章 + 跨文件）。[build] 里按当前 baseHref 重建 */
+    private var footnoteResolver: EpubFootnoteResolver =
+        EpubFootnoteResolver(null, "")
 
     /** 全书 `::first-letter` 规则（[EpubStyleComputer.matchRules] 会跳过它们，这里单独用） */
     private var firstLetterRules: List<EpubCss.Rule> = emptyList()
@@ -210,6 +224,8 @@ class EpubParagraphBuilder(
         /* P4-6：脚注内容表必须先于 walk 建好 —— 锚点（`<a href="#id">`）在读到时
          * 就要能立刻查出注释文字，而内容列表通常在章尾，walk 到那里时正文早已排完。 */
         footnoteTexts = EpubFootnote.collectTexts(root)
+        /* D-08：跨文件锚点（`notes.xhtml#n1`）按需解析 —— 本章查不到时读目标文件。 */
+        footnoteResolver = EpubFootnoteResolver(resourceLoader, baseHref)
         /* P4-10：摘掉章尾脚注正文（多看语义）。**必须在 collectTexts 之后**：
          * 反了会让锚点查不到注释文字，点击弹出空白 —— 不崩不报错，只是「点了没反应」。 */
         EpubFootnote.stripContent(root)
@@ -351,8 +367,9 @@ class EpubParagraphBuilder(
                 }
                 /* P4-6：脚注锚点。`<a class="duokan-footnote" href="#id"><img note.png></a>`
                  * 读到 img 时 `link` 就是那个 `#id`，本章表里能查到内容才算脚注。
-                 * 查不到（跨文件锚点 / 不是脚注只是普通内链）就给 null，行为与改造前一致。 */
-                val footnote = EpubFootnote.resolveText(link, footnoteTexts)
+                 * D-08：本章查不到时，解析器还会去 `link` 指向的**另一个文件**里找
+                 * （`notes.xhtml#n1`）—— 查不到为止，行为与改造前一致。 */
+                val footnote = footnoteResolver.resolve(link, footnoteTexts)
                 /* P4-3：浮动图片**不打断段落**。它是一段文字旁边的障碍物，
                  * 归属「正在累积的这一段」（若此刻没有累积文本，就顺延到下一段）。 */
                 if (style.isFloating) {
@@ -446,7 +463,19 @@ class EpubParagraphBuilder(
         }
 
         val childLink = when {
-            tag == "a" && element.hasAttr("href") -> element.attr("href").trim().ifBlank { link }
+            tag == "a" && element.hasAttr("href") -> {
+                val href = element.attr("href").trim()
+                /* D-08：**文字锚点**（`<sup><a href="#fn1">[1]</a></sup>`）没有
+                 * `imageClicks` 那条通道，把注释文字直接编进 link（`footnote:` 前缀），
+                 * 由 `TextColumn` 的点击分支弹窗。图片锚点不受影响：
+                 * `EpubFootnoteResolver.resolve` 认得这个前缀并还原文字，
+                 * 仍然走 `inlineImageClicks`（两条路互不覆盖）。 */
+                val footnote = footnoteResolver.resolve(href, footnoteTexts)
+                when {
+                    footnote != null -> EpubFootnote.clickOf(footnote)
+                    else -> href.ifBlank { link }
+                }
+            }
             else -> link
         }
 
@@ -1127,7 +1156,16 @@ class EpubParagraphBuilder(
             fontSizePx = style.fontSizePx ?: paraFontSize,
             color = color,
             underline = style.underline,
-            link = link
+            link = link,
+            /* P4-12：上下标。`<sup>`/`<sub>` 的 UA 默认已在
+             * [EpubStyleComputer.tagDefaultDeclarations] 里给了
+             * `vertical-align` 与 `font-size:0.75em`，这里的字号会自动缩；
+             * 本字段只负责**基线偏移**（缩字号不改基线，`[1]` 仍会压在字腰上）。 */
+            script = when (style.verticalAlign) {
+                EpubVerticalAlign.Super -> EpubRun.SCRIPT_SUPER
+                EpubVerticalAlign.Sub -> EpubRun.SCRIPT_SUB
+                else -> EpubRun.SCRIPT_NONE
+            }
         )
         chars.append(raw)
         repeat(raw.length) { charStyles.add(runStyle) }
@@ -1269,6 +1307,22 @@ class EpubParagraphBuilder(
             runs = runs,
             className = ctx?.className,
             hardBreak = hardBreak,
+            /* P4-12：分页控制。`page-break-*` 此前解析了但**没有任何消费者**，
+             * 而 `page-break-inside: avoid` 正是作者对「这段别切开」的显式要求 ——
+             * 比「有边框就猜它是卡片」可靠。 */
+            pageBreak = (if (style.pageBreakBefore == EpubBreak.Always) {
+                EpubParagraph.BREAK_BEFORE
+            } else {
+                0
+            }) or (if (style.pageBreakAfter == EpubBreak.Always) {
+                EpubParagraph.BREAK_AFTER
+            } else {
+                0
+            }) or (if (style.pageBreakInside == EpubBreakInside.Avoid) {
+                EpubParagraph.KEEP_TOGETHER
+            } else {
+                0
+            }),
             role = role,
             /* P4-1：盒子。`padding` 的 em 在 compute 阶段已按本段字号折成 px，
              * 这里不再乘 `sizeScale`（乘了会二次缩放，块边距比书里写的大一圈）。

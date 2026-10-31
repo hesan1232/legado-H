@@ -1,6 +1,8 @@
 package io.legado.app.model.localBook.epubcss
 
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
 
 /**
  * 脚注（P4-6，多看 `duokan-footnote`）。
@@ -75,6 +77,12 @@ object EpubFootnote {
      * 点小喇叭弹出空白（不崩、不报错，只是「点了没反应」）。
      */
     fun stripContent(root: Element) {
+        /* D-08：**独立的脚注文件**不摘。
+         *
+         * `notes.xhtml` 这种整章就是注释的章节，摘完就剩一个空章 —— 读者翻到那儿是一片空白，
+         * 而正文里的锚点又指向它（跨文件脚注）。判据见 [isPureFootnoteFile]，
+         * 正常章节（章尾挂几条注释）依然摘掉，P4-10 的语义不受影响。 */
+        if (isPureFootnoteFile(root)) return
         root.select(".duokan-footnote-content, .epub-footnotes, .footnotes").remove()
         val loose = root.getAllElements().filter { el ->
             el !== root && (
@@ -84,6 +92,30 @@ object EpubFootnote {
                 )
         }
         loose.forEach { it.remove() }
+    }
+
+    /**
+     * 本章是不是**纯脚注章**（D-08）。
+     *
+     * 判据：带 id 的脚注条目文字量 ≥ 全章文字的 **75%**。
+     *
+     * 为什么不是「有没有 `duokan-footnote-content`」：正常章节的章尾也有这个容器，
+     * 按容器判会把每一章的注释都留在正文里（P4-10 用户反馈的正是这个）。
+     * 为什么是 75% 而不是 100%：注解文件通常还有「注释」标题、页码、`<hr>` 这些边角文字，
+     * 要求 100% 会把它们判成普通章节。真实章节里注释占正文比例远低于这个阈值
+     * （挪几十条注释也压不过几千字正文）。
+     */
+    fun isPureFootnoteFile(root: Element): Boolean {
+        val total = root.text().trim().length
+        if (total < 40) return false
+        var footnote = 0
+        for (element in root.getAllElements()) {
+            if (element === root) continue
+            if (!isContentElement(element)) continue
+            if (element.id().isEmpty()) continue
+            footnote += contentText(element).length
+        }
+        return footnote * 4 >= total * 3
     }
 
     /**
@@ -115,9 +147,14 @@ object EpubFootnote {
      */
     fun resolveText(href: String?, texts: Map<String, String>): String? {
         if (href.isNullOrEmpty() || texts.isEmpty()) return null
-        // 只认片段：带文件名的是跨文件锚点，本期不解析（见类注释）
+        // 只认片段：带文件名的是跨文件锚点，走 [EpubFootnoteResolver]
         if (href.length < 2 || href[0] != '#') return null
-        val id = href.substring(1)
+        return resolveById(href.substring(1), texts)
+    }
+
+    /** id → 注释文字（精确匹配 → `_start_`/`_end_` 互换） */
+    fun resolveById(id: String, texts: Map<String, String>): String? {
+        if (id.isEmpty() || texts.isEmpty()) return null
         texts[id]?.let { return it }
         START_END_PAIRS.forEach { (from, to) ->
             if (id.contains(from)) {
@@ -167,5 +204,89 @@ object EpubFootnote {
          * （`<a href="#ch3">第三章</a>`）是有价值的文字，删掉就少一截。 */
         copy.select("a.footnote-backref, a[class*=backref]").remove()
         return copy.text().trim()
+    }
+}
+
+/**
+ * 脚注解析器（D-08）：本章锚点 + **跨文件锚点**。
+ *
+ * ## 为什么不是「全书扫描建表」
+ *
+ * 任务表把 D-08 描述成「全书扫描建 `footnoteId → {contentXhtml, chapterIndex}` 表」。
+ * 真书里脚注文件的形态很集中（`notes.xhtml` / `footnotes.xhtml`，几十 KB），
+ * 而**开书时全书扫描**意味着几百个 xhtml 全部解压 + 解析 —— 冷启动多几百毫秒，
+ * 换来的只是「点之前就知道有哪些脚注」，用户感知不到。
+ *
+ * 改成**按需解析**：锚点写成 `notes.xhtml#n1` 时，第一次点到才读那个文件，解析出的
+ * id→文字 表按文件缓存（一本书通常只有 1~2 个脚注文件，命中率极高）。
+ *
+ * ## 失败行为
+ *
+ * 任何一步失败都返回 null ⇒ 该锚点不加 click，退化成「看得见、点不动」，
+ * 与 D-08 之前的跨文件表现完全一致。**不抛异常**：脚注是锦上添花，
+ * 不能因为一本坏书把整章结构化拖垮。
+ *
+ * @param loader zip 内路径 → xhtml 文本。注入而不是直接读 zip，保持解析层纯 JVM（可单测）。
+ * @param baseHref 当前章节的 zip 内路径，用于把 `notes.xhtml` 解析成绝对路径
+ */
+class EpubFootnoteResolver(
+    private val loader: ((path: String) -> String?)?,
+    private val baseHref: String
+) {
+
+    /** 文件路径 → （id → 文字）。空 Map 也缓存 —— 坏文件不必每次都重试 */
+    private val files = HashMap<String, Map<String, String>>()
+
+    fun resolve(href: String?, sameChapter: Map<String, String>): String? {
+        /* 已经是「编好的脚注动作」（builder 给文字锚点写的就是这个形态）：
+         * 图片锚点要能从同一个 `link` 里再取回注释文字，靠的就是这一条。 */
+        EpubFootnote.textOfClick(href)?.let { return it }
+        EpubFootnote.resolveText(href, sameChapter)?.let { return it }
+        if (href == null || loader == null) return null
+        val hash = href.indexOf('#')
+        /* 没有文件部分（`#id`）说明「本章里查不到」就是查不到，不再猜：
+         * 让 `#id` 去试别的文件只会命中同名 id，弹出**错误**的注释。 */
+        if (hash <= 0) return null
+        val file = href.substring(0, hash).trim()
+        val id = href.substring(hash + 1).trim()
+        if (file.isEmpty() || id.isEmpty()) return null
+        /* 只对「像脚注引用」的目标开文件：跨章内链（`ch3.xhtml#top`）很常见，
+         * 为它们每次都解压 + 解析一整章 XHTML 是纯亏（一章几十上百个内链）。 */
+        if (!looksLikeFootnoteRef(file, id)) return null
+        val path = EpubPath.resolve(baseHref, file)
+        val texts = files.getOrPut(path) { load(path) }
+        return EpubFootnote.resolveById(id, texts)
+    }
+
+    /**
+     * 目标像不像「脚注文件里的一条」。
+     *
+     * 文件名命中 `note/foot/fn/comment/注释/注解`，或片段 id 以 `fn`/`note`/`ref_` 开头。
+     * 宁可漏（锚点退化成点不动），也不要为普通内链解析整章 —— 一章节几十个内链，
+     * 每个都解压解析一遍会让翻章卡顿 200ms 以上。
+     */
+    private fun looksLikeFootnoteRef(file: String, id: String): Boolean {
+        val name = file.lowercase()
+        if (FOOTNOTE_FILE_HINTS.any { name.contains(it) }) return true
+        val fragment = id.lowercase()
+        return fragment.startsWith("fn") || fragment.startsWith("note") ||
+            fragment.startsWith("ref_") || fragment.startsWith("footnote")
+    }
+
+    private fun load(path: String): Map<String, String> {
+        val html = runCatching { loader?.invoke(path) }.getOrNull()
+        if (html.isNullOrBlank()) return emptyMap()
+        val texts = runCatching {
+            /* XML 解析器：脚注文件是 XHTML，用 HTML 解析器会把 `epub:type` 之类的
+             * 带冒号属性名吃掉，而 `epub:type="footnote"` 正是内容元素的主要判据之一。 */
+            val doc = Jsoup.parse(html, "", Parser.xmlParser())
+            EpubFootnote.collectTexts(doc)
+        }.getOrNull()
+        return texts ?: emptyMap()
+    }
+
+    private companion object {
+        /** 文件名里出现这些词就算「脚注文件」（小写比较） */
+        val FOOTNOTE_FILE_HINTS = listOf("note", "foot", "fn", "comment", "注释", "注解")
     }
 }

@@ -1122,6 +1122,106 @@ duokan-audio 链接 / 符号文字回落文件名 / 媒体往返 / strip 不误�
 - 视频没有做 `poster` 之外的时长/尺寸探测；`media3` 只在依赖里，本批用的是平台 `MediaPlayer`/`VideoView`
 - `D-08`（脚注弹窗跨文件 `_start_/_end_` 配对）、`D-10`（块原子性）、`D-04/D-05`（出血/spread 细化）不在本批
 
+### 36. `P4-12` — 行内样式上屏（#51）+ 块原子性 + 图集逐帧退化 + 字体解混淆 + 跨页图 + 跨文件脚注
+
+**触发**：用户把剩余任务一并派下来：「D-06b 逐帧成页 / D-02 字体解混淆 / D-05 跨页 spread 拼合 /
+D-08 跨文件脚注表 / D-10 块原子性 / EpubRun 全仓无 UI 消费点——解析出来了但一个字都没上屏，
+这是下一批 #51 的正题 / 再看看有没有其他优化项」。
+
+**探针证据**（`MultiBookDiagnostic` 的 `runs=` 与 `img ... spread=` 两处扩展）：
+
+| 观察 | 证据 | 结论 |
+|---|---|---|
+| 行内样式**解析出来了但没上屏** | 四本样书 14 段带 `runs=`：`b=true`、`sz=0.85 u=true`、`sz=0.9`、`sz=1.2`（诡秘版式页、凡人卷首、全职制作说明页） | `EpubRun` 全仓只有序列化消费者，没有绘制消费者 ⇒ 加粗/字号/下划线**一个字都没画出来**，本批补齐 |
+| 跨页图在样书里**零命中** | `spread=0`（4 本 × 全部图片段），`page-fullscreen-spread-left/right` 一个都没有 | D-05 只能靠合成样张与单测验，真机无从对比 |
+| `<sup>/<sub>` 零命中 | `sc=0`（所有 run） | 上下标按浏览器 UA 语义补默认样式，样本只有合成 |
+| 脚注全是**章内**锚点 | 四本样书 `href` 均为纯 `#id`，跨文件命中 0 | D-08 跨文件路径只有合成证据（loader 在单测里就是 `Map<String,String>`） |
+
+**改动**
+
+| 目标 | 做法 |
+|---|---|
+| `#51` 行内样式上屏（解析→排版） | `setTypeText` 新增 `runs` 参数：**断行前**把 `sizeScale` 乘进 `widthsArray`（不缩就是「按原宽占位、按放大尺寸绘制」，相邻两字叠在一起）；每行装配完 `applyRunStyle` 把样式挂到 `TextColumn.runStyle`（`RunStyle`：bold/italic/sizeScale/color/underline/link/script） |
+| `#51` 绘制 | `TextColumn.drawStyled`：临时 paint（不许就地改全局 `contentPaint`），加粗用 `isFakeBoldText`、斜体 `textSkewX=-0.25`、字号 `textSize*sizeScale`、`isUnderlineText`；朗读/搜索高亮**压过**书籍颜色。有可见样式的行退出快绘制（`TextLine.hasRunStyle`） |
+| `#51` 表格单元格 | `buildCellRuns`：格内 runs 平移成整行偏移，并把**格级 `sizeScale`** 合进每段 —— 此前格字号只用于量宽、绘制仍用基准字号（字间空一截） |
+| 上下标（顺带） | `EpubRun.script`（`R|` 行第 10 字段，老缓存按 0 读，**不升 HEADER**）+ `EpubStyleComputer` 给 `sup/sub` 的 UA 默认（`vertical-align` + `font-size:0.75em`）+ 绘制时基线抬 0.35em / 降 0.18em |
+| `D-10` 块原子性 | `setTypeText`：带**可见盒子**的段落，若整段放不进本页剩余高度且整段 ≤ 0.95 页，则先换页再排（`spaceBeforePx` 参与口径，换页后补回段前距） |
+| `D-06b` 图集逐帧成页 | 滚动模式（`pageAnim == scroll`）下 `setTypeGallery` 退化成「一帧一页」：每页 `GalleryPage` 只装一帧（`drawDots` 在 `count<=1` 时天然不画圆点），点击仍进全屏 |
+| `D-02` 字体解混淆 | 新增 `EpubFontObfuscation`（纯 JVM）：IDPF = `SHA-1(UID)` 异或前 1040 字节；Adobe = UUID 的 16 字节作 AES-128-CBC 密钥、IV 全 0、只解前 1024 字节。`EpubFile.fontEncryption` 读 `META-INF/encryption.xml`，`readFontBytes` 按需解密；**密钥对不对用「解出来的头像不像字体」判**（错密钥必是噪声） |
+| `D-05` 跨页图拼合 | `EpubDuokanCompat.spreadSideOf`（整 token 相等）+ 双页模式下 `spread-left` 紧跟 `spread-right` 时，`setTypeStructuredSpread` 把两半画成**同一行的两个 `ImageColumn`**、按整幅比例统一缩放、占满整屏；`closeFullWidthPage` 负责在双页模式下一次跨两栏关页 |
+| `D-08` 跨文件脚注 | `EpubFootnoteResolver`：本章 `#id` → 目标文件 `notes.xhtml#id`（按需读、按文件缓存、只对「像脚注」的目标开文件）；文字锚点（`<sup><a href="#fn1">[1]</a></sup>`）把注释文字编进 `link`（`footnote:` 前缀），`TextColumn` 点击弹同一个 `FootnoteDialog` |
+| `D-08` 纯脚注章 | `EpubFootnote.isPureFootnoteFile`（脚注文字 ≥ 全章 75%）⇒ `stripContent` 跳过：独立 `notes.xhtml` 不再被摘成白页 |
+
+**这一批踩到的坑（都已写成注释）**
+
+1. **链接不是样式**：`<a href="#fn1">` 与正文同色同粗细。若把 `link != null` 算进「有样式」，全书每处脚注锚点所在的**整行**都退出快绘制 —— `RunStyle.needsOwnPaint` 与 `isStyled` 因此分开。
+2. **块原子性不能对「比一页还高」的段落生效**：那种段落永远放不进一页，先换页就是无限翻页。判据必须带 `total <= 0.95 页`。
+3. **双页模式的整屏元素要自己关页**：`prepareNextPageIfNeed` 看到 `absStartX < viewWidth/2` 会以为「该排右栏了」，跨页图后面会剩半页空白 —— 先把 `leftLineSize` 记满、`absStartX` 推到右栏再调它。
+4. **字体缓存必须换名**：`cacheDir/epub_fonts` 里 D-02 之前落盘的 ttf 是**混淆态**，永远加载失败；文件名加 `d02` 版本前缀才不会被旧文件顶掉。
+5. **encryption.xml 不能用 `select("EncryptedData")`**：真书带命名空间前缀（`<enc:EncryptedData>`），选择器按完整标签名匹配 ⇒ 一条都选不中，表现为「明明加密了却没解」。要按**本地名**过滤。
+6. **Adobe 不能用 PKCS5Padding**：padding 在整个文件末尾，只解前 1024 字节时根本不在这一块里，会直接抛 `BadPaddingException`。
+7. **跨文件脚注不能让「普通内链」开文件**：一章几十个 `ch3.xhtml#top`，每个都解压解析一整章 XHTML 会让翻章卡 200ms 以上。只认文件名含 `note/foot/fn/comment/注释/注解` 或片段以 `fn/note/ref_` 开头。
+8. **纯脚注章不能摘内容**：`stripContent`（P4-10 的「章尾注释不显示」）会把独立 `notes.xhtml` 摘成白页。判据是「脚注文字占全章 ≥75%」。
+
+**单测**：新增 `EpubFontObfuscationTest`（11）、`EpubFootnoteCrossFileTest`（12）、`EpubInlineStyleAndSpreadTest`（10）；
+全量 `testAppDebugUnitTest` **415 项全绿**（379 + 36），release 变体同数。
+
+**已知取舍 / 待办**
+- `D-05` 只在**双页模式**生效（单页模式两半各自独占一页本就是多看的样子）；样书无跨页图，真机未验
+- `D-08` 不做「全书扫描建表」：按需读目标文件（一本书通常 1~2 个脚注文件），代价是首次点开有一帧 IO
+- `D-10` 只覆盖**文本段**的盒子；图片/图集/媒体本来就不参与断行。相邻的「图 + 图题」仍可能被页边界分开
+- `EpubRun` 的 `color` 目前仍只来自 `style.color`；`::first-line`、`text-shadow`、`letter-spacing` 逐段差异未做
+- 滚动模式下图集退化成「一帧一页」，没有做「竖向拖拽内部翻帧」的原生手感
+
+### 37. `P4-13` — 打开书籍时按文件名回 WebDAV 找 + 书单导入锁源 + 书源 CSS 出参规范
+
+**触发**：用户四个追问：「书源怎么同步书籍列表到书架」「书源的 css 规则应该怎么出参，
+才能保证章节正文带 css，且兼容老版本软件和之前的交互」「本地导入的书籍能不能自动分组到
+本地分组」「同步找不到的话，打开书籍的时候有没有去 webdav 里面去找」。
+
+**取证结论**
+
+| 问题 | 代码事实 | 结论 |
+|---|---|---|
+| 书源→书架 | 书源侧只能「拉列表 + 拼 `[{name,author}]` + `java.copyText`」；书架侧 `BookshelfViewModel.importBookshelfByJson` 走 `WebBook.preciseSearch`（name+author 全等） | 通道存在且是**唯一可行**的一条（ClassShutter 封了 appDb 直写） |
+| 同上·精度 | `preciseSearch` 遍历**所有启用书源**、取 `first` | 🔴 同名书会被别的聚合源抢先命中 ⇒ 本批加锁源 |
+| 本地书分组 | `book_groups` 里内置 `IdLocal = -2`「本地」（`AppDatabase.onOpen` 每次插入，`show` 查询按 `type & BookType.local > 0` 判定），`importFile` 里 `type = text or local` | **已经自动归组**，不需要改。用户看不到只是分组标签被滚动条藏了 |
+| 打开时找 WebDAV | `LocalBook.getBookInputStream` 原本只对 `origin` 以 `webDav::` 开头的书走 `downloadRemoteBook`；普通本地书（`origin == loc_book`）直接抛「文件不存在」 | 🔴 真实缺口，本批补 |
+
+**改动**
+
+| 目标 | 做法 |
+|---|---|
+| 本地文件丢失 → 云端同名文件自愈 | 新增 `LocalBook.downloadRemoteBookByName`：拿 `originName` 去 `AppWebDav.defaultBookWebDav` 根目录（`books/`）**逐字匹配**文件名，命中就下载回本地并改写 `bookUrl`；压缩包走解压导入 |
+| 同上·四个边界 | 只在读文件失败后调；同一本书 60s 内只找一次（`webDavFindTime`）；**主线程直接返回**（老书封面阶段会读一次文件，那里绝不能发网络）；文件名必须完全相等，不做模糊匹配（`第1章` / `第10章` 猜错就是串书） |
+| 书单导入锁源 | `importBookshelfByJson` 支持可选的 `origin` 键：带了就只在 `bookSourceUrl == origin` 的那一个源里精确匹配；**源被删/键缺失时退回全源搜索**，老书单照常能用 |
+| 书源侧首次带 origin | `build_source.py` 的 `fq_exportShelf` 给每本书加 `origin: source.getBookSourceUrl()`（老版本 App 忽略未知键，JSON 数组格式不变 ⇒ 兼容） |
+| CSS 出参 | 新增 `书源正文CSS出参规范.md`：三条通路 + 门禁 + 出参形态 + 老版本兼容矩阵 + 番茄/微信读书现状与差距 |
+
+**追加（同日第二轮，用户四个追问之后的三项决定）**
+
+| 目标 | 做法 |
+|---|---|
+| `usehtml` 能吃的样式更多 | `TextHtmlColumn` 新增 `bold/italic/underline`；`setTypeHtml` 用 `extractHtmlStyleBits` 逐字取 `StyleSpan`/`UnderlineSpan`。**整行先探一次**有没有样式 span，没有就整行短路 ⇒ 普通正文行零新增开销。斜体用 `textSkewX=-0.25`（中文字体多数没有真斜体字形，`Typeface.ITALIC` 会退化成没效果） |
+| `ruleContent.css` 支持动态 | `SourceStructuredLoader.resolveCss(book, chapter)`：`@js:` / `<js>` 开头按规则求值（作用域 `book/chapter/java/cache/cookie`），否则原样使用。**求值失败返回 null**（不是 `@js:` 原文）；`StructuredContentLoader` **只求值一次**，结果同时进桶指纹与 builder |
+| 书源一键同步书架 | App 侧 `BookshelfSync`（`java.syncBookshelf` / `java.removeBooksFromShelf`）此前**已实现但书源从没调用**；番茄书源新增 `fqSyncShelf()`：拉书架 → `syncBookshelf(json,"番茄书架")` → `removed` 非空则 `removeBooksFromShelf` 彻底删除 → toast 报增/删/落后/领先。老版本 App 捕获异常后**自动降级**成复制书单 |
+
+
+**这一批的坑**
+
+1. **`getBookInputStream` 的兜底顺序不能乱**：压缩包（`getArchiveUri`）→ `webDav::` 精确地址 → 按名回找。
+   按名回找必须排最后，否则一个「origin 是 webDav 但地址已失效」的书会走慢路径绕一圈。
+2. **按名回找绝不能在主线程跑**：老书在封面/目录阶段会被主线程读一次文件，
+   那里发网络请求直接 `NetworkOnMainThreadException`（`Looper` 判据必须前置）。
+3. **节流键用 `bookUrl` 而不是 `name`**：同名不同格式（`.txt` / `.epub`）是两本书，用 name 会互相压制。
+4. **书单加字段要「只增不改」**：`[{name,author}]` 是已发布格式，老版本 App 的
+   `GSON.fromJsonArray<Map<String,String?>>` 按 key 取，多余键无害；改动数组形态才会炸。
+
+**已知取舍**
+- 按名回找只找 `books/` 根目录，不进子目录（云端书库目录结构用户自定义，递归列目录成本不可控）
+- 只在「读文件失败」时触发，第一次打开会多一次 `PROPFIND`（约 200~500ms），失败后再打开 60s 内不再重试
+- 微信读书书源仍**没有**「复制书单」按钮，只能发现页逐本入架（规范 §4.2 给了补法）
+
 ## 构建与签名
 
 ```bash

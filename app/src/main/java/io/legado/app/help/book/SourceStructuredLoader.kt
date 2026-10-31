@@ -1,8 +1,11 @@
 package io.legado.app.help.book
 
+import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.model.analyzeRule.AnalyzeRule
+import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setChapter
 import io.legado.app.model.localBook.epubcss.EpubLayoutSource
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParagraph
@@ -53,13 +56,16 @@ object SourceStructuredLoader {
         baseTextColor: Int,
         defaultIndentEm: Float,
         defaultAlign: EpubParaAlign,
-        layoutSource: EpubLayoutSource
+        layoutSource: EpubLayoutSource,
+        /* P4-13：css 允许动态求值（每章不同样式）。调用方通常会**先算一次**再传进来，
+         * 因为 [StructuredContentLoader] 还要拿它算缓存桶指纹 —— 不传就等于每章算两遍 JS。 */
+        css: String? = null
     ): StructuredChapter? {
         val raw = BookHelp.getRawContent(book, chapter) ?: return null
         if (raw.isBlank()) return null
         return buildFromHtml(
             raw = raw,
-            css = sourceCssOf(book),
+            css = css ?: resolveCss(book, chapter),
             baseHref = chapter.url,
             baseTextSizePx = baseTextSizePx,
             baseTextColor = baseTextColor,
@@ -135,6 +141,54 @@ object SourceStructuredLoader {
         if (origin.isNullOrBlank()) return@runCatching null
         appDb.bookSourceDao.getBookSource(origin)?.getContentRule()?.css
     }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /**
+     * 本书**本章**生效的样式表（P4-13 动态 css）。
+     *
+     * ## 为什么需要动态
+     *
+     * 出版书里「这一章是正文、那一章是版权页/卷首/插图页」很常见，各章需要的规则
+     * 完全不同；也有书源想让样式跟着书的分类/源变量走。一条静态 `css` 表达不了，
+     * 而堆一份「全书通用」的大样式表又会误伤。
+     *
+     * ## 出参约定（书源侧）
+     *
+     * - 普通 CSS 文本 ⇒ 原样使用（**老行为，零改动**）；
+     * - `@js:` 或 `<js>` 开头 ⇒ 当成规则求值，作用域里有 `book` / `chapter` /
+     *   `java` / `cache` / `cookie`，返回 CSS 文本。
+     *
+     * 例：`@js: java.ajax(book.getVariable("cssUrl"))` 或者
+     *     `@js: book.name.indexOf("画集")>=0 ? ".zw{text-align:center}" : ""`
+     *
+     * ## 三条硬约束
+     *
+     * 1. **求值失败一律返回 null**（= 本章没有书源 css），绝不把 `@js:` 原文当 CSS 用
+     *    —— 那会变成一条非法声明，把整张样式表搞崩。
+     * 2. **求值发生在读章时**，所以规则里的网络请求会直接计入翻章耗时。书源侧该
+     *    自己用 `cache` 缓存（整本一致就返回同一份，别每章重拉）。
+     * 3. **结果参与缓存桶指纹**（见 [cssCacheTag]）：每章不同的 css 会各自形成
+     *    独立桶，不会互相污染。
+     */
+    fun resolveCss(book: Book, chapter: BookChapter?): String? {
+        val rule = sourceCssOf(book) ?: return null
+        if (!isDynamicCss(rule)) return rule
+        if (chapter == null) return null
+        return runCatching {
+            val source = appDb.bookSourceDao.getBookSource(book.origin) ?: return@runCatching null
+            val analyzeRule = AnalyzeRule(book, source)
+            analyzeRule.setChapter(chapter)
+            analyzeRule.getString(rule).takeIf { it.isNotBlank() }
+        }.onFailure {
+            AppLog.put("书源动态 css 求值失败（本章按无样式处理）\n${it.localizedMessage}", it)
+        }.getOrNull()
+    }
+
+    /** `@js:` / `<js>` 开头即视为规则。注意 `@css:` 之类前缀**不**在此列，保持原样。 */
+    fun isDynamicCss(css: String): Boolean {
+        val text = css.trimStart()
+        return text.startsWith("@js:", true) || text.startsWith("<js>", true)
+    }
+
 
     /** `url(...)` / `url('...')` / `url("...")` */
     private val cssUrlRegex = Regex(

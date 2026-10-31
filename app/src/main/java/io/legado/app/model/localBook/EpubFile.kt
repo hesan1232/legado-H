@@ -50,6 +50,9 @@ import java.nio.charset.Charset
 class EpubFile(var book: Book) {
 
     companion object : BaseLocalBookParse {
+        /** 字体混淆声明（D-02）。zip 内路径是固定的，OCF 规范写死。 */
+        private const val ENCRYPTION_XML = "META-INF/encryption.xml"
+
         private var eFile: EpubFile? = null
 
         /**
@@ -534,7 +537,10 @@ class EpubFile(var book: Book) {
              * 落地器把 zip 里的 ttf 解到缓存目录（幂等，已有文件直接返回路径）。
              * 拿不到就返回 null ⇒ 那一段用系统字体，与改造前一致。 */
             fontFaces = computer.collectFontFaces(body, baseHref),
-            fontLoader = { href -> EpubFontStore.materialize(this, href) }
+            fontLoader = { href -> EpubFontStore.materialize(this, href) },
+            /* D-08：跨文件脚注（`notes.xhtml#n1`）。按需读目标文件，不预扫全书 ——
+             * 真书里脚注文件就 1~2 个，冷启动多做几百次解压不值得。 */
+            resourceLoader = { path -> loadTextResource(path) }
         )
         val paragraphs = builder.build(body, computer, baseHref)
         if (builder.verticalWriting) verticalWritingSeen = true
@@ -544,6 +550,25 @@ class EpubFile(var book: Book) {
 
     /** 样式表缓存：一章里多本 css 会被多个元素重复命中，不缓存等于反复解压 zip */
     private val cssResourceCache = HashMap<String, String>()
+
+    /**
+     * xhtml 文本缓存（D-08 跨文件脚注用）。
+     *
+     * 键是**zip 内绝对路径**，值是解码后的文本。上限靠 [loadTextResource] 里的清理：
+     * 一本书的脚注文件通常只有 1~2 个，但坏书可能被引用几百个不同文件 —— 无上限就是泄漏。
+     */
+    private val textResourceCache = HashMap<String, String>()
+
+    private fun loadTextResource(path: String): String? {
+        textResourceCache[path]?.let { return it }
+        val text = runCatching {
+            val decoded = URLDecoder.decode(path.substringBefore('#'), "UTF-8")
+            epubBook?.resources?.getByHref(decoded)?.let { String(it.data, mCharset) }
+        }.getOrNull() ?: return null
+        if (textResourceCache.size >= 4) textResourceCache.clear()
+        textResourceCache[path] = text
+        return text
+    }
 
     /**
      * **解析后**的规则缓存（按 zip 内路径）。
@@ -591,6 +616,50 @@ class EpubFile(var book: Book) {
         val path = URLDecoder.decode(href.substringBefore('#'), "UTF-8")
         epubBook?.resources?.getByHref(path)?.data
     }.getOrNull()
+
+    /**
+     * 字体混淆表（D-02）：zip 内路径 → 算法 URI。
+     *
+     * `META-INF/encryption.xml` 在 epublib 的 `Resources` 里也有（它是 zip 全量条目，
+     * 不只 manifest 里声明的那些），所以直接按路径取，不用再开一次 zip。
+     * 空表 = 这本书没有混淆字体（绝大多数网文书）。
+     */
+    private val fontEncryption: Map<String, String> by lazy {
+        runCatching {
+            val xml = epubBook?.resources?.getByHref(ENCRYPTION_XML)?.data
+                ?: return@runCatching emptyMap()
+            EpubFontObfuscation.parseEncryptionXml(String(xml, Charsets.UTF_8))
+        }.getOrDefault(emptyMap())
+    }
+
+    /**
+     * 解混淆用的 UID 候选（D-02）。
+     *
+     * 取 OPF 的 `unique-identifier` 指向的那一个（epublib 已按 `bookId` 标记挑好），
+     * 再展开成 [EpubFontObfuscation.uidCandidates] 的几种写法。
+     * 拿不到 identifier 时返回空表 —— 那样 [readFontBytes] 会原样返回字节。
+     */
+    private val obfuscationUid: List<String> by lazy {
+        runCatching {
+            val metadata = epubBook?.metadata ?: return@runCatching emptyList()
+            val ident = me.ag2s.epublib.domain.Identifier.getBookIdIdentifier(metadata.identifiers)
+                ?: metadata.identifiers.firstOrNull()
+            EpubFontObfuscation.uidCandidates(ident?.value ?: "")
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 读内嵌字体字节，**按需解混淆**（D-02）。
+     *
+     * 只有 `encryption.xml` 里声明了 IDPF/Adobe 混淆的路径才会走解密；
+     * 解不开（算法不认识 / 密钥不对）时返回原始字节 —— 让 `createFromFile` 自己去失败，
+     * 比返回 null 更好定位（原字节至少可能是没混淆的字体）。
+     */
+    fun readFontBytes(href: String): ByteArray? {
+        val raw = readResourceBytes(href) ?: return null
+        val algorithm = fontEncryption[EpubFontObfuscation.normalize(href)] ?: return raw
+        return EpubFontObfuscation.deobfuscate(raw, algorithm, obfuscationUid) ?: raw
+    }
 
     private fun upBookCover(fastCheck: Boolean = false) {
         try {

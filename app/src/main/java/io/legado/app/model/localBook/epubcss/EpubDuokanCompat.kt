@@ -42,6 +42,14 @@ object EpubDuokanCompat {
     /** 四边全出血（`duokan-bleed: all` 或取值里出现全部四个方向） */
     const val EDGE_ALL = EDGE_LEFT or EDGE_TOP or EDGE_RIGHT or EDGE_BOTTOM
 
+    /* ---------------- 跨页大图的半边（D-05） ---------------- */
+
+    /** 跨页图左半（`duokan-page-fullscreen-spread-left`） */
+    const val SPREAD_LEFT = 1
+
+    /** 跨页图右半（`duokan-page-fullscreen-spread-right`） */
+    const val SPREAD_RIGHT = 2
+
     /**
      * 合成样式表：只写「多看类名 → 标准声明」的必要映射。
      *
@@ -139,6 +147,36 @@ object EpubDuokanCompat {
             hasAny(cls, SINGLE_MARKERS) -> EpubImageKind.SINGLE
             else -> EpubImageKind.PLAIN
         }
+    }
+
+    /**
+     * 跨页大图的「半边」（D-05）。返回 0 / [SPREAD_LEFT] / [SPREAD_RIGHT]。
+     *
+     * 多看把一张跨两页的大图切成两个 `<img>`：`page-fullscreen-spread-left` 与
+     * `-right`。单页阅读时它们是两个独立整页（各占一屏，本来就是这样看），
+     * **双页阅读时必须在同一次版面里并排画出来**，否则左半永远在左页、右半在下一页，
+     * 读者要翻一次页才能拼出整幅图。
+     *
+     * 🔴 判据用「整 token 相等」而不是 `contains`：
+     * `"duokan-page-fullscreen-spread-left".contains("...-right")` 为 false 没问题，
+     * 但反过来 `contains("spread")` 会把左边也判成右边 —— 图集那次教训（P4-11）。
+     */
+    fun spreadSideOf(classNames: String?): Int {
+        val raw = classNames?.lowercase()?.trim().orEmpty()
+        if (raw.isEmpty()) return 0
+        val tokens = raw.split(' ', '\t', '\n', '\r').filter { it.isNotEmpty() }
+        for (token in tokens) {
+            when (token) {
+                "duokan-page-fullscreen-spread-left",
+                "reeden-page-fullscreen-spread-left",
+                "duokan-page-fullscreen-spread-left-image" -> return SPREAD_LEFT
+
+                "duokan-page-fullscreen-spread-right",
+                "reeden-page-fullscreen-spread-right",
+                "duokan-page-fullscreen-spread-right-image" -> return SPREAD_RIGHT
+            }
+        }
+        return 0
     }
 
     /**
