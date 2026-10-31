@@ -5,7 +5,7 @@ import kotlin.math.max
 /**
  * 两端对齐的"间隙规划"（A5）—— 纯算术，零绘制依赖 ⇒ 可跑 JVM 单测。
  *
- * 三条规则直接来自 Reeden §4.3/§4.4 与 P0-4：
+ * 三条规则直接来自 参考实现 §4.3/§4.4 与 P0-4：
  *
  * 1. **只改列坐标，不插字符**：规划结果只是一串"每个间隙加多少 px"，
  *    由调用方把 `x` 累加上去。字符偏移（`chapterPosition` / 选择 / 搜索 / TTS）一个字都不变。
@@ -20,7 +20,7 @@ import kotlin.math.max
  */
 internal object Justify {
 
-    /** 单间隙最大拉伸量（em）：Reeden §4.4「每个间隙最多加 0.5em」 */
+    /** 单间隙最大拉伸量（em）：参考实现 §4.4「每个间隙最多加 0.5em」 */
     const val MAX_STRETCH_EM = 0.5f
 
     /** 浮点比较容差（px） */

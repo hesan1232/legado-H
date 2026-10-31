@@ -70,19 +70,10 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
         setItems(if (collapsible) applyCollapse(list) else list)
     }
 
-    /** 折叠过滤：跳过所有处于「已折叠父节点」子树里的项（层级更深即属于其子树） */
-    private fun applyCollapse(list: List<BookChapter>): List<BookChapter> {
-        if (collapsed.isEmpty() || list.isEmpty()) return list
-        val out = ArrayList<BookChapter>(list.size)
-        var skipDeeperThan = -1
-        for (item in list) {
-            val level = BookChapter.tocLevelOf(item)
-            if (level > skipDeeperThan) continue
-            skipDeeperThan = if (collapsed.contains(item.index)) level else -1
-            out.add(item)
-        }
-        return out
-    }
+    /** 折叠过滤：跳过所有处于「已折叠父节点」子树里的项（层级更深即属于其子树）。
+     * 算法本身连同「为什么不能用 -1 当哨兵」都写在 [TocCollapse]（那里有单测覆盖）。 */
+    private fun applyCollapse(list: List<BookChapter>): List<BookChapter> =
+        TocCollapse.filter(list, collapsed)
 
     private fun toggleCollapse(index: Int) {
         if (!collapsed.add(index)) collapsed.remove(index)

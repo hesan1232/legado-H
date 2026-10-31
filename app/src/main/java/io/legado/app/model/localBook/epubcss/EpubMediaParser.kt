@@ -36,8 +36,10 @@ object EpubMediaParser {
 
     private val VIDEO_EXT = setOf("mp4", "m4v", "webm", "mov", "3gp", "mkv", "ogv")
 
-    /** 多看/Reeden 的音频类名（走 class 而不是标签） */
-    private val AUDIO_CLASS_MARKERS = listOf("duokan-audio", "reeden-audio", "duokan-media-audio")
+    /** 多看系 的音频类名（走 class 而不是标签） */
+    private val AUDIO_CLASS_MARKERS = listOf(
+        "duokan-audio", "legado-audio", "duokan-media-audio"
+    )
 
     /**
      * @param baseHref 本章所在资源的 zip 内路径（`OEBPS/Text/ch1.xhtml`），

@@ -1,7 +1,7 @@
 package io.legado.app.model.localBook.epubcss
 
 /**
- * 书籍样式的优先来源（P2-6），对标 Reeden 的 `ReaderLayoutSource`。
+ * 书籍样式的优先来源（P2-6），对标的 `ReaderLayoutSource`。
  *
  * ## 为什么需要三态而不是一个开关
  *

@@ -310,13 +310,13 @@ class EpubCssTest {
     }
 
     @Test
-    fun whitelist_reedenPrivateAlias() {
-        assertEquals("page", value("reeden-page-break-after: page", "page-break-after"))
+    fun whitelist_privateAlias() {
+        assertEquals("page", value("legado-page-break-after: page", "page-break-after"))
     }
 
     @Test
     fun whitelist_duokanDropCapsDropped() {
-        // 多看私有首字下沉：Reeden 也不识别，按噪音丢弃（首字下沉走标准 float:left）
+        // 多看私有首字下沉：参考实现也不识别，按噪音丢弃（首字下沉走标准 float:left）
         val rules = EpubCss.parseRules("p { duokan-drop-caps-style: duokan-two-line-caps; color: red }")
         assertEquals(1, rules[0].declarations.size)
         assertEquals("color", rules[0].declarations[0].name)

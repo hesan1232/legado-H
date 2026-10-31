@@ -38,18 +38,18 @@ import org.jsoup.nodes.Element
  */
 object EpubGalleryParser {
 
-    private val CONTAINER_NAMES = setOf("duokan-image-gallery", "reeden-image-gallery")
+    private val CONTAINER_NAMES = setOf("duokan-image-gallery", "legado-image-gallery")
 
     private val CELL_MARKERS = listOf(
-        "duokan-image-gallery-cell", "reeden-image-gallery-cell"
+        "duokan-image-gallery-cell", "legado-image-gallery-cell"
     )
 
     private val MAINTITLE_MARKERS = listOf(
-        "duokan-image-maintitle", "duokan-image-main-title", "reeden-image-main-title"
+        "duokan-image-maintitle", "duokan-image-main-title", "legado-image-main-title"
     )
 
     private val SUBTITLE_MARKERS = listOf(
-        "duokan-image-subtitle", "reeden-image-subtitle"
+        "duokan-image-subtitle", "legado-image-subtitle"
     )
 
     /**

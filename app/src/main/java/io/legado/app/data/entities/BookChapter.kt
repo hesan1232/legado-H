@@ -101,7 +101,12 @@ data class BookChapter(
 
         /** 读层级，0 = 顶层（键不存在也返回 0） */
         fun tocLevelOf(chapter: BookChapter): Int =
-            chapter.getVariable(TOC_LEVEL_KEY)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            /* 🔴 直读 `variableMap`，**不要**用 `getVariable`（P4-14）。
+             * `getVariable` 在 map 里取不到时会继续问 `getBigVariable` → `RuleBigDataHelp`
+             * ⇒ md5 + 文件查询一次。而 `EpubFile` 只在 `level > 0` 时才写这个键，
+             * **顶层章节永远没有** ⇒ 目录绑定（主线程）每一项都会白跑一次文件 IO。
+             * `tocLevel` 是短整数，只可能落在 `variableMap` 里。 */
+            chapter.variableMap[TOC_LEVEL_KEY]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
     }
 
     @Ignore

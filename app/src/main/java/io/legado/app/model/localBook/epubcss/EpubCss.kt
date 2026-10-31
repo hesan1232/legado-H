@@ -604,18 +604,19 @@ object EpubCss {
      * |---|---|---|
      * | `duokan-text-indent` | `text-indent` | 制书方用来绕开各引擎 text-indent 差异，常写 `0em` 双保险 |
      * | `duokan-text-decoration-color` | `text-decoration-color` | 下划线颜色 |
-     * | `reeden-page-break-after` | `page-break-after` | Reeden 私有别名（池 L49314） |
+     * | `legado-page-break-after` | `page-break-after` | 私有别名（池 L49314） |
      *
      * `duokan-bleed` / `duokan-wavyline` **不归一**（语义是出血边组合、波浪线装饰，
      * 标准属性无等价物），只留在 [EpubComputedStyle.rawDeclarations] 里等 P2-7 消费。
      * `duokan-drop-caps-style` / `vertical-align: duokan-middle-line` **直接丢弃**（多看书
-     * 里的首字下沉与行内图标对齐写法，Reeden 也不识别）；首字下沉照 Reeden 走标准
+     * 里的首字下沉与行内图标对齐写法，参考实现也不识别）；首字下沉照标准
      * `float:left`（见《多看兼容机制规格与迁移映射.md》§5.3）。
      */
     private val propertyAliases = mapOf(
         "duokan-text-indent" to "text-indent",
         "duokan-text-decoration-color" to "text-decoration-color",
-        "reeden-page-break-after" to "page-break-after"
+        /* P4-14：本引擎私有前缀统一改成 `legado-*`（不再保留旧别名）。 */
+        "legado-page-break-after" to "page-break-after"
     )
 
     private val supportedPseudoClasses = setOf(
@@ -632,7 +633,7 @@ object EpubCss {
      * 1. **本层会算成数值的**（`font-*`/`text-*`/`margin`/`line-height`/…）→ 进 [EpubComputedStyle] 字段
      * 2. **本层只留原值、下游消费的**（`float`/`writing-mode`/`text-emphasis*`/`break-*`/`orphans`）
      *    → 只出现在 `rawDeclarations`，P2-2 分块、P4 竖排/绕排时读
-     * 3. **多看私有**（`duokan-*`/`reeden-*`）→ 不归一，留原值
+     * 3. **多看私有**（`duokan-*`/`legado-*`）→ 不归一，留原值
      * 4. 明确**不收**的：`-webkit-font-smoothing` 等纯渲染提示、flex/grid 布局、动画
      *
      * 🔴 第 2 段是 2026-10-30 依《多看兼容机制规格与迁移映射.md》§5.2/§6.1 新增的：
@@ -671,7 +672,7 @@ object EpubCss {
         "overflow-wrap", "word-wrap",
         "ruby-font-family", "ruby-font-size",
         // ③ 多看私有：不归一，只保留原值供 P2-7（出血图 / 波浪线）消费
-        "duokan-bleed", "reeden-bleed", "duokan-wavyline"
+        "duokan-bleed", "legado-bleed", "duokan-wavyline"
     )
 
     private val borderStyles = setOf(
@@ -701,7 +702,7 @@ object EpubCss {
  * ---- §移植差异（相对 legado-Archive-main 原版，共 5 处；另 2 处在 EpubStyleComputer）----
  *
  * ① `duokan-text-indent` 的硬编码 if 改成 [propertyAliases] 表，并新增
- *    `duokan-text-decoration-color` / `reeden-page-break-after` 别名；白名单补 3 个多看私有属性
+ *    `duokan-text-decoration-color` / `legado-page-break-after` 别名；白名单补 3 个多看私有属性
  *    （不归一，留给 P2-7）+ 一批东亚排版/断页控制属性（§5.2/§6.1）。
  * ② 伪类规整 `normalizeSelectorPseudo` 重写（原版 `dropUnsupportedSelectorPseudo`）：
  *    - 原版把所有伪类一律剥掉 ⇒ `p::before` 退化成 `p`（装饰规则污染正文）、

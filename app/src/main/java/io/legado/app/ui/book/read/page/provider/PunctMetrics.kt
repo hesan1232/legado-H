@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 2. 全角标点的墨迹并不居中（`。` 在左下、`「` 在右上），压缩量必须按墨迹算，
  *    不能按"advance × 0.5"拍——拍出来的量会让标点贴到邻字上。
  *
- * 压缩量语义（Reeden §4.2，与多看同构）：
+ * 压缩量语义（参考实现 §4.2，与多看同构）：
  * - 行尾 `PUNCT_CLOSE`（，。、；：？！》」等）：右侧半边空白可压，上限 0.25em
  * - 行首 `PUNCT_OPEN`（（《「“等）：左侧半边空白可压，上限 0.25em
  * - 悬挂出血上限 0.5em（A6/P1-5 双页 clamp 用，本层只提供量）
@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal object PunctMetrics {
 
-    /** 行尾/行首收进上限：Reeden §4.2「行末 PUNCT_CLOSE 右侧半边空白压掉 0.25em」 */
+    /** 行尾/行首收进上限：参考实现 §4.2「行末 PUNCT_CLOSE 右侧半边空白压掉 0.25em」 */
     private const val SIDE_MAX_EM = 0.25f
 
     /** 悬挂出血上限（A6/P1-5 消费） */

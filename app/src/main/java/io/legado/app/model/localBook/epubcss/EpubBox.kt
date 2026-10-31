@@ -11,7 +11,7 @@ package io.legado.app.model.localBook.epubcss
  * 无人消费，表现为「书里写了背景图/边框，阅读器完全没反应」。
  *
  * 这正是多看系书籍最容易露馅的地方：`duokan-bleed` 卷首图、`video-bg` 整页底图、
- * 引用块边框、首字下沉色块全靠盒子表达。Reeden 用自研 BoxScope 补的就是这一层
+ * 引用块边框、首字下沉色块全靠盒子表达。参考实现用自研 BoxScope 补的就是这一层
  * （其字符串池有 `boxScopeId` / `boxScopeDepthLimitExceeded` / `nested writing-mode transition`）。
  *
  * ## 与行绘制的分工

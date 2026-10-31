@@ -21,6 +21,7 @@ import io.legado.app.model.localBook.epubcss.EpubBackgroundRepeat
 import io.legado.app.model.localBook.epubcss.EpubBackgroundSize
 import io.legado.app.model.localBook.epubcss.EpubFootnote
 import io.legado.app.model.localBook.epubcss.EpubSizeValue
+import io.legado.app.model.localBook.epubcss.scaleOf
 import io.legado.app.ui.association.OpenUrlConfirmActivity
 import io.legado.app.ui.book.read.page.delegate.PageDelegate
 import io.legado.app.ui.book.read.page.entities.TextLine
@@ -201,26 +202,16 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         val shader = BitmapShader(bitmap, tile, tile)
         val bw = bitmap.width.toFloat()
         val bh = bitmap.height.toFloat()
-        val scale = when (val size = bg.background.size) {
-            // cover：短边撑满（会裁切）；contain：长边撑满（会留白）
-            is EpubBackgroundSize.Cover -> max(w / bw, h / bh)
-            is EpubBackgroundSize.Contain -> min(w / bw, h / bh)
-            is EpubBackgroundSize.Explicit -> {
-                val sw = (size.width as? EpubSizeValue.Px)?.value
-                val sh = (size.height as? EpubSizeValue.Px)?.value
-                when {
-                    sw != null && sw > 0f -> sw / bw
-                    sh != null && sh > 0f -> sh / bh
-                    else -> 1f
-                }
-            }
-
-            else -> 1f
-        }
+        /* P4-14：`sizeOf` 同时处理 cover/contain 与 px/%/auto（`100% 100%` 必须按容器
+         * 折算），且 **x/y 倍率各自独立** —— 拉伸铺满时两者本就不等比。 */
+        val (sx, sy) = bg.background.size.scaleOf(bw, bh, w, h)
         val matrix = Matrix()
-        matrix.setScale(scale, scale)
+        matrix.setScale(sx, sy)
         val pos = bg.background.position
-        matrix.postTranslate((w - bw * scale) * pos.xPercent, (h - bh * scale) * pos.yPercent)
+        matrix.postTranslate(
+            (w - bw * sx) * pos.xPercent,
+            (h - bh * sy) * pos.yPercent
+        )
         shader.setLocalMatrix(matrix)
         paint.shader = shader
         canvas.drawRect(RectF(0f, 0f, w, h), paint)
@@ -550,6 +541,17 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         val gallery = textPage.gallery ?: return
         gallery.settle()
         invalidate()
+    }
+
+    /**
+     * 拖动方向 [dx] 上还有没有下一帧（P4-14）。
+     *
+     * 在**边界**上（首帧继续往右、末帧继续往左）返回 false —— 触摸层据此把手势
+     * 让给翻页，否则「翻到最后一帧就卡死在这一页，永远翻不到下一章」。
+     */
+    fun galleryCanStep(dx: Float): Boolean {
+        val gallery = textPage.gallery ?: return false
+        return gallery.canStep(if (dx < 0f) 1 else -1)
     }
 
     /**

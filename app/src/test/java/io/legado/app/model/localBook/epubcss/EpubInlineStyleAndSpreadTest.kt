@@ -35,14 +35,14 @@ class EpubInlineStyleAndSpreadTest {
     }
 
     @Test
-    fun spreadSide_reedenVariants() {
+    fun spreadSide_legadoVariants() {
         assertEquals(
             EpubDuokanCompat.SPREAD_LEFT,
-            EpubDuokanCompat.spreadSideOf("reeden-page-fullscreen-spread-left extra")
+            EpubDuokanCompat.spreadSideOf("legado-page-fullscreen-spread-left extra")
         )
         assertEquals(
             EpubDuokanCompat.SPREAD_RIGHT,
-            EpubDuokanCompat.spreadSideOf("reeden-page-fullscreen-spread-right")
+            EpubDuokanCompat.spreadSideOf("legado-page-fullscreen-spread-right")
         )
     }
 

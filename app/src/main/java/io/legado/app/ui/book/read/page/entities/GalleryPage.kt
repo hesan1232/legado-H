@@ -82,6 +82,12 @@ class GalleryPage(
         return moved
     }
 
+    /** 方向 [delta] 上是否还有帧（P4-14：触摸层据此决定「滑动」归属图集还是翻页） */
+    fun canStep(delta: Int): Boolean {
+        val next = (frame + delta).coerceIn(0, (count - 1).coerceAtLeast(0))
+        return next != frame
+    }
+
     fun step(delta: Int): Boolean {
         val next = (frame + delta).coerceIn(0, (count - 1).coerceAtLeast(0))
         if (next == frame) return false

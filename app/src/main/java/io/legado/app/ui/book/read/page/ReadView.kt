@@ -177,6 +177,32 @@ class ReadView(context: Context, attrs: AttributeSet) :
     }
 
     /**
+     * 图集 → 翻页的手势交接（P4-14）。
+     *
+     * 必须在**同一次手势里**把事件流交给 `pageDelegate`：要求用户
+     * 「松手再滑一次」不是正常手感。做法是补一个 ACTION_DOWN（起点用按下点，
+     * 否则翻页动画的位移基准会跳），再把当前 MOVE 送进去；之后的 MOVE/UP
+     * 自然走普通分支（`galleryTouch` 已置 false）。
+     */
+    private fun handOffGalleryToPaging(event: MotionEvent) {
+        val delegate = pageDelegate ?: return
+        galleryTouch = false
+        curPage.gallerySettle()
+        val down = MotionEvent.obtain(event)
+        down.action = MotionEvent.ACTION_DOWN
+        down.setLocation(galleryStartX, startY)
+        delegate.onTouch(down)
+        down.recycle()
+        delegate.onDown()
+        /* 复刻普通 ACTION_DOWN 分支的状态，后面 UP 才能正常收尾 */
+        pressDown = true
+        isMove = true
+        longPressed = false
+        removeCallbacks(longPressRunnable)
+        delegate.onTouch(event)
+    }
+
+    /**
      * 触摸事件
      */
     @SuppressLint("ClickableViewAccessibility")
@@ -224,7 +250,22 @@ class ReadView(context: Context, attrs: AttributeSet) :
         }
         if (galleryTouch) {
             when (event.action) {
-                MotionEvent.ACTION_MOVE -> curPage.galleryDrag(event.x - galleryStartX)
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - galleryStartX
+                    val dy = event.y - startY
+                    /* 手势归属（P4-14）：图集只吃「横向且这一侧还有帧」的滑动。
+                     * - 竖向为主 ⇒ 归翻页（图集没有竖向语义，用户是在翻章）；
+                     * - 这一侧没帧了 ⇒ 归翻页 —— 否则手指在末帧继续往左划时
+                     *   `dragBy` 不给位移，用户看到的就是「卡死在这一页」。 */
+                    if ((abs(dx) > slopSquare || abs(dy) > slopSquare) &&
+                        (abs(dx) < abs(dy) || !curPage.galleryCanStep(dx))
+                    ) {
+                        handOffGalleryToPaging(event)
+                        return true
+                    }
+                    curPage.galleryDrag(dx)
+                }
+
                 MotionEvent.ACTION_UP -> {
                     galleryTouch = false
                     if (abs(event.x - galleryStartX) < slopSquare) {

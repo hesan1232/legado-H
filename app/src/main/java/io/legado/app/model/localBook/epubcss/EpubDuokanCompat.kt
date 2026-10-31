@@ -1,7 +1,7 @@
 package io.legado.app.model.localBook.epubcss
 
 /**
- * 多看（`duokan-*` / `reeden-*`）标记的识别与归一（P2-7）。
+ * 多看（`duokan-*` / `legado-*`）标记的识别与归一（P2-7）。
  *
  * 依据《多看兼容机制规格与迁移映射.md》§一（识别总表）、§三（出血图专章）、§五（三档分类）：
  *
@@ -16,7 +16,7 @@ package io.legado.app.model.localBook.epubcss
  * 多看模板的图注/图题需要的不只是「居中」，还要**压过书里 `p{text-indent:2em}` 这类泛规则**，
  * 又要**输给书里专门写 `.duokan-image-subtitle{...}` 的规则**。这正好是 CSS 特异度能表达的
  * 关系（10 压 1、11 压 10），所以把映射写成一段最小样式表交给 [EpubCss.parseRules]，
- * 用现成的级联机器算 —— 比手写 `if (cls.contains(...))` 更接近多看/Reeden 的真实行为，
+ * 用现成的级联机器算 —— 比手写 `if (cls.contains(...))` 更接近多看系 的真实行为，
  * 也不会在 builder 里长出一堆特例分支。
  *
  * 🔴 **合成规则必须排在作者规则之前**（[EpubStyleComputer.collectRules] 负责），
@@ -57,12 +57,13 @@ object EpubDuokanCompat {
      * 图注继承到就会缩进两个字，而图注居中 —— 缩进让整行右移一个字（真机可见）。
      */
     private const val SYNTHETIC_CSS = """
-        .duokan-image-single, .reeden-image-single { text-align: center; text-indent: 0; }
-        .duokan-image-gallery, .reeden-image-gallery { text-align: center; text-indent: 0; }
-        .duokan-image-gallery-cell, .reeden-image-gallery-cell { text-align: center; text-indent: 0; }
-        .duokan-image-maintitle, .duokan-image-main-title, .reeden-image-main-title { text-align: center; text-indent: 0 }
-        .duokan-image-subtitle, .reeden-image-subtitle { text-align: center; text-indent: 0; font-size: 0.9em }
-        .duokan-page-fullscreen, .reeden-page-fullscreen { text-align: center; text-indent: 0; }
+        .duokan-image-single, .legado-image-single { text-align: center; text-indent: 0; }
+        .duokan-image-gallery, .legado-image-gallery { text-align: center; text-indent: 0; }
+        .duokan-image-gallery-cell, .legado-image-gallery-cell { text-align: center; text-indent: 0; }
+        .duokan-image-maintitle, .duokan-image-main-title,
+        .legado-image-main-title { text-align: center; text-indent: 0 }
+        .duokan-image-subtitle, .legado-image-subtitle { text-align: center; text-indent: 0; font-size: 0.9em }
+        .duokan-page-fullscreen, .legado-page-fullscreen { text-align: center; text-indent: 0; }
         .duokan-page-fullscreen-spread, .duokan-page-fullscreen-spread-left,
         .duokan-page-fullscreen-spread-right { text-align: center; text-indent: 0; }
         .duokan-image, .duokan-image-note, .duokan-gallery-image, .duokan-gallery-cell { text-align: center; text-indent: 0 }
@@ -81,7 +82,7 @@ object EpubDuokanCompat {
     fun rules(): List<EpubCss.Rule> = syntheticRules
 
     /**
-     * `duokan-bleed` / `reeden-bleed` → 边掩码。
+     * `duokan-bleed` / `legado-bleed` → 边掩码。
      *
      * 取值是**方向拼接串**（多看的私有语法）：`lefttopright` / `lefttop` / `all` / `left top`。
      * 解析必须容忍空格、逗号与大小写，因为不同制书工具写出来的形态不一样；
@@ -124,7 +125,7 @@ object EpubDuokanCompat {
         styles.forEach { style ->
             if (style == null) return@forEach
             val value = style.rawDeclarations["duokan-bleed"]?.value
-                ?: style.rawDeclarations["reeden-bleed"]?.value
+                ?: style.rawDeclarations["legado-bleed"]?.value
             val edges = bleedEdgesOf(value)
             if (edges != 0) return edges
         }
@@ -168,11 +169,11 @@ object EpubDuokanCompat {
         for (token in tokens) {
             when (token) {
                 "duokan-page-fullscreen-spread-left",
-                "reeden-page-fullscreen-spread-left",
+                "legado-page-fullscreen-spread-left",
                 "duokan-page-fullscreen-spread-left-image" -> return SPREAD_LEFT
 
                 "duokan-page-fullscreen-spread-right",
-                "reeden-page-fullscreen-spread-right",
+                "legado-page-fullscreen-spread-right",
                 "duokan-page-fullscreen-spread-right-image" -> return SPREAD_RIGHT
             }
         }
@@ -211,16 +212,18 @@ object EpubDuokanCompat {
     private fun hasAny(cls: String, markers: List<String>): Boolean =
         markers.any { cls.contains(it) }
 
-    // 用列表而不是散落的 `contains` 串：多看/Reeden 的双类名写法（`reeden-image-main-title`）
+    // 用列表而不是散落的 `contains` 串：多看系的双类名写法（`legado-image-main-title`）
     // 与新老拼写（`maintitle` vs `main-title`）都在这里对齐一次。
-    private val SINGLE_MARKERS = listOf("duokan-image-single", "reeden-image-single")
+    private val SINGLE_MARKERS = listOf("duokan-image-single", "legado-image-single")
     private val GALLERY_CELL_MARKERS =
-        listOf("duokan-image-gallery-cell", "reeden-image-gallery-cell")
+        listOf("duokan-image-gallery-cell", "legado-image-gallery-cell")
     private val FULLSCREEN_MARKERS = listOf(
-        "duokan-page-fullscreen", "reeden-page-fullscreen",
-        "duokan-page-fullscreen-spread", "reeden-page-fullscreen-spread"
+        "duokan-page-fullscreen", "legado-page-fullscreen",
+        "duokan-page-fullscreen-spread", "legado-page-fullscreen-spread"
     )
     private val MAINTITLE_MARKERS =
-        listOf("duokan-image-maintitle", "duokan-image-main-title", "reeden-image-main-title")
-    private val SUBTITLE_MARKERS = listOf("duokan-image-subtitle", "reeden-image-subtitle")
+        listOf(
+            "duokan-image-maintitle", "duokan-image-main-title", "legado-image-main-title"
+        )
+    private val SUBTITLE_MARKERS = listOf("duokan-image-subtitle", "legado-image-subtitle")
 }

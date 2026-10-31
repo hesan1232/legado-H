@@ -25,6 +25,7 @@ import io.legado.app.model.localBook.epubcss.EpubBackgroundSize
 import io.legado.app.model.localBook.epubcss.EpubBoxFrame
 import io.legado.app.model.localBook.epubcss.EpubFloatFrame
 import io.legado.app.model.localBook.epubcss.EpubSizeValue
+import io.legado.app.model.localBook.epubcss.scaleOf
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextPage.Companion.emptyTextPage
 import io.legado.app.ui.book.read.page.entities.column.BaseColumn
@@ -621,24 +622,10 @@ data class TextLine(
         val bh = bitmap.height.toFloat()
         val boxW = frame.width
         val boxH = fullH
-        val scale = when (val size = frame.box.background.size) {
-            is EpubBackgroundSize.Cover -> maxOf(boxW / bw, boxH / bh)
-            is EpubBackgroundSize.Contain -> minOf(boxW / bw, boxH / bh)
-            is EpubBackgroundSize.Explicit -> {
-                val sw = (size.width as? EpubSizeValue.Px)?.value
-                val sh = (size.height as? EpubSizeValue.Px)?.value
-                when {
-                    sw != null && sw > 0f -> sw / bw
-                    sh != null && sh > 0f -> sh / bh
-                    else -> 1f
-                }
-            }
-
-            else -> 1f
-        }
-        matrix.setScale(scale, scale)
-        val scaledW = bw * scale
-        val scaledH = bh * scale
+        val (sx, sy) = frame.box.background.size.scaleOf(bw, bh, boxW, boxH)
+        matrix.setScale(sx, sy)
+        val scaledW = bw * sx
+        val scaledH = bh * sy
         val pos = frame.box.background.position
         /* 本行绘制坐标系的原点在 lineTop，延伸区往上多出 extendTop ——
          * 背景要按整个盒子定位，先抵消这段偏移。 */

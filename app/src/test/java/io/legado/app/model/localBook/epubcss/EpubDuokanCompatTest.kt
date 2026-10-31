@@ -91,7 +91,7 @@ class EpubDuokanCompatTest {
         )
         assertEquals(
             EpubImageKind.FULLSCREEN,
-            EpubDuokanCompat.imageKindOf("reeden-page-fullscreen", 0)
+            EpubDuokanCompat.imageKindOf("legado-page-fullscreen", 0)
         )
     }
 
@@ -122,10 +122,10 @@ class EpubDuokanCompatTest {
             EpubParaRole.IMAGE_MAINTITLE,
             EpubDuokanCompat.paraRoleOf("duokan-image-maintitle")
         )
-        // Reeden 侧是 main-title（带连字符），多看模板是 maintitle —— 两种都要认
+        // legado 侧是 main-title（带连字符），多看模板是 maintitle —— 两种都要认
         assertEquals(
             EpubParaRole.IMAGE_MAINTITLE,
-            EpubDuokanCompat.paraRoleOf("reeden-image-main-title")
+            EpubDuokanCompat.paraRoleOf("legado-image-main-title")
         )
         assertEquals(EpubParaRole.BODY_TEXT, EpubDuokanCompat.paraRoleOf("duokan-note"))
         assertEquals(EpubParaRole.BODY_TEXT, EpubDuokanCompat.paraRoleOf(null))

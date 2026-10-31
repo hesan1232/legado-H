@@ -276,6 +276,62 @@ sealed interface EpubBackgroundSize {
     ) : EpubBackgroundSize
 }
 
+/**
+ * CSS `background-size` → 位图缩放系数（返回值 = x 倍率 to y 倍率）。
+ *
+ * 🔴 **百分比必须按容器尺寸换算**。duokan 系制书铺满整页的写法就是
+ * `background-size:100% 100%`，而 `100% 100%` 是**[EpubSizeValue.Percent]**
+ * 不是 Px —— 只认 px 的实现会退化成 `scale = 1`，底图按**原始像素**画在左上角，
+ * 页面下半截露出用户自己设的阅读背景色（真机 #2 封面不全屏 / #7 底部盖不住背景色）。
+ *
+ * 另两个必须分开处理的事：
+ * - **x / y 倍率要独立**：`100% 100%` 在图片比例与容器不同时就是要拉伸（非等比），
+ *   用单一倍率只在「等比」的场合才正确。
+ * - **一边 auto 跟着另一边**：`100% auto` / `auto 100%` 要保持原图比例，
+ *   不可真只给一个方向。
+ */
+fun EpubBackgroundSize.scaleOf(
+    bitmapW: Float,
+    bitmapH: Float,
+    boxW: Float,
+    boxH: Float
+): Pair<Float, Float> {
+    if (bitmapW <= 0f || bitmapH <= 0f) return 1f to 1f
+    return when (this) {
+        is EpubBackgroundSize.Cover ->
+            maxOf(boxW / bitmapW, boxH / bitmapH).let { it to it }
+
+        is EpubBackgroundSize.Contain ->
+            minOf(boxW / bitmapW, boxH / bitmapH).let { it to it }
+
+        is EpubBackgroundSize.Explicit -> {
+            val wSpecified = resolveSize(width, boxW, bitmapW)
+            val hSpecified = resolveSize(height, boxH, bitmapH)
+            when {
+                wSpecified != null && hSpecified != null ->
+                    (wSpecified / bitmapW) to (hSpecified / bitmapH)
+
+                wSpecified != null ->
+                    (wSpecified / bitmapW).let { it to it }
+
+                hSpecified != null ->
+                    (hSpecified / bitmapH).let { it to it }
+
+                else -> 1f to 1f
+            }
+        }
+
+        else -> 1f to 1f
+    }
+}
+
+/** 把 `[EpubSizeValue]` 折成绝对 px：`auto` ⇒ null（交给另一边带比例） */
+private fun resolveSize(value: EpubSizeValue, boxPx: Float, bitmapPx: Float): Float? = when (value) {
+    is EpubSizeValue.Px -> value.value
+    is EpubSizeValue.Percent -> value.value / 100f * boxPx
+    is EpubSizeValue.Auto -> null
+}
+
 data class EpubBackgroundPosition(
     val xPercent: Float,
     val yPercent: Float

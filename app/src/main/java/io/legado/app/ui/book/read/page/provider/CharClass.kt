@@ -65,7 +65,7 @@ internal object CharClass {
 }
 
 /**
- * 中西文间距（A4）—— Reeden §4.3「汉字 ↔ 拉丁/数字 0.25em，可拉伸」。
+ * 中西文间距（A4）—— 参考实现 §4.3「汉字 ↔ 拉丁/数字 0.25em，可拉伸」。
  *
  * 实现方式是**把间距并进前一个字符的 advance**，而不是在绘制层插空：
  * 1. 断行、压缩、绘制、两端对齐全都读同一份 `widths` ⇒ 不存在"断行以为有间距、画的时候没有"；
@@ -80,7 +80,7 @@ internal object CharClass {
  */
 internal object CjkSpacing {
 
-    /** 间距量（em）。Reeden §4.3 / 快看、多看都是 0.25em */
+    /** 间距量（em）。参考实现 §4.3 / 快看、多看都是 0.25em */
     const val EM = 0.25f
 
     /** 占位符码点（`袮` / `꧁`） */

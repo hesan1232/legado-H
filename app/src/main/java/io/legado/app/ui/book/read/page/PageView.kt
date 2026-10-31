@@ -453,6 +453,9 @@ class PageView(context: Context) : FrameLayout(context) {
     /** 图集松手：吸附/回弹 */
     fun gallerySettle() = binding.contentTextView.gallerySettle()
 
+    /** 拖动方向 [dx] 上还有帧吗（没有 ⇒ 手势应让给翻页，见 `ReadView`） */
+    fun galleryCanStep(dx: Float): Boolean = binding.contentTextView.galleryCanStep(dx)
+
     /**
      * 长按事件
      */

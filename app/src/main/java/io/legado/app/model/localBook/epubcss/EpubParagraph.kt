@@ -304,7 +304,7 @@ data class EpubTableCell(
 /**
  * 图集块（P4-11）。
  *
- * 来源是多看的 `div.duokan-image-gallery`（Reeden 用 `-reeden-image-gallery`），
+ * 来源是多看的 `div.duokan-image-gallery`（参考实现 用 `-legado-image-gallery`），
  * 里面一串 `div.duokan-image-gallery-cell`，每格 = 一张图 + 图题 + 图注。
  *
  * ## 为什么整体建模，而不是复用「一张图一段」

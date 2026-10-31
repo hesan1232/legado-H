@@ -114,7 +114,11 @@ class TocViewModel(application: Application) : BaseViewModel(application) {
              * （见 `RuleDataInterface.getVariable`）。写成 `!= null` 判定恒真，
              * 「老书补目录层级」的重解析一次都不会触发 —— 这就是二级目录
              * 真机一直不生效的根因。缺键的口径是空串。 */
-            val alreadyTagged = chapters.any { it.getVariable(BookChapter.TOC_LEVEL_KEY).isNotEmpty() }
+            val alreadyTagged = chapters.any {
+                /* 🔴 直读 `variableMap`（同 `tocLevelOf` 的口径）：`getVariable` 缺键还会
+                 * 去问 `getBigVariable` ⇒ 每章一次 md5 + 文件查询，而缺键恰恰是**常态**。 */
+                it.variableMap[BookChapter.TOC_LEVEL_KEY]?.isNotEmpty() == true
+            }
             if (!alreadyTagged && chapters.isNotEmpty()) {
                 /* 重解析一次。与 [loadChapter] 同样口径：先删后插，
                  * 否则 `insert` 遇主键冲突是 REPLASE，会把旧行的 `variable` 一起带走。 */

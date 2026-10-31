@@ -945,7 +945,7 @@ class EpubParagraphBuilder(
         val align = when (style.textAlign) {
             EpubTextAlign.Center -> EpubParaAlign.CENTER
             EpubTextAlign.End -> EpubParaAlign.END
-            EpubTextAlign.Start -> EpubParaAlign.CENTER // 图片默认居中（多看/Reeden 一致）
+            EpubTextAlign.Start -> EpubParaAlign.CENTER // 图片默认居中（多看系 一致）
             EpubTextAlign.Justify -> EpubParaAlign.JUSTIFY
         }
         result += EpubParagraph(

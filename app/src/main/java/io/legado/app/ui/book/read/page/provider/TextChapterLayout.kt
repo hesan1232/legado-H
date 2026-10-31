@@ -1648,7 +1648,9 @@ class TextChapterLayout(
         if ((box != null && box.isVisible || keepTogether) &&
             lineCount > 1 && pendingTextPage.lines.isNotEmpty()
         ) {
-            val total = lineCount * lineBox
+            /* P4-14：行内有放大字号时段落实际更高，按基准估会低估 */
+            val paraScale = runs.maxOf { it.sizeScale }.coerceAtLeast(1f)
+            val total = lineCount * lineBox * paraScale
             val remaining = visibleHeight - (durY - spaceBeforePx)
             if (total > remaining && total <= visibleHeight * 0.95f) {
                 prepareNextPageIfNeed()
@@ -1802,18 +1804,27 @@ class TextChapterLayout(
             }
             /* P4-12：把行内样式挂到列上。放在装配**之后**（列已经对齐、压缩、缩进都定了），
              * 只写样式不改几何 —— 列坐标是断行/对齐算出来的真值，绘制层不许碰。 */
+            /* P4-14：行内字号缩放必须吃进行高与基线。drawStyled 按 `textSize * sizeScale`
+             * 画，若行高（`durY += lineBox`）与基线（`lineBase = lineBottom - 基准descent`）
+             * 仍按基准字号算，放大字的字头会顶进上一行 —— 龙族/诡秘的「制作说明」页整页
+             * 叠字、画廊「滑动切换，点击放大」字符互叠，全是这一个根因。
+             * 浏览器 line-box 语义：行高取**行内最大字号**。 */
+            var rowScale = 1f
             if (runs.isNotEmpty()) {
-                applyRunStyle(textLine, runs, paraCharOffset, indentChars)
+                rowScale = applyRunStyle(textLine, runs, paraCharOffset, indentChars)
                 paraCharOffset += lineText.length
             }
             calcTextLinePosition(textPages, textLine, stringBuilder.length)
             stringBuilder.append(lineText)
-            /* P4-8：字形在行盒内垂直居中（浏览器 line-height 语义）。
-             * 行盒比字形高出来的部分均分到上下。 */
-            textLine.upTopBottom(durY + (lineBox - textHeight) / 2f, textHeight, fontMetrics)
+            val rowTextHeight = textHeight * rowScale
+            val rowBox = lineBox * rowScale
+            textLine.upTopBottom(
+                durY + (rowBox - rowTextHeight) / 2f, rowTextHeight,
+                scaledMetrics(fontMetrics, rowScale)
+            )
             val textPage = pendingTextPage
             textPage.addLine(textLine)
-            durY += lineBox
+            durY += rowBox
             if (textPage.height < durY) {
                 textPage.height = durY
             }
@@ -1974,7 +1985,7 @@ class TextChapterLayout(
      * ## 高度与垂直位置
      *
      * - 超过可用高度就等比缩；
-     * - 单图/图集单元竖直居中（多看/Reeden 都这样，图在页中间才像"插图页"）；
+     * - 单图/图集单元竖直居中（多看系都这样，图在页中间才像"插图页"）；
      * - 出血图顶到屏幕（`EDGE_TOP` 时 lineTop 直接置 0，绕过 `paddingTop`）。
      *
      * @param hasMore 后面还有没有内容 —— 独占页的图**之后**要换页，但章末最后一张图
@@ -2055,12 +2066,19 @@ class TextChapterLayout(
         var height = naturalH * width / naturalW
         /* 高度上限：出血顶到底时可用高度也变大（页眉页脚/状态栏/导航栏也被图盖住）。
          * P4-4 起渲染视图铺满整页，所以可用高度要把上下被页眉页脚盖住的那两段加回来。 */
-        val topBleedExtra = if (bleedTop) {
+        val topBleedExtra = if (bleedTop || kind == EpubImageKind.FULLSCREEN) {
             paddingTop.toFloat() + ChapterProvider.contentTopInset.toFloat()
         } else {
             0f
         }
-        val bottomBleedExtra = if (bleedBottom) {
+        /* P4-14：全屏图（`duokan-page-fullscreen` / SVG 封面）与**下出血同权**。
+         *
+         * 它的 `bleed` 往往是 0（SVG 写法里没有 `duokan-bleed` 这个属性），但语义是
+         * 「铺到屏幕物理边缘」。只按 `bleedBottom` 给额外高度的话，`maxHeight` 就停在
+         * 版心下沿 ⇒ 图顶到了状态栏上沿、却在下边留下 `paddingBottom + 导航栏 inset`
+         * 那么一条 —— 那条带子透出来的正是 `PageView.vwRoot` 上用户自己设的阅读背景色
+         * （真机 #7：图片已经全屏了，底部还有一块背景色压着）。 */
+        val bottomBleedExtra = if (bleedBottom || kind == EpubImageKind.FULLSCREEN) {
             paddingBottom.toFloat() + ChapterProvider.contentBottomInset.toFloat()
         } else {
             0f
@@ -2125,7 +2143,7 @@ class TextChapterLayout(
         val start = when (para.align) {
             EpubParaAlign.START -> slotLeft
             EpubParaAlign.END -> slotLeft + slotWidth - width
-            // 图片默认居中：多看/Reeden 的插图都居中，JUSTIFY 对图片没有意义
+            // 图片默认居中：多看系的插图都居中，JUSTIFY 对图片没有意义
             else -> slotLeft + (slotWidth - width) / 2f
         }
 
@@ -2538,7 +2556,8 @@ class TextChapterLayout(
         calcTextLinePosition(textPages, textLine, stringBuilder.length)
         stringBuilder.append(para.text)
         textLine.upTopBottom(
-            durY + (lineBox - textHeight) / 2f, textHeight, contentPaintFontMetrics
+            durY + (lineBox - textHeight) / 2f, textHeight,
+            scaledMetrics(contentPaintFontMetrics, rowScale)
         )
         val textPage = pendingTextPage
         textPage.addLine(textLine)
@@ -2926,7 +2945,7 @@ class TextChapterLayout(
     /**
      * 无缩进,两端对齐
      *
-     * A5 改造（Reeden §4.4）：
+     * A5 改造（参考实现 §4.4）：
      * 1. 余量只分给**可拉伸**的间隙 —— 被折叠压过的间隙跳过（否则"压了又拉开"等于白折）；
      * 2. 单间隙超过 0.5em 就整行改左对齐，不硬凑；
      * 3. 只改列坐标，**不插字符**（P0-4：`chapterPosition`/选择/搜索/TTS 全靠字符偏移不变）。
@@ -3185,9 +3204,10 @@ class TextChapterLayout(
         runs: List<EpubRun>,
         lineStart: Int,
         indent: Int
-    ) {
+    ): Float {
         var pos = lineStart
         var styled = false
+        var maxScale = 1f
         for (column in textLine.columns) {
             val length = (column as? TextBaseColumn)?.charData?.length ?: 1
             if (column is TextColumn) {
@@ -3197,12 +3217,24 @@ class TextChapterLayout(
                     /* 纯链接（`<a href="#fn1">`）不算「有样式」：它画法与正文一致，
                      * 只是可点 —— 为它让整行退出快绘制是纯亏。 */
                     if (style.needsOwnPaint) styled = true
+                    if (style.sizeScale > maxScale) maxScale = style.sizeScale
                 }
             }
             pos += length
         }
         if (styled) textLine.hasRunStyle = true
+        return maxScale
     }
+
+    /** 字号缩放线性作用于 font metrics（同一字体的 ascent/descent 与 textSize 成正比） */
+    private fun scaledMetrics(m: Paint.FontMetrics, scale: Float): Paint.FontMetrics =
+        if (scale == 1f) m else Paint.FontMetrics().apply {
+            top = m.top * scale
+            ascent = m.ascent * scale
+            descent = m.descent * scale
+            bottom = m.bottom * scale
+            leading = m.leading * scale
+        }
 
     /** 段落偏移 → 列样式（runs 有序，命中率最高的就是当前段，线性扫足够） */
     private fun styleAt(runs: List<EpubRun>, position: Int): RunStyle? {
