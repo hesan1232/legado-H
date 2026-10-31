@@ -854,6 +854,92 @@ P4-5 就是把这条补上。
 **单测**：`EpubFootnoteTest` 17 项（内容采集三类 + 回跳引用剔除 + 配对四种 +
 click 往返 + builder 接缝四种 + 落盘往返三种），全量 **342 全绿**
 
+### 30. `P4-7` — 真机三本书暴露的五个结构性缺口
+
+**触发**：用户上机测《道诡异仙》《诡秘之主》后报的六条症状。逐条回代码核对，
+没有一条是「玄学」——全部是「CSS 算出了样式，但没有任何一层消费它」。
+
+| 症状 | 根因 | 修法 |
+|---|---|---|
+| 章首出血图之后直接分页（图才占五分之一屏） | `ownPage = kind.needsOwnPage \|\| bleed != 0 \|\| singleStyle` —— 把「出血」当成了「独占页」 | `duokan-bleed` 退出 `ownPage`，改为「不换页、正文紧跟」；只有**上出血**因 y 钉在屏幕顶端，仍要求从新页开始 |
+| 每章都插入阅读器章节名，和书里的标题重复 | `isSameTitle` 只认「相同 / 一方以另一方开头」。目录「第二章 番外：赵霜点」vs 书里 `<h2>番外：赵霜点</h2>` 判 false | 加**后缀**匹配（`f.length>=4 && t.endsWith(f)`）；且首段本身是 `h1..h6` 时直接判「书的标题作数」，不再比名字 |
+| 封面页一片空白 | 封面是 `<svg><image xlink:href>`，`walk` 只认 `<img>`，整页一个段落都没有 | 新增 `svg`/`image` 分支：扫属性名以 `href` 结尾者（兼容 `xlink:href`），产出 `FULLSCREEN` 图片段 |
+| 制作说明/简介/卷首的背景图全不显示 | `body.zzsm{background-image:…}` —— `EpubBox` 只挂段落，`body` 不是段落 | 新增 **`EpubPageBackground`**：从 `rootStyle` 提取，挂首段随列表落盘（`PGB\|`），绘制层铺满整个渲染视图 |
+| 制作说明的圆角卡片/底色没了 | `div.zzsm` 包 8 个 `<p>`，容器背景无色可落 | 新增 **容器盒子**：块级容器只要有可见盒子，就把盒下放到它覆盖的段落（`K\|` 行带 `first/last`），绘制按「容器首段首行 / 末段末行」画上下边框与圆角 |
+| 正文/标题字体不对（全是系统宋体） | `@font-face` 在 `parseRules` 里被当非法选择器丢弃，内嵌 ttf 从未加载 | 新增 `EpubCss.parseFontFaces` + `collectFontFaces` + `EpubFontStore`（解压到 cache，`Typeface` LRU）+ `fontPath` 落盘（`FN\|`），**排版与绘制都用同一字体** |
+
+**顺手抓到的一个真 bug**：`backgroundColor` 曾经写成 `?: parent.backgroundColor`。
+CSS 里 `background-color` **不继承** —— 这个错误被 P4-1 的盒子层放大：
+`body.volume-bg{#030706}` 会让**每一段**都长出一个深色盒子。
+
+**四个「不改就静默出错」的点**
+
+| 点 | 不做的后果 |
+|---|---|
+| `body` 排除在容器盒之外 | body 背景被下放到每段，`cover` 按段宽高重复缩放 ⇒ 正文每段下面糊一张底图 |
+| `K\|` 行的解析位置与 encode 顺序严格一致 | K 插在 B 与 F 之间时，若 decode 把 K 放到 F 之后，`F\|` 行整段读不到（绕排静默消失） |
+| 字体必须在**排版阶段**装到 paint 上 | 只在绘制时换字体：断行按系统字体量宽、用艺术字体画 ⇒ 标题溢出/压字 |
+| 页面背景也要预热（`warmBackgroundImages`） | `ImageProvider.getImage` 只读本地缓存，不预热就永远画内置占位图，且错误图会进 LRU |
+
+**落盘**：`#EPUBP6` → `#EPUBP8`（`K|` / `PGB|` / `FN|` 三种新行）
+
+**单测**：`EpubPageBackgroundTest` 15 项（页面背景 4 + 容器盒 3 + SVG 2 + 字体 4 + 落盘 2），
+全量见 §验证
+
+**已知取舍**
+- 容器盒与段落盒同时存在时只画容器（画两层要改绘制层，EPUB 里这种嵌套极少）
+- 容器区间内有任何一段被内层容器认领时，外层整块放弃（逐段认领会把外框画在半腰上）
+- `line-height` / `letter-spacing` / `word-spacing` 仍未消费（P4-2 起就是已知缺口）
+- 卷首「出血大图 + 标题叠加」做不到（图片与文字叠放需要图层，属另一片）
+
+### 31. `P4-7c` — 页面背景提到章节级 + 画廊容器盒 + 老书补目录层级
+
+**触发**：用户上机后的三条反馈。三条的共同点是「上一步做完单测全绿，但真机还是不对」——
+因为**单测的 HTML 是手写的，真实书的写法从来没被跑过**。这一批先补了探针
+（拿真实 EPUB 跑解析链，把结果打到 `app/build/probe.txt` / `toc-probe.txt`），
+再按证据改。
+
+**探针给的三条硬证据**（`ZRealBookProbeTest` / `ZTocProbeTest`，跑完即删）
+
+| 观察 | 证据 | 结论 |
+|---|---|---|
+| `道诡异仙` 简介页/第壹卷 `paragraphs=0`，`pageBackground=null` | 那两页只有 `<h1 style="display:none">` + `<p>&nbsp;</p>` | **段落数为 0 是书本身的形态**（整页就一张底图），不是 bug；真正的 bug 是背景丢了 |
+| 三本书 NCX 都是**两层**：道诡异仙 25+1027、诡秘之主 12+1462、凡人修仙传 28+3855 | `ZTocProbeTest` 用 `javax.xml` 复刻 epublib 的遍历口径打印树 | 目录数据没问题，解析层也没问题 ⇒ 问题在「老书没按新口径重解析过」 |
+| 画廊页 `paragraphs=70`，23 个 cell = 图(`GALLERY_CELL`) + 图题 + 图注 | 段类型/顺序全对 | 解析没错，是**绘制层**没画容器盒 |
+
+**四条改动**
+
+| 症状 | 根因 | 修法 |
+|---|---|---|
+| 简介/第壹卷/制作说明的背景图不显示 | 页面背景挂在**首段**上；而这类页段落数**恰好为 0**，无段可挂 | 页面背景提到**章节级**：新增 `StructuredChapter(paragraphs, pageBackground)`，落盘的 `PGB\|` 行从「首段组尾」移到「章节头部」 |
+| 空章被判成「没解析出来」而降级 | `if (built.isEmpty()) return null` | 改成「既没段落又没背景才降级」；缓存命中、LRU 入缓存、背景图预热三处同步放宽 |
+| 画廊：图没框、下面的图题有左右+下边框 | `setTypeStructuredImage` 只认 `para.box`，不认 `para.containerBox` —— 而 cell 的第一项就是 `<img>` | 改成 `containerBox ?: box`，并按 `containerFirst/Last` 决定上下边框，与图题/图注的框接起来 |
+| 老书目录一直是平的 | `variable[tocLevel]` 只在**解析目录时**写入；功能上线前导入的书永远没有这个键，而界面上看不出「该刷新」 | `TocViewModel.upgradeTocLevelIfNeeded`：打开目录时，本地书 + 从没查过 ⇒ 自动重解析一次并打标记 |
+
+**`StructuredChapter` 为什么实现 `List<EpubParagraph>`**
+
+落盘通道对外签名原来是 `List<EpubParagraph>`，几十处调用与测试都按列表用。
+让 `StructuredChapter : List<EpubParagraph> by paragraphs` 之后，`.single()` /
+`[0]` / `isEmpty()` / `forEach` 全部照旧，只有真正需要背景的地方才点 `.pageBackground`。
+
+🔴 `equals`/`hashCode` **必须手写委托给段落列表**，不能用 data class 生成：
+`assertEquals(listOf(...), decoded)` 按 `List` 语义逐元素比较，data class 会把
+`pageBackground` 也算进去，于是「内容一样但一个有背景」被判成不相等。
+
+🔴 `encode` 不能与 `encodeChapter` 同名：`StructuredChapter` 本身就是 `List`，
+两个同名 `encode` 会 `Overload resolution ambiguity`，连明确类型的调用都编不过。
+
+**落盘**：`#EPUBP8` → `#EPUBP9`（`PGB|` 行位置变了）。不升版的后果是老缓存
+`PGB|` 在段落组尾部，会被新代码当未知行跳过 ⇒ **背景静默消失且不重算**。
+
+**单测**：`EpubPageBackgroundTest` 新增 3 项（空章带背景 / 空章背景往返 /
+背景是章节级），`EpubParagraphCacheTest` 的空章分支改成「空段+背景必须入缓存」。
+
+**已知取舍**
+- 老书自动补层级只在「打开目录」时触发一次，且不联网（限本地书）
+- 画廊单元的 `box-shadow` 仍不画（绘制层没有阴影支持）
+- 图集单元的 8em 上边距（在 `.duokan-image-gallery` 容器上，容器本身不产段）仍然丢失
+
 ## 构建与签名
 
 ```bash
