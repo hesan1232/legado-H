@@ -51,6 +51,67 @@ object EpubCss {
         val order: Int
     )
 
+    /**
+     * 一条 `@font-face`（P4-7）。
+     *
+     * @param family 归一后的族名（小写、去引号、去首尾空白）。CSS 里
+     *   `font-family:"zdy1"` 与 `@font-face{font-family:zdy1}` 必须能对上，
+     *   而书里两种写法混用很常见。
+     * @param urls `src` 里所有 `url(...)`（保持书写顺序；调用方取第一个能打开的）
+     * @param locals `src` 里所有 `local(...)` —— 只有系统字体名，无法用来加载内嵌文件，
+     *   保留仅供诊断（「这本书只声明了系统字体」是常见形态，不该当成缺字体）
+     */
+    data class FontFace(
+        val family: String,
+        val urls: List<String> = emptyList(),
+        val locals: List<String> = emptyList()
+    )
+
+    /**
+     * 解析 `@font-face` 块（P4-7）。
+     *
+     * [parseRules] 会把它当普通选择器丢掉（`@font-face` 不是合法选择器），所以字体
+     * 必须单独走一遍。**只做一件事**：把 `family → url` 挖出来，加载交给上层
+     * （`EpubFontStore`：解 zip 到缓存目录 + `Typeface.createFromFile`）。
+     *
+     * 容错口径：任何解析异常都返回已解析到的部分 —— 少一个字体只是少数几段回退系统字，
+     * 不能因此让整章没有样式。
+     */
+    fun parseFontFaces(css: String): List<FontFace> {
+        if (css.isBlank() || !css.contains("@font-face", ignoreCase = true)) return emptyList()
+        val clean = css.replace(Regex("/\\*[\\s\\S]*?\\*/"), "")
+        val result = arrayListOf<FontFace>()
+        var index = 0
+        while (true) {
+            val at = clean.indexOf("@font-face", index, ignoreCase = true)
+            if (at < 0) break
+            val start = clean.indexOf('{', at)
+            if (start < 0) break
+            val end = clean.findMatchingCssBrace(start)
+            if (end < 0) break
+            index = end + 1
+            val body = clean.substring(start + 1, end)
+            val declarations = runCatching { parseDeclarations(body) }.getOrNull() ?: continue
+            val family = declarations.firstOrNull { it.name == "font-family" }?.value ?: continue
+            val src = declarations.firstOrNull { it.name == "src" }?.value ?: continue
+            result += FontFace(
+                family = normalizeFontFamily(family),
+                urls = CSS_URL.findAll(src).map { it.groupValues[1].trim() }
+                    .filter { it.isNotEmpty() }.toList(),
+                locals = CSS_LOCAL.findAll(src).map { it.groupValues[1].trim() }
+                    .filter { it.isNotEmpty() }.toList()
+            )
+        }
+        return result
+    }
+
+    /** 族名归一：去引号（`parseDeclarations` 已把 `"` 换成 `'`）、小写、压空白 */
+    fun normalizeFontFamily(name: String): String =
+        name.trim().trim('\'', '"').replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+
+    private val CSS_URL = Regex("""url\(\s*['"]?([^'")]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
+    private val CSS_LOCAL = Regex("""local\(\s*['"]?([^'")]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
+
     fun parseRules(css: String): List<Rule> {
         if (css.isBlank()) return emptyList()
         val cleanCss = css.replace(Regex("/\\*[\\s\\S]*?\\*/"), "").expandSupportedAtRules()

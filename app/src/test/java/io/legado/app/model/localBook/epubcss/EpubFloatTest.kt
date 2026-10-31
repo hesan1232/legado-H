@@ -161,7 +161,7 @@ class EpubFloatTest {
             )
         )
         val encoded = EpubStructuredContent.encode(listOf(original), 20f)
-        assertTrue("版本必须升到 P6", encoded.startsWith("#EPUBP6"))
+        assertTrue("版本必须升到 P9", encoded.startsWith("#EPUBP9"))
         assertTrue("缓存里能 grep 到 F 行", encoded.contains("F|Left|"))
         val decoded = EpubStructuredContent.decode(encoded).single()
         assertEquals(2, decoded.floats.size)

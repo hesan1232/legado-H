@@ -50,7 +50,21 @@ class EpubParagraphBuilder(
      * （两者都是 `Float`）。产出的 [EpubParagraph] 已经带上了三态的结果，
      * 排版层只需要看 `spaceBefore/AfterEm` 是否为 0 决定要不要用全局段距。
      */
-    private val layoutSource: EpubLayoutSource = EpubLayoutSource.BOOK
+    private val layoutSource: EpubLayoutSource = EpubLayoutSource.BOOK,
+    /**
+     * 本章可用的 `@font-face` 表（P4-7）：归一后的族名 → zip 内字体文件绝对路径。
+     *
+     * 来自 [EpubStyleComputer.collectFontFaces]，空表表示「这本书没有内嵌字体」
+     * （绝大多数网络小说），此时段落全部回退系统字体，与改造前一致。
+     */
+    private val fontFaces: Map<String, String> = emptyMap(),
+    /**
+     * 字体文件落地器：输入 zip 内路径，输出**本机可读的绝对路径**（解压到缓存目录）。
+     *
+     * 注入而不是在 builder 里直接读 zip/写文件：这一层是纯 JVM 单测的重点对象，
+     * 一旦 import `android.*` 或 `appCtx` 就再也测不了。null = 不加载字体。
+     */
+    private val fontLoader: ((String) -> String?)? = null
 ) {
 
     /** 一个块级上下文：决定「这段叫什么、什么样式、class 是什么」 */
@@ -147,6 +161,18 @@ class EpubParagraphBuilder(
     private lateinit var baseHref: String
     private lateinit var rootStyle: EpubComputedStyle
 
+    /** 本章根元素（`<body>`）。用来排除「body 背景被下放成容器盒子」，见 [walk]。 */
+    private lateinit var rootElement: Element
+
+    /**
+     * 正在走表格单元格（P4-7d）。
+     *
+     * 为 true 时 [flush] 变成空操作：一行表格的多个单元格要被**拼成同一个段落**，
+     * 中间任何 `flush()`（`<td>` 自己是块级、单元格里的 `<p>` 也是块级）都会把
+     * 一行拆成好几段，真机表现就是「序列9：」「占卜家」各占一行、表格彻底散架。
+     */
+    private var inTableCell = false
+
     /**
      * 本书是否声明了竖排（`writing-mode: vertical-*` / `-epub-writing-mode`）。
      *
@@ -187,6 +213,7 @@ class EpubParagraphBuilder(
         // 根样式：不继承任何外部样式，字号锚在 baseTextSizePx
         val parentStyle = EpubComputedStyle(fontSizePx = baseTextSizePx)
         rootStyle = computer.compute(root, parentStyle, rulesOf(root), baseHref)
+        rootElement = root
         if (!rootStyle.isHidden) {
             // 链接靠参数下传而非栈：`<a><span>x</span></a>` 的 span 上没有 href
             walk(root, parentStyle, null)
@@ -196,10 +223,53 @@ class EpubParagraphBuilder(
          * 此时它确实没有绕排对象，退化成普通图片段（图必须显示，丢图比不绕排严重得多）。
          * 位置也正好：它后面本来就没有内容。 */
         flushFloatsAsImage()
+        /* P4-7c：页面背景是**章节级**产物，由 [pageBackground] 单独带出，不再挂在首段上。
+         * `rootStyle` 就是 `<body>` 的计算样式 —— 多看系制书的整页底图/底色全在这里。
+         *
+         * 🔴 挂在首段上的写法在**空章**上必然失败：道诡异仙的「内容简介」「第壹卷」
+         * 只有 `<h1 style="display:none">` + `<p>&nbsp;</p>`，段落数为 0，
+         * 没有首段可挂 ⇒ 背景丢失 ⇒ 用户看到白页。而这类「整页就一张底图」的章节
+         * 恰恰是最依赖背景的。 */
+        pageBackground = EpubPageBackground.of(rootStyle)
         return result
     }
 
+    /**
+     * 本章的页面级背景（`<body>` 的背景色 / 背景图），[build] 之后可读。
+     *
+     * 与返回的段落列表**平级**：整章一层，不随段落走。
+     */
+    var pageBackground: EpubPageBackground? = null
+        private set
+
     private fun rulesOf(element: Element): List<EpubCss.Rule> = matched[element] ?: emptyList()
+
+    /** `font-family` 原值 → 已落地的字体文件路径（null = 用系统默认）。按段缓存，避免每段重扫列表。 */
+    private val fontPathCache = HashMap<String, String?>()
+
+    /**
+     * 本段该用哪个内嵌字体（P4-7）。
+     *
+     * 按 `font-family` 的**列表顺序**找第一个能在 [fontFaces] 里命中的族名 ——
+     * 这正是 CSS 的字体回退语义：`font-family:"zdy7","宋体",serif` 里
+     * 只有 `zdy7` 是书里带的，命中它；它不存在就继续往下找，最后回退系统字体。
+     *
+     * 🔴 结果按**原始 `font-family` 串**缓存：一本书里上千段落往往只有三五种字体声明，
+     * 每段都重新 split + 归一化 + 查表是白费；而 `fontLoader` 涉及解压与写文件，
+     * 更不能每段都调一次。
+     */
+    private fun resolveFontPath(style: EpubComputedStyle): String? {
+        if (fontFaces.isEmpty() || fontLoader == null) return null
+        val raw = style.fontFamily ?: return null
+        if (fontPathCache.containsKey(raw)) return fontPathCache[raw]
+        val path = style.fontFamilyList.asSequence()
+            .map { EpubCss.normalizeFontFamily(it) }
+            .mapNotNull { fontFaces[it] }
+            .firstOrNull()
+            ?.let { href -> runCatching { fontLoader?.invoke(href) }.getOrNull() }
+        fontPathCache[raw] = path
+        return path
+    }
 
     private fun walk(element: Element, parentStyle: EpubComputedStyle, link: String?) {
         val style = computer.compute(element, parentStyle, rulesOf(element), baseHref)
@@ -215,6 +285,21 @@ class EpubParagraphBuilder(
                 return
             }
             "img" -> {
+                /* P4-7 兜底：SVG 里的图。jsoup 的 HTML 解析器把 `<image>` 改名成 `<img>`
+                 * 之后，如果 `<svg>` 层被拆开（或解析器没保留 svg 元素），这里就是唯一入口。
+                 * 判据只看「祖先里有 svg」—— 正文里的普通插图不会有这个祖先。 */
+                if (element.parents().any { it.normalName() == "svg" }) {
+                    val href = svgImageHref(element) ?: element.attr("src").trim()
+                    if (href.isNotEmpty()) {
+                        flush()
+                        addImage(
+                            element, style, null,
+                            srcOverride = href,
+                            kindOverride = EpubImageKind.FULLSCREEN
+                        )
+                    }
+                    return
+                }
                 /* P4-6：脚注锚点。`<a class="duokan-footnote" href="#id"><img note.png></a>`
                  * 读到 img 时 `link` 就是那个 `#id`，本章表里能查到内容才算脚注。
                  * 查不到（跨文件锚点 / 不是脚注只是普通内链）就给 null，行为与改造前一致。 */
@@ -250,6 +335,63 @@ class EpubParagraphBuilder(
                 )
                 return
             }
+            /* P4-7d：表格。**一行 = 一个段落**。
+             *
+             * 原来的走法把 `td` 当普通块：`<td>序列9：</td><td>占卜家</td>` 变成两段，
+             * 整张表竖着排下来（真机上「序列途径」页就是这样散掉的）。阅读器的排版层
+             * 只有「行 → 字符列」，没有列模型，所以这里用「补全角空格对齐列」还原表格观感：
+             * 先扫一遍每列的最大字数，再逐格补空格。CJK 里 1 个全角空格 = 1 个字宽，
+             * 对齐结果与多看一致；西文列会有半字宽误差，可接受。
+             *
+             * 不处理：`colspan`/`rowspan`、单元格边框。 */
+            "table" -> {
+                if (inTableCell) return // 嵌套表格按普通块走，避免递归把行拼错
+                flush()
+                val tableBox = EpubBox.of(style)?.takeIf { it.isVisible }
+                val start = result.size
+                stack.addLast(
+                    BlockCtx(
+                        style = style,
+                        type = EpubParaType.BODY,
+                        level = 0,
+                        className = element.className().ifBlank { null }
+                    )
+                )
+                walkTable(element, style)
+                stack.removeLast()
+                flush()
+                if (tableBox != null) {
+                    applyContainerBox(start, result.size, tableBox)
+                }
+                return
+            }
+            /* P4-7：**SVG 内嵌图片**。多看/掌上书苑的封面页几乎都是这种写法：
+             *
+             * ```
+             * <div><svg width="100%" height="100%" viewBox="0 0 600 806">
+             *   <image width="600" height="806" xlink:href="../Images/cover.jpg"/>
+             * </svg></div>
+             * ```
+             *
+             * 旧实现只认 `<img>`，`<svg>` 落到「未知标签」分支按块级元素递归 ——
+             * 里面的 `<image>` 又不是 `img`，于是整页**一个段落都没有**。
+             * 真机上看到的就是「封面页一片空白，怎么也不是全屏图」。
+             *
+             * 处理方式：整棵 `<svg>` 当一个全屏图段产出，**不递归子节点**
+             * （svg 里除了 image 只有绘制指令，没有正文可收）。
+             * 顺带覆盖独立的 `<image>`（非 svg 包裹的少数写法）。 */
+            "svg", "image" -> {
+                val href = svgImageHref(element)
+                if (href != null) {
+                    flush()
+                    addImage(
+                        element, style, null,
+                        srcOverride = href,
+                        kindOverride = EpubImageKind.FULLSCREEN
+                    )
+                }
+                return
+            }
         }
 
         val childLink = when {
@@ -273,9 +415,25 @@ class EpubParagraphBuilder(
                 return
             }
         }
+        /* P4-7：本块（若是块级）覆盖的段落区间与它的可见盒子。非块级时保持 -1/null。 */
+        var containerStart = -1
+        var containerBox: EpubBox? = null
         if (isBlock) {
             // 父块里已经累积的文本先落地（它属于父块的样式）
             flush()
+            /* P4-7：容器的可见盒子（背景色/背景图/边框/圆角）先记下位置，
+             * 等子树走完再回填到它覆盖的段落上（见 [applyContainerBox]）。
+             *
+             * 必须是**局部变量**：walk 是递归的，内层 div 退出时不能把外层的
+             * 起始下标改掉（那会让外层盒子只覆盖到最后一小段）。
+             *
+             * 🔴 **根元素（`<body>`）不算容器**：它的背景是整页的（[EpubPageBackground]），
+             * 一旦也下放到每段，`background-size:cover` 会被按「每段的宽高」重复缩放，
+             * 表现为正文每一段下面都糊着一张底图 —— 比不画还糟。 */
+            if (element !== rootElement) {
+                containerStart = result.size
+                containerBox = EpubBox.of(style)?.takeIf { it.isVisible }
+            }
             stack.addLast(
                 BlockCtx(
                     style = style,
@@ -305,6 +463,103 @@ class EpubParagraphBuilder(
         if (isBlock) {
             flush()
             stack.removeLast()
+            if (containerBox != null) {
+                applyContainerBox(containerStart, result.size, containerBox!!)
+            }
+        }
+    }
+
+    /**
+     * 表格 → 若干「一行一段」的段落（P4-7d）。
+     *
+     * 三步：收集行与格 → 算每列最大字数 → 逐格走 DOM 并补全角空格对齐。
+     *
+     * 🔴 用 `cell.text().length` 估列宽，而不是走一遍 DOM 数可见字符：表格里出现
+     * 行内图/注音的情况极少，而「先走一遍再走一遍」会让 `compute` 调用次数翻倍
+     * （一章上千节点时这是可见的开销）。空格补齐只是观感修正，差一两个字符无妨。
+     */
+    private fun walkTable(table: Element, tableStyle: EpubComputedStyle) {
+        val rows = table.select("tr").filter { row ->
+            // 只取本表的行：嵌套表格的行归属于它自己的 `<table>` 祖先
+            row.parents().none { p -> p !== table && p.normalName() == "table" }
+        }
+        if (rows.isEmpty()) return
+        val cellTag = setOf("td", "th")
+        val rowCells = rows.map { row -> row.children().filter { it.normalName() in cellTag } }
+        val columns = rowCells.maxOf { it.size }
+        if (columns == 0) return
+        val maxLen = IntArray(columns)
+        rowCells.forEach { cells ->
+            cells.forEachIndexed { index, cell ->
+                if (index < columns) {
+                    val len = cell.text().trim().length
+                    if (len > maxLen[index]) maxLen[index] = len
+                }
+            }
+        }
+        for (cells in rowCells) {
+            var column = 0
+            for (cell in cells) {
+                val cellStyle = computer.compute(cell, tableStyle, rulesOf(cell), baseHref)
+                inTableCell = true
+                walk(cell, tableStyle, null)
+                inTableCell = false
+                // 非末列补到本列最宽 + 1 个字，末列不补（补了会拖出一行尾空白）
+                if (column < columns - 1) {
+                    val padTo = maxLen[column] + 1
+                    val gap = (padTo - cell.text().trim().length).coerceAtLeast(1)
+                    appendText("　".repeat(gap), cellStyle, null)
+                }
+                column++
+            }
+            flush()
+        }
+    }
+
+    /**
+     * 把容器盒子回填到它覆盖的段落上（P4-7）。
+     *
+     * ## 判定规则
+     *
+     * 1. 区间内**只要有段落已经被更内层的容器认领**，就整块放弃 ——
+     *    逐段认领会让「外层盒子的首段」落在内层盒子的中间，上圆角画在半腰上；
+     * 2. 只认领「自己没有段落盒子」的段落：`p.zzsm1` 若自己写了底色，
+     *    它自己的 `box` 更具体，不该被容器盖掉（排版层仍然会为它算行宽）；
+     * 3. 首段补上容器 `margin-top + padding-top`、末段补 `margin-bottom + padding-bottom`
+     *    折算的段距 —— 否则文字紧贴容器边框（`.zzsm{padding:1em}` 白写了）。
+     *
+     * 🔴 容器 `margin` 的**水平**部分不在这里处理：它由排版层按盒子缩进消耗。
+     */
+    private fun applyContainerBox(start: Int, end: Int, box: EpubBox) {
+        if (start < 0 || end <= start) return
+        // 规则 1
+        for (i in start until end) {
+            if (result[i].containerBox != null) return
+        }
+        // 规则 2
+        for (i in start until end) {
+            val para = result[i]
+            if (para.box != null) continue
+            result[i] = para.copy(
+                containerBox = box,
+                containerFirst = i == start,
+                containerLast = i == end - 1
+            )
+        }
+        // 规则 3：垂直 padding/margin 折算成首末段的段距
+        val fontPx = baseTextSizePx * result[start].sizeScale.coerceAtLeast(0.01f)
+        if (fontPx <= 0f) return
+        val beforeEm = ((box.margin.topPx + box.padding.topPx) / fontPx)
+            .coerceIn(0f, maxSpaceEm)
+        val afterEm = ((box.margin.bottomPx + box.padding.bottomPx) / fontPx)
+            .coerceIn(0f, maxSpaceEm)
+        if (beforeEm > 0f) {
+            val para = result[start]
+            result[start] = para.copy(spaceBeforeEm = para.spaceBeforeEm + beforeEm)
+        }
+        if (afterEm > 0f) {
+            val para = result[end - 1]
+            result[end - 1] = para.copy(spaceAfterEm = para.spaceAfterEm + afterEm)
         }
     }
 
@@ -530,15 +785,29 @@ class EpubParagraphBuilder(
         appendText(EpubParagraph.INLINE_IMAGE_PLACEHOLDER, style, link)
     }
 
-    private fun addImage(element: Element, style: EpubComputedStyle, footnote: String? = null) {
-        val src = element.attr("src").trim()
+    private fun addImage(
+        element: Element,
+        style: EpubComputedStyle,
+        footnote: String? = null,
+        /** 覆盖 src（SVG 的图在 `xlink:href` 上，不在 `src` 上） */
+        srcOverride: String? = null,
+        /** 覆盖图片语义（SVG 封面固定按全屏页处理） */
+        kindOverride: EpubImageKind? = null
+    ) {
+        /* `src` 取不到时回退到 svg 风格的 `href` / `xlink:href` ——
+         * jsoup 的 HTML 解析器会把 `<image>` 改名成 `<img>`，图还在 `xlink:href` 上，
+         * `src` 是空的。没有这一步，封面图会被后面的 `isEmpty()` 直接丢掉。
+         * 🔴 [svgImageHref] 返回 `String?`，`orEmpty()` 是必须的：`?:` 的右侧参与
+         * Elvis 的类型推断，缺了它整条表达式是 `String?`，`.trim()` 就编不过。 */
+        val src = (srcOverride
+            ?: element.attr("src").trim().ifEmpty { svgImageHref(element) }.orEmpty()).trim()
         if (src.isEmpty()) return
         // 图片块：上下留白各 0.3em；图注紧随其后时会由图注自己的段前距接管
         val classChain = classChainOf(element)
         val bleedEdges = EpubDuokanCompat.bleedEdgesOfStyles(style)
             .takeIf { it != 0 }
             ?: (stack.reversed().firstNotNullOfOrNull { it.bleedEdges.takeIf { e -> e != 0 } } ?: 0)
-        val kind = EpubDuokanCompat.imageKindOf(classChain, bleedEdges)
+        val kind = kindOverride ?: EpubDuokanCompat.imageKindOf(classChain, bleedEdges)
         val align = when (style.textAlign) {
             EpubTextAlign.Center -> EpubParaAlign.CENTER
             EpubTextAlign.End -> EpubParaAlign.END
@@ -587,6 +856,31 @@ class EpubParagraphBuilder(
         return sb.toString()
     }
 
+    /**
+     * SVG 里的图片地址（P4-7）。
+     *
+     * 四处坑：
+     * 1. 属性名是 **`xlink:href`**，不是 `href` —— 直接 `attr("href")` 拿到空串；
+     * 2. jsoup 解析 XHTML 时对 `xlink:` 前缀的处理依版本而异（有的保留前缀、有的折叠成
+     *    `href`），所以按「名字以 `href` 结尾」扫一遍属性，两种情况都命中；
+     * 3. 地址可能在 `<svg>` 自己身上（少见），也可能在子 `<image>` 上（常见）；
+     * 4. 🔴 **HTML5 解析器会把 `<image>` 改名成 `<img>`**（规范里 "in body" 的
+     *    image 起手就转 img），而 EPUB 正文是用 `Jsoup.parse`（HTML）读的 ——
+     *    所以不能只查 `image` 标签，必须连 `img` 一起查，否则封面永远找不到图。
+     */
+    private fun svgImageHref(svg: Element): String? {
+        fun pick(el: Element): String? = el.attributes()
+            .firstOrNull { it.key.equals("href", true) || it.key.endsWith(":href", true) }
+            ?.value?.trim()?.ifBlank { null }
+        pick(svg)?.let { return it }
+        for (tag in arrayOf("image", "img")) {
+            for (image in svg.getElementsByTag(tag)) {
+                pick(image)?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun appendText(raw: String, style: EpubComputedStyle, link: String?) {
         if (raw.isEmpty()) return
         val paraStyle = (stack.lastOrNull()?.style ?: rootStyle)
@@ -611,6 +905,8 @@ class EpubParagraphBuilder(
      * @param hardBreak 由 `<br>` 触发：段后距强制 0
      */
     private fun flush(hardBreak: Boolean = false) {
+        // 表格单元格内部不落地：一行要拼成一段（见 [inTableCell]）
+        if (inTableCell) return
         if (chars.isEmpty()) return
         val ctx = stack.lastOrNull()
         val style = ctx?.style ?: rootStyle
@@ -754,7 +1050,9 @@ class EpubParagraphBuilder(
                 emptyList()
             } else {
                 inlineImageClicks.toList()
-            }
+            },
+            /* P4-7：本段的内嵌字体（已解压到本机）。null = 系统字体。 */
+            fontPath = resolveFontPath(style)
         )
         inlineImages.clear()
         inlineImageClicks.clear()

@@ -27,9 +27,9 @@ object EpubParagraphCache {
     /** 默认容量（章）。改这个值不需要动别处 —— 只影响命中率，不影响正确性 */
     const val DEFAULT_CAPACITY = 4
 
-    private val map = object : LinkedHashMap<String, List<EpubParagraph>>(16, 0.75f, true) {
+    private val map = object : LinkedHashMap<String, StructuredChapter>(16, 0.75f, true) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, List<EpubParagraph>>
+            eldest: MutableMap.MutableEntry<String, StructuredChapter>
         ): Boolean = size > capacity
     }
 
@@ -43,7 +43,7 @@ object EpubParagraphCache {
     }
 
     @Synchronized
-    fun get(bookUrl: String, chapterUrl: String, bucket: String): List<EpubParagraph>? =
+    fun get(bookUrl: String, chapterUrl: String, bucket: String): StructuredChapter? =
         map[key(bookUrl, chapterUrl, bucket)]
 
     @Synchronized
@@ -51,10 +51,11 @@ object EpubParagraphCache {
         bookUrl: String,
         chapterUrl: String,
         bucket: String,
-        paragraphs: List<EpubParagraph>
+        chapter: StructuredChapter
     ) {
-        if (paragraphs.isEmpty()) return
-        map[key(bookUrl, chapterUrl, bucket)] = paragraphs
+        // 「整章只有一张底图」的章节段落数为 0 但必须缓存，否则每次翻到都重读磁盘
+        if (chapter.paragraphs.isEmpty() && chapter.pageBackground == null) return
+        map[key(bookUrl, chapterUrl, bucket)] = chapter
     }
 
     @Synchronized

@@ -1,8 +1,13 @@
 package io.legado.app.ui.book.read.page
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
@@ -10,8 +15,12 @@ import io.legado.app.R
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.config.AppConfig
+import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
+import io.legado.app.model.localBook.epubcss.EpubBackgroundRepeat
+import io.legado.app.model.localBook.epubcss.EpubBackgroundSize
 import io.legado.app.model.localBook.epubcss.EpubFootnote
+import io.legado.app.model.localBook.epubcss.EpubSizeValue
 import io.legado.app.ui.association.OpenUrlConfirmActivity
 import io.legado.app.ui.book.read.page.delegate.PageDelegate
 import io.legado.app.ui.book.read.page.entities.TextLine
@@ -142,11 +151,78 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
          * - 出血图用负 y 画进页眉/状态栏，用超出逻辑高度的 y 画进页脚/导航栏。
          * 正文不会因为放开裁剪而画歪：它的坐标本来就落在版心内。 */
         canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
+        /* P4-7：页面背景（`body` 的背景色/背景图）画在**最底层**，且在画布平移之前
+         * —— 它要铺满整个渲染视图（含页眉页脚那一带），坐标系是视图坐标而不是正文坐标。 */
+        drawPageBackground(canvas)
         val topInset = ChapterProvider.contentTopInset
         if (topInset != 0) {
             canvas.translate(0f, topInset.toFloat())
         }
         drawPage(canvas)
+    }
+
+    /**
+     * 页面背景（P4-7）。
+     *
+     * 多看系制书的「制作说明 / 简介 / 卷首 / 整卷底色」全部表达在
+     * `body.someClass{background:…}` 上，而盒子层只服务段落 —— 不在这里补一笔，
+     * 那些页面就只剩几行光秃秃的黑字（真机表现）。
+     *
+     * 绘制顺序：先底色后底图（CSS 里 `background` 简写的 color 在图片之下）。
+     *
+     * 🔴 图片走 [ImageProvider.getImage]：它只查本地缓存、不做网络请求，首次未命中
+     * 会返回内置占位图。排版阶段 [TextChapterLayout.warmBackgroundImages] 已经预热过
+     * 页面背景（见那里的注释），所以正常路径下这里能拿到真图。
+     */
+    private fun drawPageBackground(canvas: Canvas) {
+        val bg = textPage.textChapter.pageBackground ?: return
+        if (!bg.isVisible) return
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        bg.color?.let { canvas.drawColor(it) }
+        val href = bg.background.imageHref
+        if (href.isNullOrBlank()) return
+        /* 书可能已经切走（ReadBook.book 变成另一本），此时不画 —— 画错书的底图
+         * 比不画更糟。 */
+        val book = ReadBook.book ?: return
+        val bitmap: Bitmap = runCatching {
+            ImageProvider.getImage(book, href, w.toInt(), h.toInt())
+        }.getOrNull() ?: return
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
+
+        val tile = when (bg.background.repeat) {
+            EpubBackgroundRepeat.NoRepeat -> Shader.TileMode.CLAMP
+            else -> Shader.TileMode.REPEAT
+        }
+        val shader = BitmapShader(bitmap, tile, tile)
+        val bw = bitmap.width.toFloat()
+        val bh = bitmap.height.toFloat()
+        val scale = when (val size = bg.background.size) {
+            // cover：短边撑满（会裁切）；contain：长边撑满（会留白）
+            is EpubBackgroundSize.Cover -> max(w / bw, h / bh)
+            is EpubBackgroundSize.Contain -> min(w / bw, h / bh)
+            is EpubBackgroundSize.Explicit -> {
+                val sw = (size.width as? EpubSizeValue.Px)?.value
+                val sh = (size.height as? EpubSizeValue.Px)?.value
+                when {
+                    sw != null && sw > 0f -> sw / bw
+                    sh != null && sh > 0f -> sh / bh
+                    else -> 1f
+                }
+            }
+
+            else -> 1f
+        }
+        val matrix = Matrix()
+        matrix.setScale(scale, scale)
+        val pos = bg.background.position
+        matrix.postTranslate((w - bw * scale) * pos.xPercent, (h - bh * scale) * pos.yPercent)
+        shader.setLocalMatrix(matrix)
+        paint.shader = shader
+        canvas.drawRect(RectF(0f, 0f, w, h), paint)
+        paint.shader = null
     }
 
     /**

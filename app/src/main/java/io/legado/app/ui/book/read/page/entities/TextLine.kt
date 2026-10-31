@@ -19,6 +19,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
+import io.legado.app.model.localBook.EpubFontStore
 import io.legado.app.model.localBook.epubcss.EpubBackgroundRepeat
 import io.legado.app.model.localBook.epubcss.EpubBackgroundSize
 import io.legado.app.model.localBook.epubcss.EpubBoxFrame
@@ -111,6 +112,17 @@ data class TextLine(
      * 造出来之后才知道自己是盒子的第几行。
      */
     var boxFrame: EpubBoxFrame? = null
+
+    /**
+     * 本行要用的内嵌字体文件路径（P4-7b）。
+     *
+     * null = 用阅读器设置的正文字体（绝大多数书）。
+     *
+     * 🔴 存路径而不是 `Typeface` 对象：`TextLine` 会随章节对象一起被重建、
+     * 也可能被 `@Keep` 的反射路径碰到，持有一个 native 对象既没好处也不安全。
+     * 绘制时经 `EpubFontStore.typefaceOf`（带 LRU）取，命中只是一次 Map 查询。
+     */
+    var fontPath: String? = null
 
     /**
      * 绕排障碍（P4-3）：浮动图片 / 首字下沉。
@@ -276,6 +288,9 @@ data class TextLine(
         }
         val paint = PaintPool.obtain()
         paint.set(textPaint)
+        /* P4-7b：内嵌字体。`set(textPaint)` 已经把全局 contentPaint 的字体拷进来了，
+         * 这里只在本行声明了字体时覆盖 —— 改的还是临时 paint，不污染全局。 */
+        fontPath?.let { EpubFontStore.typefaceOf(it) }?.let { paint.typeface = it }
         val letterSpacing = paint.letterSpacing * paint.textSize
         val letterSpacingHalf = letterSpacing * 0.5f
         if (extraLetterSpacing != 0f) {

@@ -8,6 +8,7 @@ import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParagraph
 import io.legado.app.model.localBook.epubcss.EpubParagraphBuilder
 import io.legado.app.model.localBook.epubcss.EpubStyleComputer
+import io.legado.app.model.localBook.epubcss.StructuredChapter
 import org.jsoup.Jsoup
 
 /**
@@ -42,7 +43,8 @@ import org.jsoup.Jsoup
 object SourceStructuredLoader {
 
     /**
-     * @return 段落列表；`null` 表示「这本书没有可用的原始 HTML」，调用方应降级成压平文本。
+     * @return 本章产物（段落 + 页面背景）；`null` 表示「这本书没有可用的原始 HTML」，
+     *   调用方应降级成压平文本。
      */
     fun build(
         book: Book,
@@ -52,7 +54,7 @@ object SourceStructuredLoader {
         defaultIndentEm: Float,
         defaultAlign: EpubParaAlign,
         layoutSource: EpubLayoutSource
-    ): List<EpubParagraph>? {
+    ): StructuredChapter? {
         val raw = BookHelp.getRawContent(book, chapter) ?: return null
         if (raw.isBlank()) return null
         return buildFromHtml(
@@ -83,7 +85,7 @@ object SourceStructuredLoader {
         defaultIndentEm: Float,
         defaultAlign: EpubParaAlign,
         layoutSource: EpubLayoutSource
-    ): List<EpubParagraph>? {
+    ): StructuredChapter? {
         if (raw.isBlank()) return null
         /* 书源 css 里的 `url(...)` 必须先绝对化：CSS 的相对地址基准是「样式表文件」，
          * 而书源 css 没有文件 —— 它只存在于数据库里。不处理的话
@@ -116,7 +118,9 @@ object SourceStructuredLoader {
                 defaultAlign = defaultAlign,
                 layoutSource = layoutSource
             )
-            builder.build(body, computer, baseHref).ifEmpty { null }
+            val paragraphs = builder.build(body, computer, baseHref)
+            if (paragraphs.isEmpty()) null
+            else StructuredChapter(paragraphs, builder.pageBackground)
         }.getOrNull()
     }
 

@@ -75,6 +75,38 @@ class EpubStyleComputer(
     }
 
     /**
+     * 收集本章可用的 `@font-face`（P4-7）：`族名（归一） → 字体文件在 zip 内的绝对路径`。
+     *
+     * 只取 `url(...)`：`local(...)` 是系统字体名，`Typeface` 无法按名字取（除非系统真装了
+     * 那款字体），`src: local("宋体")` 这种写法在 Android 上本来就该回退默认字体。
+     *
+     * 同一个族名声明多次时**先出现的赢** —— 与 CSS 一致（一个 @font-face 规则集里
+     * family 唯一，不同文件重复声明同一 family 时，浏览器也是后面覆盖前面；
+     * 这里取先出现的因为我们按 `head` → `body` 顺序扫，前面的通常是主样式表）。
+     */
+    fun collectFontFaces(root: Element, baseHref: String): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        fun eat(css: String) {
+            runCatching {
+                EpubCss.parseFontFaces(css).forEach { face ->
+                    val url = face.urls.firstOrNull() ?: return@forEach
+                    result.putIfAbsent(face.family, resolveHref(baseHref, url))
+                }
+            }
+        }
+        val doc = root.ownerDocument()
+        doc?.head()?.select("style")?.forEach { eat(it.data().ifBlank { it.html() }) }
+        doc?.head()?.select("link[href][rel~=stylesheet]")?.forEach { link ->
+            link.attr("href").trim().takeIf { it.isNotBlank() }?.let { eat(loadCss(baseHref, it)) }
+        }
+        root.select("style").forEach { eat(it.data().ifBlank { it.html() }) }
+        root.select("link[href][rel~=stylesheet]").forEach { link ->
+            link.attr("href").trim().takeIf { it.isNotBlank() }?.let { eat(loadCss(baseHref, it)) }
+        }
+        return result
+    }
+
+    /**
      * 一次性算出「元素 → 命中规则」表。
      *
      * 复杂度是 `O(规则数 × 文档节点数)`，比逐元素 match 快得多（一章 300 规则 × 2000 节点 = 60 万次
@@ -191,7 +223,13 @@ class EpubStyleComputer(
                 parent.underline,
             lineHeightPx = lineHeight,
             color = raw("color").toColorInt() ?: parent.color ?: baseTextColor,
-            backgroundColor = raw("background-color").toColorInt() ?: parent.backgroundColor,
+            /* 🔴 `background-color` **不继承**（CSS 规范如此），这里不能写 `?: parent.…`。
+             *
+             * P4-7 之前它是继承的，后果被 P4-1 的盒子层放大了：`body.volume-bg{#030706}`
+             * 会把深色底传给**每一个**段落，`EpubBox.of` 于是给每段都造一个可见盒子，
+             * 整章变成一片黑块上的黑字。以前没人发现，是因为盒子层刚接上时大家只看
+             * 「有没有底色」，没看「色从哪来」。 */
+            backgroundColor = raw("background-color").toColorInt(),
             background = backgroundValue(parent),
             opacity = raw("opacity").toOpacity() ?: parent.opacity,
             letterSpacingPx = raw("letter-spacing").toSpacingPx(fontSize) ?: parent.letterSpacingPx,

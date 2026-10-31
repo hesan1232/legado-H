@@ -9,6 +9,7 @@ import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParagraph
 import io.legado.app.model.localBook.epubcss.EpubParagraphCache
 import io.legado.app.model.localBook.epubcss.EpubStructuredContent
+import io.legado.app.model.localBook.epubcss.StructuredChapter
 
 /**
  * 结构化章节的「取」逻辑：先缓存、后生成、再回写（P2-3 的收口处）。
@@ -30,7 +31,7 @@ object StructuredContentLoader {
         defaultIndentEm: Float,
         defaultAlign: EpubParaAlign,
         layoutSource: EpubLayoutSource
-    ): List<EpubParagraph>? {
+    ): StructuredChapter? {
         /* 数据源门禁（P3-0b 从「必须是 EPUB」放宽）：
          * - EPUB：正文就在 zip 里，随时能算；
          * - 书源：只有 P3-0a 采到过 `.rh` 才有原料，没有就老实走压平路径。
@@ -54,11 +55,17 @@ object StructuredContentLoader {
             // ① 磁盘缓存命中（decode 对坏数据返回空列表 ⇒ 视为未命中，重新生成）
             BookHelp.getStructuredCache(book, chapter, bucket)?.let { raw ->
                 val decoded = EpubStructuredContent.decode(raw)
-                if (decoded.isNotEmpty()) {
+                /* 「有段落」**或**「有页面背景」都算命中。只判段落会把「整章只有一张
+                 * 底图」的章节判成未命中，每次翻到都重算一遍（解 zip + 跑 CSS 引擎）。 */
+                if (decoded.isNotEmpty() || decoded.pageBackground != null) {
                     EpubParagraphCache.put(book.bookUrl, chapter.url, bucket, decoded)
                     return decoded
                 }
             }
+            /* 🔴 空章**不能**在这里被当成「没解析出来」而降级：道诡异仙的「内容简介」
+             * 「第壹卷」整页只有一张 body 底图，正文是 `display:none` 的标题 ⇒ 段落数
+             * 恰好为 0。降级走压平路径会：① 丢掉页面背景；② 插一行阅读器章节标题，
+             * 正好压在底图上。只要「结构化通道成功返回」就该用它，空的也用。 */
 
             // ② 现算：EPUB 解 zip，书源读 `.rh`
             val built = if (book.isEpub) {
@@ -72,13 +79,15 @@ object StructuredContentLoader {
                     defaultIndentEm, defaultAlign, layoutSource
                 )
             } ?: return null
-            if (built.isEmpty()) return null
+            /* 只有「既没段落又没背景」才降级：空章 + 有底图是合法的（整页就是一张图），
+             * 降级会同时丢背景并插一行阅读器标题。 */
+            if (built.isEmpty() && built.pageBackground == null) return null
             EpubParagraphCache.put(book.bookUrl, chapter.url, bucket, built)
 
             // ③ 回写（失败不影响本次阅读）
             BookHelp.saveStructuredCache(
                 book, chapter, bucket,
-                EpubStructuredContent.encode(built, baseTextSizePx)
+                EpubStructuredContent.encodeChapter(built, baseTextSizePx)
             )
             built
         }.onFailure {

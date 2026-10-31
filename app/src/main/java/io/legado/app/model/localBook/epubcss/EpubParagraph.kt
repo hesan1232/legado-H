@@ -101,7 +101,47 @@ data class EpubParagraph(
      * 目前唯一的取值是脚注（`footnote:注释文字`，见 [EpubFootnote]）；
      * 书源的行内图点击（`@js:` 之类）走的是另一条通路，这里刻意不混。
      */
-    val imageClicks: List<String> = emptyList()
+    val imageClicks: List<String> = emptyList(),
+    /**
+     * 容器盒子（P4-7）：**祖先块级元素**的可见盒子，多个段落共享同一个实例。
+     *
+     * 典型场景是多看的制作说明页：
+     * ```
+     * div.zzsm { background:rgba(247,250,249,.8); border:1px solid; border-radius:28px; padding:1em }
+     *   ├── h2.zzsm1  制作说明
+     *   ├── p.zzsm1   道诡异仙
+     *   └── p.zzsm2   狐尾的笔·著 …
+     * ```
+     * 旧实现只把 `box` 挂在段落上，`<div>` 自己不是段落 ⇒ 整块底色、圆角边框**全丢**，
+     * 真机上只剩几行没有任何装饰的黑字。
+     *
+     * ## 与 [box] 的分工
+     *
+     * | | [box] | [containerBox] |
+     * |---|---|---|
+     * | 来源 | 本段自身的样式 | 最近一层有可见盒子的块级祖先 |
+     * | 行宽 | 收缩本段可用宽度 | 同样收缩（容器 padding 必须让出，否则文字压边） |
+     * | 绘制 | 本段所有行 | 容器涉及的所有段落的行，拼成一个大矩形 |
+     * | 边框/圆角 | 段自身首末行 | 容器首段首行 / 末段末行 |
+     *
+     * 两者都有时行宽按 [box] 算（更内层更具体），绘制按 [containerBox]
+     * （外层底色要铺满，内层若也有底色，那一层由 [box] 继续画在其上）。
+     */
+    val containerBox: EpubBox? = null,
+    /** 本段是不是 [containerBox] 覆盖的**第一段**（决定上边框与上圆角） */
+    val containerFirst: Boolean = false,
+    /** 本段是不是 [containerBox] 覆盖的**最后一段**（决定下边框与下圆角） */
+    val containerLast: Boolean = false,
+    /**
+     * 内嵌字体文件的本机绝对路径（P4-7）。
+     *
+     * 来自 `@font-face` + `font-family` 的字体回退匹配，文件在生成结构化数据时
+     * 已由 `EpubFontStore` 从 zip 解压到缓存目录 —— 这里存**路径**而不是族名，
+     * 是因为排版/绘制阶段拿不到 zip（也拿不到 CSS），只有落盘缓存里的字符串可信。
+     *
+     * null = 用阅读器设置的正文字体（绝大多数网络小说）。
+     */
+    val fontPath: String? = null
 ) {
 
     /** 本段被摘出来单独绘制的前置字符（目前只有首字下沉，按顺序拼接） */
@@ -131,9 +171,16 @@ data class EpubParagraph(
     /** 出血图（P2-7）：排版时越过页边距，按 [bleedEdges] 决定越哪几边 */
     val isBleed: Boolean get() = isImage && bleedEdges != 0
 
-    /** 必须独占一页的图（图集单元 / 全屏页 / 出血图） */
+    /**
+     * 必须独占一页的图（图集单元 / 全屏页）。
+     *
+     * 🔴 **不含出血图**（P4-7 修正）：出血只决定「画到屏幕边缘」，不决定「占掉整页」。
+     * 多看制书几乎每章开头都有一条 `div.logo{duokan-bleed:lefttopright}` 的窄装饰条，
+     * 把它算成独占页就会「排完一小条图就换页」。真正占满整页的出血大图不需要这条规则 ——
+     * 它的高度等于可用高度，下一段自然排不下。
+     */
     val needsOwnPage: Boolean
-        get() = isImage && (imageKind.needsOwnPage || isBleed)
+        get() = isImage && imageKind.needsOwnPage
 
     /** 图题/图注（跟随图片，不参与正文段距） */
     val isCaption: Boolean get() = role != EpubParaRole.BODY_TEXT
@@ -184,7 +231,12 @@ enum class EpubImageKind {
     /** `duokan-bleed`：出血图，越过页边距画到屏幕物理边缘 */
     BLEED;
 
-    /** 是否必须从新页开始（且之后也换页）—— 出血图与全屏页同属「版面被这一张图占掉」 */
+    /**
+     * 是否必须从新页开始（且之后也换页）。
+     *
+     * 🔴 `BLEED` 不在其中（P4-7）：出血只说明「越过页边距画到屏幕物理边缘」，
+     * 与「这一页被这张图占掉」是两件事。出血图后面紧接正文是正常版面。
+     */
     val needsOwnPage: Boolean
         get() = this == SINGLE || this == GALLERY_CELL || this == FULLSCREEN
 }

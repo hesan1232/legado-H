@@ -17,8 +17,10 @@ import io.legado.app.model.localBook.epubcss.EpubLayoutSource
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParagraph
 import io.legado.app.model.localBook.epubcss.EpubParagraphBuilder
+import io.legado.app.model.localBook.epubcss.EpubPageBackground
 import io.legado.app.model.localBook.epubcss.EpubPath
 import io.legado.app.model.localBook.epubcss.EpubStyleComputer
+import io.legado.app.model.localBook.epubcss.StructuredChapter
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.HtmlFormatter
 import io.legado.app.utils.encodeURI
@@ -103,7 +105,7 @@ class EpubFile(var book: Book) {
             defaultIndentEm: Float,
             defaultAlign: EpubParaAlign,
             layoutSource: EpubLayoutSource
-        ): List<EpubParagraph>? {
+        ): StructuredChapter? {
             return runCatching {
                 getEFile(book).buildStructuredContent(
                     chapter, baseTextSizePx, baseTextColor,
@@ -356,7 +358,7 @@ class EpubFile(var book: Book) {
         defaultIndentEm: Float,
         defaultAlign: EpubParaAlign,
         layoutSource: EpubLayoutSource
-    ): List<EpubParagraph>? {
+    ): StructuredChapter? {
         val contents = epubBookContents ?: return null
         val nextChapterFirstResourceHref = chapter.getVariable("nextUrl").substringBeforeLast("#")
         val currentChapterFirstResourceHref = chapter.url.substringBeforeLast("#")
@@ -366,6 +368,10 @@ class EpubFile(var book: Book) {
         val includeNextChapterResource = !endFragmentId.isNullOrBlank()
 
         val result = ArrayList<EpubParagraph>()
+        /* 章节级页面背景取**第一个 resource** 的 `<body>` 计算样式。
+         * 一章跨多个 xhtml 时（长章被切分），只有首个文件的 `<body>` 代表「这一章的
+         * 版面」；后面的文件背景各不相同，取哪一个都会让翻页时背景乱跳。 */
+        var pageBackground: EpubPageBackground? = null
         var findChapterFirstSource = false
         var stop = false
         for (res in contents) {
@@ -409,11 +415,15 @@ class EpubFile(var book: Book) {
                 body, res.href, baseTextSizePx, baseTextColor,
                 defaultIndentEm, defaultAlign, layoutSource
             )
-            if (flatHtml != null) verifyConservation(chapter, flatHtml, paragraphs, res.href)
-            result += paragraphs
+            if (flatHtml != null) verifyConservation(chapter, flatHtml, paragraphs.paragraphs, res.href)
+            if (pageBackground == null) pageBackground = paragraphs.pageBackground
+            result += paragraphs.paragraphs
         }
         hintVerticalWritingOnce()
-        return result.ifEmpty { null }
+        /* 🔴 不能 `ifEmpty { null }`：空章 + 有底图是合法章节（道诡异仙「第壹卷」整页
+         * 就一张底图，正文是 `display:none` 的隐藏标题）。返回 null 会让上层降级走
+         * 压平路径 —— 背景丢了，还会插一行阅读器标题压在底图上。 */
+        return StructuredChapter(result, pageBackground)
     }
 
     /**
@@ -476,7 +486,7 @@ class EpubFile(var book: Book) {
         defaultIndentEm: Float,
         defaultAlign: EpubParaAlign,
         layoutSource: EpubLayoutSource
-    ): List<EpubParagraph> {
+    ): StructuredChapter {
         body.select("script, title").remove()
         val rubyTag = Book.rubyTag
         if (book.getDelTag(rubyTag)) {
@@ -494,11 +504,17 @@ class EpubFile(var book: Book) {
             baseTextColor = baseTextColor,
             defaultIndentEm = defaultIndentEm,
             defaultAlign = defaultAlign,
-            layoutSource = layoutSource
+            layoutSource = layoutSource,
+            /* P4-7b：内嵌字体。表来自本章引用的样式表里的 `@font-face`；
+             * 落地器把 zip 里的 ttf 解到缓存目录（幂等，已有文件直接返回路径）。
+             * 拿不到就返回 null ⇒ 那一段用系统字体，与改造前一致。 */
+            fontFaces = computer.collectFontFaces(body, baseHref),
+            fontLoader = { href -> EpubFontStore.materialize(this, href) }
         )
         val paragraphs = builder.build(body, computer, baseHref)
         if (builder.verticalWriting) verticalWritingSeen = true
-        return paragraphs
+        // P4-7c：页面背景与段落平级带出（空章也必须有，见 [EpubParagraphBuilder.pageBackground]）
+        return StructuredChapter(paragraphs, builder.pageBackground)
     }
 
     /** 样式表缓存：一章里多本 css 会被多个元素重复命中，不缓存等于反复解压 zip */
@@ -540,6 +556,16 @@ class EpubFile(var book: Book) {
         val abHref = URLDecoder.decode(href, "UTF-8")
         return epubBook?.resources?.getByHref(abHref)?.inputStream
     }
+
+    /**
+     * 读 zip 内任意资源的原始字节（P4-7b：内嵌字体解压用）。
+     *
+     * 与 [getImage] 同一条寻址路径，但不做 `cover.jpeg` 特判 —— 字体不可能是封面。
+     */
+    fun readResourceBytes(href: String): ByteArray? = runCatching {
+        val path = URLDecoder.decode(href.substringBefore('#'), "UTF-8")
+        epubBook?.resources?.getByHref(path)?.data
+    }.getOrNull()
 
     private fun upBookCover(fastCheck: Boolean = false) {
         try {

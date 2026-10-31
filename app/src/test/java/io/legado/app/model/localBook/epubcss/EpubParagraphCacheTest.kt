@@ -20,8 +20,9 @@ class EpubParagraphCacheTest {
     private val chapter1 = "OEBPS/Text/ch1.xhtml"
     private val chapter2 = "OEBPS/Text/ch2.xhtml"
 
-    private fun paras(text: String) = listOf(
-        EpubParagraph(type = EpubParaType.BODY, text = text)
+    /** 缓存的值类型是 [StructuredChapter]（P4-7c），它实现 [List] 所以这些断言不用改 */
+    private fun paras(text: String) = StructuredChapter(
+        listOf(EpubParagraph(type = EpubParaType.BODY, text = text))
     )
 
     @Before
@@ -93,10 +94,19 @@ class EpubParagraphCacheTest {
 
     @Test
     fun emptyList_notCached() {
-        // 空列表是「这一章没有内容」的降级信号，缓存它等于把降级固化下来
-        EpubParagraphCache.put(book, chapter1, "a", emptyList())
+        /* 空列表是「这一章没有内容」的降级信号，缓存它等于把降级固化下来。
+         * 🔴 唯一例外：**空段但有页面背景**的章节必须缓存（P4-7c）——
+         * 那是「整页只有一张底图」的合法章节，不缓存会让每次翻到都重读磁盘。 */
+        EpubParagraphCache.put(book, chapter1, "a", StructuredChapter(emptyList()))
         assertEquals(0, EpubParagraphCache.size())
         assertNull(EpubParagraphCache.get(book, chapter1, "a"))
+
+        EpubParagraphCache.put(
+            book, chapter1, "b",
+            StructuredChapter(emptyList(), EpubPageBackground(color = 0xFFFFFFFF.toInt()))
+        )
+        assertEquals("空章 + 背景必须入缓存", 1, EpubParagraphCache.size())
+        assertNotNull(EpubParagraphCache.get(book, chapter1, "b"))
     }
 
     @Test

@@ -27,6 +27,7 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadBook
+import io.legado.app.model.localBook.EpubFontStore
 import io.legado.app.model.localBook.epubcss.EpubBox
 import io.legado.app.model.localBook.epubcss.EpubBoxFrame
 import io.legado.app.model.localBook.epubcss.EpubDuokanCompat
@@ -37,6 +38,7 @@ import io.legado.app.model.localBook.epubcss.EpubImageKind
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParaType
 import io.legado.app.model.localBook.epubcss.EpubParagraph
+import io.legado.app.model.localBook.epubcss.StructuredChapter
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
@@ -238,7 +240,7 @@ class TextChapterLayout(
     private fun resolveStructuredParagraphs(
         content: BookContent,
         displayTitle: String
-    ): List<EpubParagraph>? {
+    ): StructuredChapter? {
         /* P4-2：这里**不再**删重复标题。删还是留由 [getTextChapter] 按
          * 「书里有没有自己的标题」决定 —— 保留原文才能用作者写的标题样式。 */
         content.structured?.let { return it }
@@ -264,22 +266,32 @@ class TextChapterLayout(
     }
 
     /**
-     * 书本正文自带标题吗？（P4-2 标题归属判据）
+     * 书本正文自带标题吗？（P4-2 标题归属判据，P4-7 放宽）
      *
-     * 只看**第一个非图片非分隔线段**：它必须是 `h1`..`h6` 或普通块，
-     * 且文本与章节名一致（[isSameTitle] 的收紧判据）。
+     * 三个判据，任一成立就算「书的标题作数」，阅读器不再插自己的标题：
+     * 1. 第一个非图段是 `h1`..`h6` —— 这就是作者写的章节标题，直接听书的；
+     * 2. 第一个非图段是普通块，但文本与章节名一致（[isSameTitle]，含后缀匹配）；
+     * 3. 全章只有图片、没有任何文字 —— 封面页/纯插图页，插一行「Cover」只会破坏版面。
      *
-     * 注意这里**不删任何东西** —— 调用方拿到 true 时保留书里的标题、
-     * 跳过阅读器标题；拿到 false 时仍走老的 `dropDuplicatedTitle`。
+     * 🔴 第 1 条是 P4-7 新加的，也是真机上「所有章节都插了章节名」的直接原因：
+     * 多看制书的目录名几乎都带序号前缀（「第二章 番外：赵霜点」），而书内 `<h2>` 只写
+     * 「番外：赵霜点」。旧判据把它当「名字不同」⇒ 插一份阅读器标题 ⇒ 章首标题出现两遍。
+     * 只要第一段本身是标题元素，作者意图就没有歧义，不必再比名字。
+     *
+     * 注意这里**不删任何东西** —— 调用方拿到 true 时保留书里的标题、跳过阅读器标题；
+     * 拿到 false 时仍走老的 `dropDuplicatedTitle`。
      */
     private fun structuredOwnsTitle(
         paragraphs: List<EpubParagraph>,
         displayTitle: String
     ): Boolean {
+        // 纯插图章（封面 / 扉页）：没有正文可认领标题，**也不要插一行字进去**
+        if (paragraphs.all { it.text.isBlank() }) return true
         val first = paragraphs.firstOrNull {
             it.type != EpubParaType.IMAGE && it.type != EpubParaType.HR
         } ?: return false
-        if (first.type != EpubParaType.HEADING && first.type != EpubParaType.BODY) return false
+        if (first.type == EpubParaType.HEADING) return true
+        if (first.type != EpubParaType.BODY) return false
         return isSameTitle(first.text, displayTitle)
     }
 
@@ -325,6 +337,17 @@ class TextChapterLayout(
             val rest = t.substring(f.length)
             if (rest.all { !it.isLetterOrDigit() }) return true
         }
+        /* P4-7：**后缀**匹配 —— 目录名带章节序号/卷名前缀，书内标题只写后半截。
+         *
+         * 这是多看制书的标准写法，也是最容易漏的一种：
+         * - 目录「第二章 番外：赵霜点」 vs 书里 `<h2 class="neirong">番外：赵霜点</h2>`
+         * - 目录「第一部 小丑」       vs 书里 `<h1 class="volume-title">小丑</h1>`
+         * 旧判据只认「相同 / 一方以另一方开头」，这两种都判 false ⇒ 阅读器标题照插一份，
+         * 真机上就是「章首多了一行章节名，下面正文里还有一行书的标题」。
+         *
+         * 门槛 `f.length >= 4`：太短的后缀容易偶然命中（「上」「一」这类单字卷名），
+         * 宁可漏判去插标题，也不能把正文首段吃掉。 */
+        if (f.length >= 4 && t.endsWith(f)) return true
         return false
     }
 
@@ -339,6 +362,9 @@ class TextChapterLayout(
     ) {
         val contents = bookContent.textList
         val structuredParagraphs = resolveStructuredParagraphs(bookContent, displayTitle)
+        /* P4-7c：页面背景是**章节级**产物，直接取即可（不再挂在段落上）。
+         * 它不受 `dropDuplicatedTitle` 影响 —— 那一步只删段落，碰不到章节元信息。 */
+        textChapter.pageBackground = structuredParagraphs?.pageBackground
         val imageStyle = book.getImageStyle()
         val isSingleImageStyle = imageStyle.equals(Book.imgStyleSingle, true)
         LineBreakProbe.reset()
@@ -360,7 +386,12 @@ class TextChapterLayout(
         val effectiveParagraphs = when {
             structuredParagraphs == null -> null
             bookOwnsTitle -> structuredParagraphs
-            else -> dropDuplicatedTitle(structuredParagraphs, displayTitle)
+            /* 🔴 删标题只能删段落，**不能把章节级页面背景一起丢了** ——
+             * 背景来自 `<body>`，与标题无关。 */
+            else -> StructuredChapter(
+                dropDuplicatedTitle(structuredParagraphs, displayTitle),
+                structuredParagraphs.pageBackground
+            )
         }
 
         /* P4-2：`!bookOwnsTitle` —— 书里自带标题时不再画阅读器标题。
@@ -1360,6 +1391,23 @@ class TextChapterLayout(
          */
         box: EpubBox? = null,
         /**
+         * 盒子的上边框/上圆角是否画在本段（P4-7）。
+         *
+         * 段落自己的盒子恒为 true（本段就是盒子的全部）；
+         * 容器盒子只有**它覆盖的第一段**为 true —— 否则容器里每段都画一条上边框。
+         */
+        boxFirstLine: Boolean = true,
+        /** 盒子的下边框/下圆角是否画在本段（容器盒子只有末段为 true） */
+        boxLastLine: Boolean = true,
+        /**
+         * 本段的内嵌字体文件路径（P4-7b）。null = 系统字体。
+         *
+         * 只影响**绘制**，不参与断行：断行用 `textPaint` 的度量，而字体文件在排版时
+         * 还没加载（要在绘制线程上 `createFromFile`）。理论上换字体后每行能装的字数会变，
+         * 但多看制书用内嵌字体的都是标题/题记这类短句，不会因度量差异而溢出。
+         */
+        fontPath: String? = null,
+        /**
          * 绕排障碍（P4-3）：图片绕排 / 首字下沉。
          *
          * 非空时**前 N 行**的可用宽度要扣掉障碍宽度、起点右移（左浮动），
@@ -1450,6 +1498,7 @@ class TextChapterLayout(
         }
         specs.forEachIndexed { lineIndex, spec ->
             val textLine = TextLine(isTitle = isTitle)
+            if (fontPath != null) textLine.fontPath = fontPath
             prepareNextPageIfNeed(durY + textHeight)
             val lineText = spec.text
             val words = spec.words
@@ -1471,8 +1520,8 @@ class TextChapterLayout(
                     box = box,
                     left = boxLeft.toFloat(),
                     right = boxRight.toFloat(),
-                    firstLine = lineIndex == 0,
-                    lastLine = lineIndex == specs.lastIndex
+                    firstLine = boxFirstLine && lineIndex == 0,
+                    lastLine = boxLastLine && lineIndex == specs.lastIndex
                 )
             }
             /* P4-3：绕排障碍只在**首行**挂 —— 图形/大字跨 N 行，但绘制对象只有一套，
@@ -1587,12 +1636,24 @@ class TextChapterLayout(
      * 上限 8 张：一页最多也放不下更多底图，多出来的放弃预热（绘制时再补）。
      * 任何异常都咽掉：拿不到背景图只影响观感，不能拖垮整章排版。
      */
-    private suspend fun warmBackgroundImages(book: Book, paragraphs: List<EpubParagraph>) {
-        val hrefs = paragraphs.asSequence()
-            .mapNotNull { it.box?.background?.imageHref?.takeIf { h -> h.isNotBlank() } }
-            .distinct()
-            .take(8)
-            .toList()
+    private suspend fun warmBackgroundImages(
+        book: Book,
+        chapter: StructuredChapter
+    ) {
+        val paragraphs = chapter.paragraphs
+        val hrefs = sequence {
+            /* P4-7c：页面背景优先（它铺满整页，拿不到占位图最显眼）。
+             * 从**章节**上取而不是从段落上取 —— 空章（整页一张底图）没有段落可扫，
+             * 不预热就永远画成占位图。 */
+            chapter.pageBackground
+                ?.background?.imageHref
+                ?.takeIf { it.isNotBlank() }
+                ?.let { yield(it) }
+            yieldAll(
+                paragraphs.asSequence()
+                    .mapNotNull { it.box?.background?.imageHref?.takeIf { h -> h.isNotBlank() } }
+            )
+        }.distinct().take(8).toList()
         for (href in hrefs) {
             runCatching { ImageProvider.getImageSize(book, href, ReadBook.bookSource) }
         }
@@ -1600,10 +1661,11 @@ class TextChapterLayout(
 
     private suspend fun setTypeStructured(
         book: Book,
-        paragraphs: List<EpubParagraph>,
+        chapter: StructuredChapter,
         imageStyle: String?,
     ): Int {
-        warmBackgroundImages(book, paragraphs)
+        warmBackgroundImages(book, chapter)
+        val paragraphs = chapter.paragraphs
         var wordCount = 0
         paragraphs.forEachIndexed { index, para ->
             currentCoroutineContext().ensureActive()
@@ -1704,7 +1766,19 @@ class TextChapterLayout(
         val kindOwnsLayout = kind != EpubImageKind.PLAIN
         val singleStyle = !kindOwnsLayout && imageStyle.equals(Book.imgStyleSingle, true)
         val fullStyle = !kindOwnsLayout && imageStyle.equals(Book.imgStyleFull, true)
-        val ownPage = kind.needsOwnPage || bleed != 0 || singleStyle
+        /* 🔴 `duokan-bleed` **不在** `ownPage` 里（P4-7 修正）。
+         *
+         * 出血只说明「这张图要越过页边距画到屏幕边缘」，与「占掉整页」是两件事。
+         * 之前把 `bleed != 0` 并进独占页，后果正是真机上看到的：多看制书几乎每章开头
+         * 都有一条 `div.logo{duokan-bleed:lefttopright}` 的小装饰条，排完图就强制换页，
+         * 于是「图下面直接分页，可图本身才占屏幕五分之一」。
+         *
+         * 出血图之后**不换页**：正文紧跟着排。真正占满整页的出血图（卷首大图）
+         * 高度等于可用高度，`durY` 自然落到页底，下一段自己会换页 —— 不需要额外规则。
+         *
+         * 但**上出血**是例外：它的 y 被钉在屏幕顶端（`lineTop = -contentTopInset`），
+         * 若当前页已经有正文就会直接盖上去 ⇒ 必须从新页开始（见 `startsNewPage`）。 */
+        val ownPage = kind.needsOwnPage || singleStyle
 
         val bleedLeft = (bleed and EpubDuokanCompat.EDGE_LEFT) != 0
         val bleedRight = (bleed and EpubDuokanCompat.EDGE_RIGHT) != 0
@@ -1749,16 +1823,22 @@ class TextChapterLayout(
         }
 
         // ---- 分页 ----
-        if (ownPage && pendingTextPage.lines.isNotEmpty()) {
+        /* `startsNewPage`：必须从页顶开始的三种图 —— 独占页语义、阅读器「单图」、
+         * 以及**上出血**（y 被钉在屏幕顶端，页里已有内容就会盖上去）。 */
+        val startsNewPage = ownPage || bleedTop
+        if (startsNewPage && pendingTextPage.lines.isNotEmpty()) {
             prepareNextPageIfNeed()
-        } else if (!ownPage && durY + height > contentHeight) {
+        } else if (!startsNewPage && durY + height > contentHeight) {
             prepareNextPageIfNeed(durY + height)
         }
         if (!isIcon && para.spaceBeforeEm > 0f) {
             durY += contentPaintTextHeight * para.spaceBeforeEm
         }
-        // 单图竖直居中（仅当本页还空着，否则会盖住上面的正文）
-        if ((kind == EpubImageKind.SINGLE || kind == EpubImageKind.GALLERY_CELL || singleStyle) &&
+        /* 竖直居中（仅当本页还空着，否则会盖住上面的正文）。
+         * P4-7：全屏页（`duokan-page-fullscreen` / SVG 封面）也居中 ——
+         * 封面图的比例几乎不可能正好等于屏幕比例，不居中就会贴顶、下方一条大空白。 */
+        if ((kind == EpubImageKind.SINGLE || kind == EpubImageKind.GALLERY_CELL ||
+                kind == EpubImageKind.FULLSCREEN || singleStyle) &&
             pendingTextPage.lines.isEmpty() && height < contentHeight
         ) {
             durY = (contentHeight - height) / 2f
@@ -1797,14 +1877,25 @@ class TextChapterLayout(
          * 图集单元和整页底图就靠它。盒子横向按 margin 内缩，
          * **纵向不吃 padding**：图片段的可用高度是排版时按图片尺寸算出来的，
          * 这里再加 padding 会把图挤出页面（要加就得回到上面的尺寸决策里重算，
-         * 那是另一片的活）。 */
-        para.box?.let { b ->
+         * 那是另一片的活）。
+         *
+         * P4-7c：**优先画容器盒子**。`<div class="duokan-image-gallery-cell">` 自带
+         * `border:1px solid`，而 cell 的第一项就是 `<img>` —— builder 把容器盒下放到了
+         * 图段与图题段上。以前这里只认 `para.box`（段自己的盒），结果图没框、
+         * 下面的图题却画着左右和下边框，视觉上是一个「上面开口的框」套在图题上，
+         * 图被甩在框外 —— 这就是「画廊渲染的不对」。
+         * 取 `containerBox ?: box`：两者同时存在时容器在外层，画它才连得起来。 */
+        val imageBox = para.containerBox ?: para.box
+        val imageBoxIsContainer = para.containerBox != null
+        imageBox?.let { b ->
             textLine.boxFrame = EpubBoxFrame(
                 box = b,
                 left = absStartXf + b.margin.leftPx,
                 right = absStartXf + visibleWidth.toFloat() - b.margin.rightPx,
-                firstLine = true,
-                lastLine = true
+                /* 容器盒跨多段时，上边框只画在第一段、下边框只在末段 ——
+                 * 图题/图注那几段各自会按自己的 first/last 接着画，合起来才是一个整框。 */
+                firstLine = if (imageBoxIsContainer) para.containerFirst else true,
+                lastLine = if (imageBoxIsContainer) para.containerLast else true
             )
         }
         textLine.addColumn(
@@ -1845,17 +1936,27 @@ class TextChapterLayout(
         imageStyle: String?,
     ) {
         val scale = para.sizeScale
+        /* P4-7b：内嵌字体必须在**排版阶段**就装到 paint 上，不能只在绘制时换。
+         * 断行是按 `textPaint` 的字符 advance 算的 —— 用系统字体量宽、用艺术字体画，
+         * 标题会溢出或压字。`EpubFontStore.typefaceOf` 带 LRU，同一字体只加载一次。 */
+        val typeface = para.fontPath?.let { EpubFontStore.typefaceOf(it) }
         val paint: TextPaint
         val textHeight: Float
         val fontMetrics: Paint.FontMetrics
-        if (kotlin.math.abs(scale - 1f) <= 0.01f) {
+        if (kotlin.math.abs(scale - 1f) <= 0.01f && typeface == null) {
             paint = contentPaint
             textHeight = contentPaintTextHeight
             fontMetrics = contentPaintFontMetrics
         } else {
             /* 拷贝而非改全局：`contentPaint` 是所有章节共用的同一个对象，
-             * 就地改 textSize 会让后续章节/页眉页脚一起变大。 */
-            paint = TextPaint(contentPaint).also { it.textSize = contentPaint.textSize * scale }
+             * 就地改 textSize/typeface 会让后续章节/页眉页脚一起变。 */
+            paint = TextPaint(contentPaint)
+            if (kotlin.math.abs(scale - 1f) > 0.01f) {
+                paint.textSize = contentPaint.textSize * scale
+            }
+            if (typeface != null) {
+                paint.typeface = typeface
+            }
             fontMetrics = paint.fontMetrics
             textHeight = fontMetrics.descent - fontMetrics.ascent + fontMetrics.leading
         }
@@ -1909,7 +2010,17 @@ class TextChapterLayout(
              * 不传会让断行器把正文首字当缩进簇吃掉。 */
             indentChars = indentCharsOf(para),
             // P4-2：盒子（背景/边框/内边距）—— 有值就收缩行宽并在绘制层落笔
-            box = para.box,
+            /* P4-7：容器盒子优先。容器（`div.zzsm` 这类）的 padding/border 必须参与
+             * 行宽，否则文字会压到容器边框上；容器自己也负责背景与边框的绘制。
+             * 段落自身 box 与容器 box 同时存在时取容器 —— 那种嵌套（段落有底色、
+             * 容器也有底色）在 EPUB 里极少，且画两层要改绘制层，不值当。 */
+            box = para.containerBox ?: para.box,
+            /* 上下边框/圆角画在哪一段：容器覆盖的**首段/末段**，不是每段的首末行。
+             * 否则 `div.zzsm` 里 8 个段落会长出 8 组上下边框，看起来像表格。 */
+            boxFirstLine = para.containerBox == null || para.containerFirst,
+            boxLastLine = para.containerBox == null || para.containerLast,
+            // P4-7b：内嵌字体（绘制时按同一路径取 Typeface）
+            fontPath = para.fontPath,
             // P4-3：绕排障碍（浮动图 / 首字下沉）—— 有值就逐行变宽度
             floats = para.floats,
         )

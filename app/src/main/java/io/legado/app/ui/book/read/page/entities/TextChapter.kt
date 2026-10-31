@@ -33,6 +33,17 @@ data class TextChapter(
     private val textPages = arrayListOf<TextPage>()
     val pages: List<TextPage> get() = textPages
 
+    /**
+     * 本章的页面背景（P4-7，来自 `body` 的 background）。
+     *
+     * 不做成构造参数：`TextChapter` 有十几个构造点（绑定章节、模拟翻页、目录跳转…），
+     * 加一个只有画布关心的字段会把它们全改一遍。排版时由 [TextChapterLayout] 赋值，
+     * 绘制时 [io.legado.app.ui.book.read.page.ContentTextView] 读一次。
+     *
+     * null = 这一章没有页面背景（绝大多数正文章），绘制层直接短路。
+     */
+    var pageBackground: io.legado.app.model.localBook.epubcss.EpubPageBackground? = null
+
     private var layout: TextChapterLayout? = null
 
     val layoutChannel get() = layout!!.channel

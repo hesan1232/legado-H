@@ -87,6 +87,10 @@ class ChapterListFragment : VMBaseFragment<TocViewModel>(R.layout.fragment_chapt
             binding.tvCurrentChapterInfo.text =
                 "${book.durChapterTitle}(${book.durChapterIndex + 1}/${book.simulatedTotalChapterNum()})"
             initCacheFileNames(book)
+            /* P4-7c：老书（目录在本功能上线前解析的）补一次层级。
+             * 内部自带判重：绝大多数情况第一行就 return，只有「本地书 + 从没查过」
+             * 才会真去重解析一次。补完会通过回调刷新列表。 */
+            viewModel.upgradeTocLevelIfNeeded(book)
         }
     }
 
