@@ -78,7 +78,16 @@ class EpubParagraphBuilder(
         /** P2-7：本块（含祖先块）声明的出血边，图片块继承它 */
         val bleedEdges: Int = 0,
         /** P4-3：本块若命中 `::first-letter` / `duokan-drop-caps-style`，这里是首字下沉参数 */
-        val dropCap: DropCapSpec? = null
+        val dropCap: DropCapSpec? = null,
+        /**
+         * P4-9：本块声明的 `width` 百分比（0 = 没写）。
+         *
+         * 宽度是**相对父块**的，而图片常常只写 `width:100%` 靠父容器收口：
+         * 凡人修仙传制作说明页是 `div.intor{width:35%}` 包 `img.intor{width:100%}`
+         * —— 只认图片自身的 100%，那张封面缩略图会被撑满整个版心
+         * （真机反馈「制作说明页面的封面图片大小不对」）。
+         */
+        val widthPercent: Float = 0f
     )
 
     /**
@@ -358,7 +367,8 @@ class EpubParagraphBuilder(
                         style = style,
                         type = EpubParaType.BODY,
                         level = 0,
-                        className = element.className().ifBlank { null }
+                        className = element.className().ifBlank { null },
+                        widthPercent = EpubDuokanCompat.widthPercentOf(style)
                     )
                 )
                 walkTable(element, style)
@@ -453,7 +463,8 @@ class EpubParagraphBuilder(
                     /* P4-3：首字下沉只认「本块自己被选中」的规则，
                      * 不从父块继承 —— `body::first-letter` 这种写法在 EPUB 里不存在，
                      * 而继承会让整本书每一段都长一个大字。 */
-                    dropCap = dropCapOf(element, style)
+                    dropCap = dropCapOf(element, style),
+                    widthPercent = EpubDuokanCompat.widthPercentOf(style)
                 )
             )
         }
@@ -527,8 +538,13 @@ class EpubParagraphBuilder(
      *
      * 1. 区间内**只要有段落已经被更内层的容器认领**，就整块放弃 ——
      *    逐段认领会让「外层盒子的首段」落在内层盒子的中间，上圆角画在半腰上；
-     * 2. 只认领「自己没有段落盒子」的段落：`p.zzsm1` 若自己写了底色，
-     *    它自己的 `box` 更具体，不该被容器盖掉（排版层仍然会为它算行宽）；
+     * 2. 只认领「自己没有**可见**段落盒子」的段落（P4-9 修正口径）：
+     *    `p.zzsm1` 若自己写了底色/边框，它自己的 `box` 更具体，不该被容器盖掉。
+     *    🔴 判据必须是 [EpubBox.isVisible] 而不是 `box != null`：
+     *    绝大多数段落的 `box` 只是 padding/margin（`EpubBox.of` 为「影响排版」而保留，
+     *    `isVisible=false`）。诡秘之主的制作说明页就是 `div.box`（深灰圆角卡片）里
+     *    的 `h1.box-title` / `p.box-txt` 各自只有 padding —— 按 `!= null` 跳过，
+     *    整张卡片的背景只在 `<hr>` 那一段画了一条，真机上就是「背景怪、文字色看不清」。
      * 3. 首段补上容器 `margin-top + padding-top`、末段补 `margin-bottom + padding-bottom`
      *    折算的段距 —— 否则文字紧贴容器边框（`.zzsm{padding:1em}` 白写了）。
      *
@@ -540,10 +556,10 @@ class EpubParagraphBuilder(
         for (i in start until end) {
             if (result[i].containerBox != null) return
         }
-        // 规则 2
+        // 规则 2（P4-9：只有自己真的画了东西才让位给段落盒）
         for (i in start until end) {
             val para = result[i]
-            if (para.box != null) continue
+            if (para.box?.isVisible == true) continue
             result[i] = para.copy(
                 containerBox = box,
                 containerFirst = i == start,
@@ -827,7 +843,10 @@ class EpubParagraphBuilder(
             imageSrc = src,
             imageKind = kind,
             bleedEdges = bleedEdges,
-            widthPercent = EpubDuokanCompat.widthPercentOf(style),
+            /* P4-9：宽度按「祖先链累乘」—— 图片只写 `width:100%` 时真正的收口在父容器上。
+             * 0 仍然保留「作者没指定」的语义（交给排版层按图片样式定），
+             * 只有祖先真的收窄过才用祖先的比例。 */
+            widthPercent = imageWidthPercent(style),
             className = element.className().ifBlank { null },
             /* P4-1：图片容器也可能有底色（`.duokan-image-gallery{background:#f5f5f5}`），
              * 图集和整页底图就靠它。盒子画在这个图片段的整行范围上。 */
@@ -836,6 +855,27 @@ class EpubParagraphBuilder(
              * 独立图片段（没有相邻文字），点击动作同样要带上。 */
             imageClicks = if (footnote == null) emptyList() else listOf(EpubFootnote.clickOf(footnote))
         )
+    }
+
+    /**
+     * P4-9：图片的最终宽度百分比 = 自身 `width` × 祖先链上所有 `width` 百分比。
+     *
+     * CSS 的百分比宽度是**相对父块**的：`div.intor{width:35%}` 里的 `img{width:100%}`
+     * 实际占版心 35%。只看图片自身会把缩略图撑满版心。
+     *
+     * @return 0 = 作者没指定任何宽度（仍交排版层按图片样式决定）
+     */
+    private fun imageWidthPercent(style: EpubComputedStyle): Float {
+        var chain = 1f
+        for (ctx in stack) {
+            if (ctx.widthPercent > 0f) chain *= ctx.widthPercent / 100f
+        }
+        val own = EpubDuokanCompat.widthPercentOf(style)
+        return when {
+            own > 0f -> (own * chain).coerceIn(1f, 100f)
+            chain < 1f -> (chain * 100f).coerceIn(1f, 100f)
+            else -> 0f
+        }
     }
 
     /**

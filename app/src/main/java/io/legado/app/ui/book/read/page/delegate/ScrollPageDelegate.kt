@@ -163,7 +163,8 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
         if (!isTextStyle && visiblePage.hasImageOrEmpty()) {
             return -visibleHeight
         }
-        val lastLineTop = visiblePage.lines.last().lineTop.toInt()
+        // P4-9：空页没有行（`hasImageOrEmpty` 只在非 text 样式下短路）
+        val lastLineTop = visiblePage.lines.lastOrNull()?.lineTop?.toInt() ?: return -visibleHeight
         val offset = lastLineTop - ChapterProvider.paddingTop
         return -offset
     }
@@ -179,7 +180,9 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
         if (!isTextStyle && visiblePage.hasImageOrEmpty()) {
             return visibleHeight
         }
-        val firstLineBottom = visiblePage.lines.first().lineBottom.toInt()
+        // P4-9：同上，空页守卫
+        val firstLineBottom = visiblePage.lines.firstOrNull()?.lineBottom?.toInt()
+            ?: return visibleHeight
         val offset = visibleHeight - (firstLineBottom - ChapterProvider.paddingTop)
         return offset
     }

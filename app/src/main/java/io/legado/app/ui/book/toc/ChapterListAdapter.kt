@@ -35,6 +35,60 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
     private val displayTitleMap = ConcurrentHashMap<String, String>()
     private val handler = Handler(Looper.getMainLooper())
 
+    /* ---- P4-9：多级目录折叠 ----
+     *
+     * 层级只存在 `variable[tocLevel]` 里，列表本身是扁平的（正文要顺序翻页），
+     * 所以「折叠」= **从显示列表里过滤掉**某个父节点之后所有层级更深的连续项，
+     * 而不是真的树形数据结构。
+     *
+     * 🔴 状态按 `BookChapter.index` 记而不是列表下标：过滤之后下标会变，
+     * 用下标会在展开兄弟节点时错折叠到别人身上。
+     *
+     * 只存内存（adapter 字段）：折叠是「看目录时的临时视图状态」，
+     * 落库要为它加列 + 迁移，不值当。 */
+    private var allItems: List<BookChapter> = emptyList()
+    /** 哪些节点有子项（key = `BookChapter.index`），决定画不画展开箭头 */
+    private val childFlags = hashMapOf<Int, Boolean>()
+    private val collapsed = hashSetOf<Int>()
+
+    /**
+     * 装载目录。
+     *
+     * @param collapsible false = 搜索模式：搜索结果本来就是跨层级的散点，
+     * 再按层级过滤会把「搜到了但恰好在被折叠的卷里」的项藏掉。
+     */
+    fun setAllItems(list: List<BookChapter>, collapsible: Boolean) {
+        allItems = if (collapsible) list else emptyList()
+        childFlags.clear()
+        if (collapsible) {
+            for (i in 0 until list.lastIndex) {
+                val level = BookChapter.tocLevelOf(list[i])
+                val nextLevel = BookChapter.tocLevelOf(list[i + 1])
+                if (nextLevel > level) childFlags[list[i].index] = true
+            }
+        }
+        setItems(if (collapsible) applyCollapse(list) else list)
+    }
+
+    /** 折叠过滤：跳过所有处于「已折叠父节点」子树里的项（层级更深即属于其子树） */
+    private fun applyCollapse(list: List<BookChapter>): List<BookChapter> {
+        if (collapsed.isEmpty() || list.isEmpty()) return list
+        val out = ArrayList<BookChapter>(list.size)
+        var skipDeeperThan = -1
+        for (item in list) {
+            val level = BookChapter.tocLevelOf(item)
+            if (level > skipDeeperThan) continue
+            skipDeeperThan = if (collapsed.contains(item.index)) level else -1
+            out.add(item)
+        }
+        return out
+    }
+
+    private fun toggleCollapse(index: Int) {
+        if (!collapsed.add(index)) collapsed.remove(index)
+        setItems(applyCollapse(allItems))
+    }
+
     override val diffItemCallback: DiffUtil.ItemCallback<BookChapter>
         get() = object : DiffUtil.ItemCallback<BookChapter>() {
 
@@ -116,6 +170,12 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
         return displayTitleMap[chapter.title] ?: chapter.title
     }
 
+    /** P4-9：带折叠箭头的标题。无子项的原样返回，避免每行都做一次字符串拼接判断 */
+    private fun getDisplayTitleWithArrow(chapter: BookChapter): String {
+        if (childFlags[chapter.index] != true) return getDisplayTitle(chapter)
+        return (if (collapsed.contains(chapter.index)) "▸ " else "▾ ") + getDisplayTitle(chapter)
+    }
+
     override fun getViewBinding(parent: ViewGroup): ItemChapterListBinding {
         return ItemChapterListBinding.inflate(inflater, parent, false)
     }
@@ -137,7 +197,7 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
                 } else {
                     tvChapterName.setTextColor(context.getCompatColor(R.color.primaryText))
                 }
-                tvChapterName.text = getDisplayTitle(item)
+                tvChapterName.text = getDisplayTitleWithArrow(item)
                 /* 多级目录缩进（P3-0c）。层级存在 `variable["tocLevel"]` 里，
                  * 0 = 顶层。基线 padding 存在 view 的 tag 上 —— 这里会被 RecyclerView
                  * 反复调用，用 adapter 级变量会把上一个 holder 的缩进带过来。 */
@@ -188,7 +248,7 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
 
                 upHasCache(binding, isDur, cached)
             } else {
-                tvChapterName.text = getDisplayTitle(item)
+                tvChapterName.text = getDisplayTitleWithArrow(item)
                 upHasCache(binding, isDur, cached)
             }
         }
@@ -196,8 +256,14 @@ class ChapterListAdapter(context: Context, val callback: Callback) :
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemChapterListBinding) {
         holder.itemView.setOnClickListener {
-            getItem(holder.layoutPosition)?.let {
-                callback.openChapter(it)
+            getItem(holder.layoutPosition)?.let { item ->
+                /* P4-9：有子项的节点先当开关用（展开/收起），叶子节点才是「打开章节」。
+                 * 卷节点本身通常只有一行标题，点开没有阅读价值 —— 多看也是点卷名折叠。 */
+                if (childFlags[item.index] == true) {
+                    toggleCollapse(item.index)
+                } else {
+                    callback.openChapter(item)
+                }
             }
         }
         holder.itemView.setOnLongClickListener {

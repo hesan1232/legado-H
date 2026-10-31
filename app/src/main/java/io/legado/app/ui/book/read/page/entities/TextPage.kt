@@ -50,7 +50,10 @@ data class TextPage(
     val lines: List<TextLine> get() = textLines
     val lineSize: Int get() = textLines.size
     val charSize: Int get() = text.length.coerceAtLeast(1)
-    val chapterPosition: Int get() = textLines.first().chapterPosition
+    /* P4-9：空页（0 段落 + 只有页面背景的章，如道诡异仙「第壹卷」）没有任何行，
+     * 所有 `first()` / `last()` 都是 `NoSuchElementException`。这里统一用 `firstOrNull`
+     * 取「没有行就是 0 号位」，而不是让调用方各自判空——调用点太多，漏一处就是崩溃。 */
+    val chapterPosition: Int get() = textLines.firstOrNull()?.chapterPosition ?: 0
     val searchResult = hashSetOf<TextBaseColumn>()
     var isMsgPage: Boolean = false
     var canvasRecorder = CanvasRecorderFactory.create(true)
@@ -71,6 +74,7 @@ data class TextPage(
         get() {
             val paragraphs = arrayListOf<TextParagraph>()
             val lines = textLines.filter { it.paragraphNum > 0 }
+            if (lines.isEmpty()) return arrayListOf()
             val offset = lines.first().paragraphNum - 1
             lines.forEach { line ->
                 if (paragraphs.lastIndex < line.paragraphNum - offset - 1) {
@@ -87,6 +91,7 @@ data class TextPage(
     }
 
     fun getLine(index: Int): TextLine {
+        if (textLines.isEmpty()) return TextLine()
         return textLines.getOrElse(index) {
             textLines.last()
         }
@@ -292,7 +297,10 @@ data class TextPage(
      * @return
      */
     fun containPos(chapterPos: Int): Boolean {
-        val line = lines.first()
+        /* P4-9：空页没有任何行 ⇒ 不可能包含任何位置。真机崩溃栈就是这里：
+         * `lines.first()` 在 0 行页上抛 `NoSuchElementException`
+         * （道诡异仙翻到「第壹卷」之前那页）。 */
+        val line = lines.firstOrNull() ?: return false
         val startPos = line.chapterPosition
         val endPos = startPos + charSize
         return chapterPos in startPos..<endPos

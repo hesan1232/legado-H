@@ -135,7 +135,9 @@ class ChapterListFragment : VMBaseFragment<TocViewModel>(R.layout.fragment_chapt
                     else -> appDb.bookChapterDao.search(viewModel.bookUrl, searchKey, 0, end)
                 }
             }.let {
-                adapter.setItems(it)
+                /* P4-9：折叠只在「完整目录」模式下生效 —— 搜索结果是跨层级的散点，
+                 * 再套一层折叠过滤会把搜到的项藏掉。 */
+                adapter.setAllItems(it, searchKey.isNullOrBlank())
             }
         }
     }

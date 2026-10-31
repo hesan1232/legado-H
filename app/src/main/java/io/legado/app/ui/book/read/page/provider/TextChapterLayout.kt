@@ -1434,19 +1434,28 @@ class TextChapterLayout(
          */
         boxExtendTopPx: Float = 0f,
         boxExtendBottomPx: Float = 0f,
+        /**
+         * P4-9：段落**自身**盒子的水平内边距（容器盒子接管绘制之后再叠加）。
+         *
+         * 容器盒子优先画（[box] 传的是容器），但文字原本还要再让出自己那点 padding ——
+         * 诡秘之主制作说明页 `div.box`（卡片）里的 `p.box-note{padding:1.5px 10px}`
+         * 就是如此：只有卡片内缩，注释文字会贴上卡片边框。
+         */
+        extraInsetLeftPx: Float = 0f,
+        extraInsetRightPx: Float = 0f,
     ) {
         /* 盒子几何：左侧内缩 = margin + 边框 + padding，右侧同理。
          * 与 [EpubBox.hasGeometry] 同一个口径，垂直方向不在这里处理（已折进段距）。 */
-        val insetLeft = if (box != null) {
+        val insetLeft = (if (box != null) {
             (box.margin.leftPx + box.padding.leftPx + box.border.widthPx).toInt()
         } else {
             0
-        }
-        val insetRight = if (box != null) {
+        }) + extraInsetLeftPx.toInt()
+        val insetRight = (if (box != null) {
             (box.margin.rightPx + box.padding.rightPx + box.border.widthPx).toInt()
         } else {
             0
-        }
+        }) + extraInsetRightPx.toInt()
         /* 盒子占满版心扣掉 margin 的那块；文字再往里让出边框 + padding */
         val boxLeft = absStartX + (if (box != null) box.margin.leftPx.toInt() else 0)
         val boxRight = absStartX + visibleWidth - (if (box != null) box.margin.rightPx.toInt() else 0)
@@ -2083,6 +2092,13 @@ class TextChapterLayout(
                 marginPx = boxForExtend?.margin?.bottomPx ?: 0f,
                 fontPx = paint.textSize
             ),
+            // P4-9：容器接管绘制后，段落自己的 padding 仍要吃掉行宽
+            extraInsetLeftPx = if (para.containerBox != null) {
+                para.box?.padding?.leftPx ?: 0f
+            } else 0f,
+            extraInsetRightPx = if (para.containerBox != null) {
+                para.box?.padding?.rightPx ?: 0f
+            } else 0f,
         )
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm

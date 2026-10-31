@@ -988,6 +988,46 @@ decode 按 `fields.size > 16` 容错）。老缓存 decode 成功但缺字段 �
 - 画廊（GALLERY_CELL）：解析层 70 段/23 cell 结构正确，边框已随容器帧绘制；网格布局不在本批
 - 修复 ⑥ 之后首次打开目录会重解析一次（1474 章，秒级）
 
+### 33. `P4-9` — 空页崩溃收尾 + 图片宽度继承 + 容器盒口径修正 + 目录折叠
+
+**触发**：用户装 P4-8 包后真机回归四条 + 一条补充：
+① 道诡异仙翻到「第壹卷」之前仍崩（`containPos`）；② 凡人/全职的**制作说明页封面图大小不对**；
+③ 二级目录有了但**不能折叠**，且凡人「第一卷」单独开了一页不对；
+④ 诡秘「序列途径 / 小丑」页文字竖排 + 序列途径分条 + 白底；⑤ 版权信息/制作说明**样式怪**。
+
+**探针**：新增 `MultiBookDiagnostic`（四本书跑解析链，产物 `build/tmp/multi_probe.txt`）。
+关键证据：
+
+| 观察 | 证据 | 结论 |
+|---|---|---|
+| 制作说明页封面图 `widthPct=100` | 凡人 `div.intor{width:35%}` 包 `img.intor{width:100%}` | 图片宽度只看自身，父容器收口被忽略 |
+| 诡秘制作说明页只有 `<hr>` 那段有容器盒 | `div.box`（深灰圆角卡片）里的 `h1.box-title`/`p.box-txt`/`p.box-note` 各自只有 padding，`EpubBox.of` 为排版保留了它们 | `applyContainerBox` 规则 2 用 `box != null` 跳过 ⇒ 卡片背景只画了一条 |
+| 凡人 `p.cr` 的 `border-left:5px` 完全丢失 | 探针 `border=null/0.0 visible=false` | 单边边框不支持（本批未做，记入已知取舍） |
+
+**改动**
+
+| 症状 | 根因 | 修法 |
+|---|---|---|
+| ① 崩溃 | `TextPage.containPos` 的 `lines.first()`；同款风险点还有 `chapterPosition` / `paragraphsInternal` / `getLine` / `ScrollPageDelegate` | 统一改 `firstOrNull`/`lastOrNull`（空页 = 不含任何位置、0 号位） |
+| ② 图片尺寸 | `widthPercentOf` 只看图片自身 `width` | `BlockCtx` 增加 `widthPercent`，`addImage` 按**祖先链累乘**（`imageWidthPercent`）；0 仍保留「作者没指定」语义 |
+| ⑤ 样式怪 | 容器盒被段落的「不可见盒子」挤掉 | 规则 2 判据改 `para.box?.isVisible == true`；排版层新增 `extraInsetLeft/RightPx`，容器接管绘制后段落自己的 padding 仍吃行宽 |
+| ③ 折叠 | 层级只是缩进，没有折叠交互 | `ChapterListAdapter`：`allItems` + `childFlags` + `collapsed`（按 `index` 记，不用下标），父节点点击 = 展开/收起，标题带 ▸/▾；搜索模式不过滤 |
+
+**折叠的实现口径**：列表本身是扁平的（正文要顺序翻页），折叠 = 从显示列表里
+滤掉「层级比已折叠父节点更深」的连续项，不是真的树。状态只在内存（adapter 字段）——
+为它加列 + Room 迁移不值当。
+
+**单测**：361 全绿（新增 `MultiBookDiagnostic`）。
+
+**已知取舍 / 待办**
+- 单边边框（`border-left`）仍不画，凡人 `p.cr` 的引用竖线缺失
+- `duokan-footnote-content` 的正文仍渲染在页面上（多看是隐藏、点小喇叭才弹）；
+  跳过它会破坏 P4-5 的守恒对账（压平路径没跳），需要先定压平侧口径
+- 竖排（`writing-mode: vertical-*`）仍未实现，只 toast 一次；诡秘那两页的 HTML
+  **没有** writing-mode，用户说的「竖着」待确认具体表现
+- 卷节点（凡人「第一卷」）单独成一页：书里它就是一个独立 xhtml（logo 图 + 卷名 div），
+  与多看一致；是否要在目录里隐藏卷节点待用户定
+
 ## 构建与签名
 
 ```bash
