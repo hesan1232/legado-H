@@ -1870,6 +1870,115 @@ export JAVA_HOME="C:\\Program Files\\Java\\jdk-17"                # 默认指 jd
 - keystore：本机自签 RSA2048/100 年，`keystore/legado-local.jks` 已 gitignore
 - 验证三件套：`apksigner verify`（V3 通过）+ dexdump 断言补丁符号 + 全量书源回归 `_run_all_regress.py`
 
+### 49. `P4-22` — 半透明卡片「逐行亮线 / 右边框断开」（真机：诡秘「愚者途径」）
+
+**现场**（用户截图 `screenshot_20261101_173924_io.legado.app.release.jpg` vs 多看
+`screenshot_20261101_174207_com.duokan.readesxiaolan.jpg`）：
+多看是一整块连续浅色卡片 + 淡青边框；legado 是**每行一条白线、右边框逐行断开**。
+
+**根因是两个叠在一起，缺一不可：**
+
+1. `BoxSeam.overlapPx` 对**半透明底色一律不给叠缝**（怕画两遍成深带）。但
+   `.intro-box` 是 `rgba(255,255,255,0.8)` + `border:1px solid aqua`，缝里透出的是
+   **深色页面背景图** ⇒ 一道亮线，比深带更扎眼。
+   → 新增 `hasBorder` 入参：**有边框的盒子一律吃 `OVERLAP_PX`**。边框本身就是
+   「这是一整块」的视觉承诺，重叠 1px（0.8→0.96）几乎看不见，缝是每行一条横向贯穿。
+2. 🔴 **更要命的一条**：`TextPage.adjacentGap` 用 `0f` **同时表示两种语义**——
+   「这一侧没有同背景的邻居」和「有邻居但行紧挨着（`delta == 0`）」。
+   而 `BoxSeam.extendPx` 写的是 `if (gap <= 0f) return extend` ⇒ **把 seam 整个丢掉**。
+   偏偏「行矩形精确相接」正是抗锯齿发丝缝最明显的场景：**最该叠缝的地方拿不到叠缝**。
+   → 新增 `BoxSeam.NO_NEIGHBOR = -1f`，只有「真没邻居」才走不吃 seam 的分支；
+   `adjacentGap` 全部无邻居分支改返回它，`delta <= 0f` 保留返回 `0f`。
+
+单测：`BoxSeamTest` 新增 `translucentColor_withBorder_getsSeam`、
+`tightNeighbor_stillGetsSeam`；`noNeighbor_usesPlainExtend` 改用 `NO_NEIGHBOR`。
+
+### 50. `P4-23` — 图片宽度读 HTML 属性 + 竖排标题窄盒 + 封面按物理屏满幅
+
+真书取证（《诡秘之主》插图版 epub 解包）：
+
+- **龙族正文图片样式**：`OEBPS/Text/writer.xhtml` 是
+  `<img width="85%">`（作者简介照片）与 `<img width="25%">`（签名）。
+  CSS 里**没有**宽度声明，只读 CSS ⇒ 前者撑满版心、后者变成巨型签名。
+  → `EpubParagraphBuilder.imageWidthPercent(style, element)` 加第二个入参，
+  新增 `attrWidthPercent(element)`：只认 `%` 后缀，`width="600"`（SVG 坐标）忽略；
+  CSS 与属性**取大**（`maxOf`），因为 HTML 属性与 CSS 同权、后者常被作者漏写。
+- **竖排书名变横排**：`h1.volume-title{width:35px}` 被
+  `lineWidth.coerceAtLeast(textSize * 2f)` 抬到 80px ⇒「小丑」两字横排溢出。
+  🔴 `width` 是 **content-box 内容宽**，窄盒是作者的显式版式意图，行宽就该跟着盒子走。
+  → 下限改成 `textSize * 0.6f`（只为避免 0/负数让断行器判据退化）。
+- **封面还是不全屏**：`EpubImageKind.FULLSCREEN` 的 cover 缩放基准用了
+  `contentWidth`（**版心**，已扣左右页边距）⇒ 9:19.5 屏上的 3:4 封面只铺到约 78% 宽。
+  → 改用 **物理屏幕宽** `contentWidth + paddingLeft + paddingRight`，高取 `maxHeight`。
+
+单测：`EpubImageAttrWidthTest`（新，4 条）。
+
+### 51. `P4-23b` — `font-size` 继承相对值时**指数级放大**（`#EPUBP14` → `#EPUBP15`）
+
+`EpubStyleComputer` 继承 `font-size` 时把 **`rawDeclarations` 的原始文本**（`1.2em`）
+原样带下去，`toComputedStyle` 解析 `em` 时又乘一次父级已解析字号 ⇒ 每嵌套一层乘一次。
+
+真机取证（诡秘制作说明页）：
+- `<p class="book-author"><span style="font-size:1.2em">爱潜水的乌贼</span> 著</p>`
+  排成 `1.44em`，比多看大一整圈；
+- `<sup><a><img note.png></a></sup>` 脚注徽标成了 `0.75² = 0.5625em`，
+  直径只剩半个字 —— 用户反馈「版权信息的注样式有点问题」。
+
+→ 新增 `inheritFontSize()`：继承时把相对值**折成父级已解析的 px** 再写回。
+继承的语义本来就是「父亲算完的那一个值」。子元素自己声明 `font-size` 时
+②③④ 优先级更高会覆盖，那次相对解析对着的仍是父级已解析字号，只乘一次。
+
+🔴 **动了结构化出参 ⇒ 缓存版本标记 `#EPUBP14` → `#EPUBP15`**（`P|` 的 `widthPct`
+/`R|` 的 `sizeScale` 值会变，老缓存不重解析就看不到修复）。
+
+### 52. `P4-24` — 画廊翻页不流畅
+
+真机反馈「画廊翻页不是很流畅」，三个原因叠在一起：
+
+1. **UI 线程同步解码**：`draw` 里对邻帧无差别调 `ImageProvider.getImage`，
+   那是一条同步 `BitmapFactory.decodeFile`。滑到新帧时邻帧必定未缓存 ⇒
+   每换一帧在主线程解一张上千像素的图（30~80ms，掉 2~5 帧）。
+   → `ImageProvider` 新增 `getCached`（只在 LRU 命中时取，不解码）；
+   当前帧仍走 `getImage`（必须画出来），**邻帧只走 `getCached`**。
+2. **每帧重算几何**：`scale`/`RectF` 每帧算 3 遍、`Paint`/`TextPaint` 每帧新建、
+   图注每帧跑一次 `breakText`。→ 结果只跟「帧 + 图片区尺寸」有关，缓存起来
+   （`baseCache` / 常驻 `dotsPaint`/`captionPaint` / `subtitleCache`）。
+3. **松手瞬移**：`settle` 原先直接把位移归零并跳帧 ⇒ 拖到一半松手「啪」地跳一格。
+   → 先换帧、**保留反向位移**，再由 View 层补间到 0。
+
+**可测性**：拖动决策抽成纯对象 `GallerySwipe`（`previewFrame`/`settle`/`offsetAt`/`window`），
+绘制层只做接线与动画驱动（`ContentTextView.gallerySettle` 起 `ValueAnimator`）。
+单测 `GallerySwipeTest`（新，21 条）钉住「松手不瞬移」——补间起点必须是
+切帧后的**视觉连续位移**，不是 0。
+
+### 53. `P4-25` — 制作说明页崩溃 `NoSuchElementException`（兜底 + 两处真根因）
+
+用户栈（release，`r8-map-id-bff3a85f…` 与本机 `mapping.txt` 完全一致 ⇒ 栈可信）：
+`rn.l0` = `TextChapterLayout`，`rn.i0`/`rn.j0` = `TextChapterLayout$setTypeText$1/$2`。
+🔴 栈是 OCR 抄的，`rn.10` 实为 `rn.l0`（小写 L 被识别成 1）、`rn.J0` 实为 `rn.j0`。
+
+做了两件事：
+
+1. **兜底**：`setTypeStructured` 外包 try/catch —— 保留已排出的行（半页可读远好过整章
+   白屏），完整栈进 `AppLog`；🔴 `CancellationException` 必须原样抛（它是用户翻页取消，
+   不是错误）。
+2. **两处未守卫的 `last()`**（都会抛 `NoSuchElementException`，不是 `IndexOutOfBounds`）：
+   - `TextChapterLayout` 标题路径与「每个内容块之后」的
+     `pendingTextPage.lines.last().isParagraphEnd = true` → 改 `lastOrNull()?.`。
+     空标题 / 空段（`<hr>`、`<div>&#160;</div>` 在 `ContentProcessor` 里留下空串）
+     不产生任何行，`lines` 仍为空 ⇒ 必抛。
+   - `TextParagraph.chapterIndices` = `firstLine.…..lastLine.…+`，而
+     `firstLine/lastLine` 就是 `textLines.first()/last()`。`TextPage.paragraphsInternal`
+     会先 `add(TextParagraph(0))` 占位，极短章节（版权页）可能留下没接到行的段落。
+     → `TextChapter.getParagraphNum` 跳过空段落，`getLastParagraphPosition` 用
+     `lastOrNull { textLines.isNotEmpty() }`。
+
+**仍未定位到精确行号**（R8 内联让 `I`/`J`/`H` 这些帧无法 retrace，字段与方法在
+类内可重名，`rn.I0`/`rn.J0` 在 mapping 里根本不存在）。但上面两处是排版路径上
+**全部**未守卫的 `first()/last()` —— 已逐条排除其余（`justifyHtmlLine` 有
+`isEmpty()` 守卫、`looksLikeTitle` 有 `isEmpty()` 守卫、`upRenderHeight` 有空页守卫、
+`addCharsToLineFirst` 的 `removeFirst()` 已守卫）。
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批
