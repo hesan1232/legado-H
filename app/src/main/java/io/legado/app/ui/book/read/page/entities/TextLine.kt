@@ -35,6 +35,7 @@ import io.legado.app.ui.book.read.page.entities.column.BaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.BoxAlpha
+import io.legado.app.ui.book.read.page.provider.BoxGroup
 import io.legado.app.ui.book.read.page.provider.BoxSeam
 import io.legado.app.ui.book.read.page.provider.EpubNightTint
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
@@ -503,21 +504,33 @@ data class TextLine(
      * 本行负责画整个盒子的 `box-shadow`（P4-15）。
      *
      * 🔴 **一个盒子只许有一行画阴影**：阴影是半透明的，逐行各画一次会在相邻行的
-     * 模糊重叠区叠加 —— 表现为卡片右侧/下方出现一道道横向深带。所以 `TextPage.drawPage`
-     * 在绘制前扫一遍，只把「同一盒子在本页的第一行」标成 owner。
+     * 模糊重叠区叠加 —— 表现为卡片右侧/下方出现一道道横向深带。所以
+     * `TextPage.prepareBoxGroups` 在绘制前只把「同一盒子在本页的第一行」标成 owner。
      *
      * 跨页盒子的每一页各有一个 owner（下一页的第一行也是 owner），
      * 这样翻页时才不会出现「第二页的卡片没有影子」。
+     *
+     * P4-26：阴影用的矩形就是 [boxSpan]（或逐行时的本行矩形），不再另存一份
+     * 「盒子总高」—— 两份高度一旦不一致，影子就会比背景高/矮一截。
      */
     var boxShadowOwner: Boolean = false
 
     /**
-     * 盒子在本页的总高（px，P4-15）：从**本行 lineTop** 到本盒末行 lineBottom。
+     * 本行在盒子绘制里的角色（P4-26 / 未做项清单 #37）。
      *
-     * 只有 [boxShadowOwner] 为 true 时有意义。阴影是「整个盒子的形状」投影出来的，
-     * 一行不知道盒子有多高，只能由 `TextPage.drawPage` 那个能看见全部行的地方填。
+     * 由 `TextPage.prepareBoxGroups` 在绘制前填好。见 [BoxGroup.Role]：
+     * [BoxGroup.Role.WHOLE] 的行一次性画完整个盒子，组内其余行是
+     * [BoxGroup.Role.NONE]（什么都不画）—— 这样盒子内部不再有任何拼缝与叠印。
      */
-    var boxShadowSpan: Float = 0f
+    var boxRole: BoxGroup.Role = BoxGroup.Role.NONE
+
+    /**
+     * 整盒矩形（P4-26），**相对本行 `lineTop` 的局部坐标** —— 绘制发生在
+     * `canvas.withTranslation(0f, lineTop)` 之下，所以存局部值直接用。
+     *
+     * 只有 [boxRole] 非 [BoxGroup.Role.NONE] 时有值。
+     */
+    var boxSpan: BoxGroup.Span? = null
 
     /**
      * 本行的文字阴影（P4-14）。来自段落让的 `text-shadow`，整行共用一个。
@@ -571,6 +584,30 @@ data class TextLine(
         val h = height
         if (h <= 0f || right <= left + 0.5f) return
 
+        /* ---------------- P4-26：一个盒子只画一次 ----------------
+         * 分组由 `TextPage.prepareBoxGroups` 用 [BoxGroup.plan] 算好挂在行上：
+         * - [BoxGroup.Role.WHOLE]：本行是 owner，用 [boxSpan] 一次画完整个盒子，
+         *   组内其余行是 [BoxGroup.Role.NONE] 直接返回 ⇒ 盒子内部再没有拼缝与叠印；
+         * - [BoxGroup.Role.PER_LINE]：盒子不是矩形（float 绕排让各行宽度不同），
+         *   退回原来的逐行画法（含叠缝），行为与 P4-26 之前完全一致。 */
+        if (boxRole == BoxGroup.Role.NONE) return
+        if (boxRole == BoxGroup.Role.WHOLE) {
+            val span = boxSpan ?: return
+            drawOneBox(
+                canvas = canvas,
+                frame = frame,
+                box = box,
+                night = night,
+                left = span.left,
+                right = span.right,
+                top = span.top,
+                bottom = span.bottom,
+                firstLine = span.firstLine,
+                lastLine = span.lastLine
+            )
+            return
+        }
+
         /* P4-8：延伸区。容器盒子跨段连续的空隙（段距）由排版层记在 frame 上，
          * 背景与左右边框要画进这块空隙，上下边框/圆角仍按 first/last 只在真正的
          * 盒子端点画。非容器盒子（单段盒子）延伸为 0，行为与之前完全一致。
@@ -594,7 +631,43 @@ data class TextLine(
         )
         val top = -BoxSeam.extendPx(frame.extendTop, boxGapBefore, seam)
         val bottom = h + BoxSeam.extendPx(frame.extendBottom, boxGapAfter, seam)
+        drawOneBox(
+            canvas = canvas,
+            frame = frame,
+            box = box,
+            night = night,
+            left = left,
+            right = right,
+            top = top,
+            bottom = bottom,
+            firstLine = frame.firstLine,
+            lastLine = frame.lastLine
+        )
+    }
 
+    /**
+     * 画**一个**盒子矩形（阴影 + 背景 + 四边边框 + 四个圆角）。
+     *
+     * P4-26 抽出来的理由：整块画（[BoxGroup.Role.WHOLE]）与逐行画
+     * （[BoxGroup.Role.PER_LINE]）要的是同一套画法，只是矩形与端点标记不同。
+     * 不抽出来就得把下面这 150 行抄两遍。
+     *
+     * @param top/bottom **局部坐标**（相对本行 `lineTop`）
+     * @param firstLine/lastLine 决定画不画上下边框与上下圆角
+     */
+    private fun drawOneBox(
+        canvas: Canvas,
+        frame: EpubBoxFrame,
+        box: EpubBox,
+        night: Boolean,
+        left: Float,
+        right: Float,
+        top: Float,
+        bottom: Float,
+        firstLine: Boolean,
+        lastLine: Boolean
+    ) {
+        if (bottom <= top) return
         val paint = PaintPool.obtain()
         paint.isAntiAlias = true
         /* 🔴 P4-17：`paint.alpha` 是**赋值**语义 —— `setAlpha()` 把颜色自带的 alpha
@@ -605,27 +678,28 @@ data class TextLine(
         val shaderAlpha = BoxAlpha.ofOpaque(box.opacity)
 
         val radius = box.borderRadius
-        val rTL = if (frame.firstLine) radius.topLeftPx else 0f
-        val rTR = if (frame.firstLine) radius.topRightPx else 0f
-        val rBL = if (frame.lastLine) radius.bottomLeftPx else 0f
-        val rBR = if (frame.lastLine) radius.bottomRightPx else 0f
+        val rTL = if (firstLine) radius.topLeftPx else 0f
+        val rTR = if (firstLine) radius.topRightPx else 0f
+        val rBL = if (lastLine) radius.bottomLeftPx else 0f
+        val rBR = if (lastLine) radius.bottomRightPx else 0f
 
         /* ---------------- 阴影（P4-15） ----------------
          * 必须在背景之前：CSS 外阴影画在盒子底下，且**被盒子自身裁掉**
          * （border-box 内部不显示影子）。 */
         if (boxShadowOwner) {
-            /* 盒子底边用 [boxShadowSpan]（本行 lineTop 到盒末行 lineBottom 的距离），
-             * **不是** `top + span`：`top` 已经把容器延伸/半行距外扩算进去了，
-             * 再加一次会让影子比盒子高出一块。 */
+            /* P4-26：[bottom] 在整块模式下就是盒子的末行落脚点（已含延伸），
+             * 逐行模式下是「本行 + 延伸」—— 两种都直接拿来用。
+             * 此前另存了一份 `boxShadowSpan`（只到末行 lineBottom、没算延伸），
+             * 于是影子会比背景矮一截；删掉那份，影子与背景共用同一个矩形。 */
             drawBoxShadow(
                 canvas = canvas,
                 box = box,
                 left = left,
                 right = right,
                 top = top,
-                bottom = boxShadowSpan.coerceAtLeast(h),
-                firstLine = frame.firstLine,
-                lastLine = frame.lastLine,
+                bottom = bottom,
+                firstLine = firstLine,
+                lastLine = lastLine,
                 rTL = rTL,
                 rTR = rTR,
                 rBL = rBL,
@@ -636,7 +710,10 @@ data class TextLine(
         /* ---------------- 背景 ---------------- */
         val hasColor = box.backgroundColor != null
         val shader = if (!box.background.imageHref.isNullOrEmpty()) {
-            backgroundShader(frame)
+            /* P4-26：背景图属于**整个盒子**，取样高度必须按这次真正画的矩形算，
+             * 不能按「本行 + 本行的 extend」算（整块模式下那是错的）。
+             * 定位偏移同理：矩形顶边相对 `lineTop` 就是 [top] 本身。 */
+            backgroundShader(frame, boxHeight = bottom - top, boxTopOffset = top)
         } else {
             null
         }
@@ -713,19 +790,19 @@ data class TextLine(
                 canvas.drawLine(x, top, x, bottom, paint)
             }
             val tw = border.topWidthPx
-            if (tw > 0f && frame.firstLine) {
+            if (tw > 0f && firstLine) {
                 side(tw, border.topColor)
                 val y = top + tw / 2f
                 canvas.drawLine(left + lw / 2f, y, right - rw / 2f, y, paint)
             }
             val bhw = border.bottomWidthPx
-            if (bhw > 0f && frame.lastLine) {
+            if (bhw > 0f && lastLine) {
                 side(bhw, border.bottomColor)
                 val y = bottom - bhw / 2f
                 canvas.drawLine(left + lw / 2f, y, right - rw / 2f, y, paint)
             }
             // 圆角弧：只有「构成这个角的两条边都画了」才有弧可补
-            if (frame.firstLine) {
+            if (firstLine) {
                 if (rTL > 0f && lw > 0f && tw > 0f) {
                     side(kotlin.math.max(lw, tw), border.topColor)
                     canvas.drawArc(
@@ -739,7 +816,7 @@ data class TextLine(
                     )
                 }
             }
-            if (frame.lastLine) {
+            if (lastLine) {
                 if (rBL > 0f && lw > 0f && bhw > 0f) {
                     side(kotlin.math.max(lw, bhw), border.bottomColor)
                     canvas.drawArc(
@@ -874,12 +951,23 @@ data class TextLine(
      * 🔴 拿不到 book 时返回 null（不画背景图），不要抛异常：
      * 预览/排版探针等场景下 `ReadBook.book` 可能为空，抛出去会整页白屏。
      */
-    private fun backgroundShader(frame: EpubBoxFrame): BitmapShader? {
+    /**
+     * @param boxHeight 这次真正要画的矩形高度（局部坐标）。P4-26 之前写死成
+     *        「本行高 + 本行 extend」，整块模式下（一个盒子一次画完）那个数是错的
+     *        —— 背景图属于整个盒子，取样与定位都该按整盒来。
+     * @param boxTopOffset 矩形顶边相对 `lineTop` 的偏移（通常是 `-extendTop`），
+     *        用于把背景图按整个盒子定位。
+     */
+    private fun backgroundShader(
+        frame: EpubBoxFrame,
+        boxHeight: Float,
+        boxTopOffset: Float = -frame.extendTop
+    ): BitmapShader? {
         val book = ReadBook.book ?: return null
         val href = frame.box.background.imageHref ?: return null
         /* P4-8：取样高度与定位都按含延伸区的完整盒子算 —— 背景图属于整个盒子，
          * 不属于「行」。 */
-        val fullH = height + frame.extendTop + frame.extendBottom
+        val fullH = boxHeight
         val w = frame.width.toInt().coerceAtLeast(1)
         val hh = fullH.toInt().coerceAtLeast(1)
         val bitmap = runCatching { ImageProvider.getImage(book, href, w, hh) }.getOrNull()
@@ -910,7 +998,7 @@ data class TextLine(
          * 背景要按整个盒子定位，先抵消这段偏移。 */
         matrix.postTranslate(
             (boxW - scaledW) * pos.xPercent,
-            (boxH - scaledH) * pos.yPercent - frame.extendTop
+            (boxH - scaledH) * pos.yPercent + boxTopOffset
         )
         shader.setLocalMatrix(matrix)
         return shader

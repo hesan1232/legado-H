@@ -15,6 +15,9 @@ import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextChapter.Companion.emptyTextChapter
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
+import io.legado.app.model.localBook.epubcss.EpubBox
+import io.legado.app.ui.book.read.page.provider.BoxAlpha
+import io.legado.app.ui.book.read.page.provider.BoxGroup
 import io.legado.app.ui.book.read.page.provider.BoxSeam
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
@@ -349,13 +352,9 @@ data class TextPage(
     }
 
     private fun drawPage(view: ContentTextView, canvas: Canvas) {
-        prepareBoxShadow()
+        prepareBoxGroups()
         for (i in lines.indices) {
             val line = lines[i]
-            /* P4-14：绘制前先按相邻行算好「缝宽」，`TextLine.drawParagraphBox`
-             * 据此向上下各外扩半个行距 —— 不这么做，有行距时.row 之间会露出背景缝。 */
-            line.boxGapBefore = adjacentGap(lines.getOrNull(i - 1), line)
-            line.boxGapAfter = adjacentGap(lines.getOrNull(i + 1), line)
             canvas.withTranslation(0f, line.lineTop) {
                 line.draw(view, this)
             }
@@ -367,43 +366,77 @@ data class TextPage(
     }
 
     /**
-     * P4-15：为 `box-shadow` 挑出每个盒子的「绘制负责人」并量出盒子高度。
+     * P4-26：绘制前给每一行定好「盒子怎么画」（[BoxGroup.plan]）+ 顺带定阴影 owner。
      *
-     * 阴影是半透明的，逐行各画一次会在相邻行的模糊重叠区叠加 ⇒ 卡片边上出现横向深带。
-     * 所以一个盒子**只能有一行画**，且那一行必须知道盒子在本页的总高（它自己只知道
-     * 自己那一行的高度）。这两件事只有这里（能看见 `lines` 全貌）做得了。
+     * 这两件事都必须在这里做 —— 只有这里看得见 `lines` 全貌，而一行只知道自己的高度。
      *
-     * ## 「同一个盒子」怎么判定
+     * ## 顺带解决的 `box-shadow` 判据不一致（P4-15 的遗留）
      *
-     * 用 **实例同一性**（`===`）：同一段落的各行共享同一个 [EpubBox] 实例
-     * （见 [io.legado.app.model.localBook.epubcss.EpubBoxFrame] 的注释），
-     * 跨页时下一页会重新起一段 ⇒ 下一页的第一行自然成为它自己的 owner。
+     * 阴影 owner 此前用 **实例同一性**（`===`）挑，而背景/边框用 `firstLine/lastLine`
+     * 判端点 —— 两套判据，于是「影子归 A 行、背景归 B 行」这种错位是可能的：
+     * 容器盒子横跨多段时每段各有一个 `EpubBox` 实例，`===` 会把一个盒子拆成几段，
+     * 影子就只画在第一段上。现在两者统一用 [BoxGroup] 的分组结果。
      *
-     * 🔴 不用 `TextPage.adjacentGap` 那套「背景签名」判据：签名相同说明**观感**一样，
-     * 但两个相邻且底色相同的独立段落各自都该有自己的影子，合并成一个会让中间那道
-     * 本该有的影子消失。
+     * 🔴 仍然**不用** [adjacentGap] 那套「背景签名」判据：签名相同只说明**观感**一样，
+     * 两个相邻且底色相同的独立段落各自都该有自己的影子，合并会让中间那道本该有的
+     * 影子消失。[BoxGroup] 用 `firstLine` 开组 / `lastLine` 闭组，正好能分开它们。
      */
-    private fun prepareBoxShadow() {
-        var i = 0
-        while (i < lines.size) {
+    private fun prepareBoxGroups() {
+        /* ① 相邻缝宽（P4-14）。必须在分组之前算：`adjacentGap` 只看相邻行，
+         * 不依赖分组结果；而分组算 `top`/`bottom` 时要用到它。 */
+        for (i in lines.indices) {
             val line = lines[i]
-            line.boxShadowOwner = false
+            line.boxGapBefore = adjacentGap(lines.getOrNull(i - 1), line)
+            line.boxGapAfter = adjacentGap(lines.getOrNull(i + 1), line)
+        }
+        /* ② 分组（P4-26）：一个盒子只画一次。 */
+        val geoms = lines.map { line ->
+            val f = line.boxFrame ?: return@map null
+            BoxGroup.LineGeom(
+                left = f.left,
+                right = f.right,
+                top = line.lineTop,
+                bottom = line.lineBottom,
+                extendTop = f.extendTop,
+                extendBottom = f.extendBottom,
+                gapBefore = line.boxGapBefore,
+                gapAfter = line.boxGapAfter,
+                seam = boxSeam(f.box),
+                firstLine = f.firstLine,
+                lastLine = f.lastLine
+            )
+        }
+        val plans = BoxGroup.plan(geoms)
+        for (i in lines.indices) {
+            val line = lines[i]
+            val plan = plans[i]
+            line.boxRole = plan.role
+            val span = plan.span
             val box = line.boxFrame?.box
-            if (box == null || box.shadow == null) {
-                i++
+            if (span == null) {
+                line.boxSpan = null
+                line.boxShadowOwner = false
                 continue
             }
-            var last = i
-            var j = i + 1
-            while (j < lines.size && lines[j].boxFrame?.box === box) {
-                last = j
-                j++
-            }
-            line.boxShadowOwner = true
-            line.boxShadowSpan = lines[last].lineBottom - line.lineTop
-            i = j
+            /* 转成相对本行 lineTop 的局部坐标 —— 绘制发生在
+             * `canvas.withTranslation(0f, lineTop)` 之下。 */
+            line.boxSpan = span.copy(
+                top = span.top - line.lineTop,
+                bottom = span.bottom - line.lineTop
+            )
+            /* 阴影 owner 与盒子 owner 必须**同一行**：影子是按整盒形状投影的，
+             * 若阴影归别的行，它的矩形与背景矩形就会不一致。
+             * P4-26 之前这里用 `===` 判据，与背景分组可能是两套 ⇒ 一并统一。 */
+            line.boxShadowOwner = span.ownerIndex == i && box?.shadow != null
         }
     }
+
+    /** 本行盒子的叠缝量（P4-26 从 `TextLine.drawParagraphBox` 提到这里：分组也要用）。 */
+    private fun boxSeam(box: EpubBox): Float = BoxSeam.overlapPx(
+        backgroundColorAlpha = box.backgroundColor?.let { BoxAlpha.of(it, 1f) },
+        opacity = box.opacity,
+        hasBorder = box.border.hasAnySide
+    )
 
     /**
      * 相邻两行之间可以外扩的行距（P4-14）。返回 0 表示不外扩。

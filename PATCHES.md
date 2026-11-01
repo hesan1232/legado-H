@@ -1979,6 +1979,39 @@ export JAVA_HOME="C:\\Program Files\\Java\\jdk-17"                # 默认指 jd
 `isEmpty()` 守卫、`looksLikeTitle` 有 `isEmpty()` 守卫、`upRenderHeight` 有空页守卫、
 `addCharsToLineFirst` 的 `removeFirst()` 已守卫）。
 
+### 54. `P4-26` — 容器盒子「一个盒子只画一次」（未做项清单 #37）
+
+**动机**：P4-22/P4-22b 只是把相邻行的矩形**叠起来**（叠缝 0.5px），叠印这件事本身还在；
+且行的 `left/right` 只要差一点（首行缩进、末行短、float 绕排 `LineBreaker.widthAt`），
+右边框就错开成一段一段。根治办法是不按行画：**一个盒子只画一次**。
+
+**分组判据：为什么用 `firstLine`/`lastLine`**（三种候选里只有它两个例子都能分对）：
+
+| 判据 | 两个相邻同底色卡片 | 容器盒子横跨多段 |
+|---|---|---|
+| 实例同一性 `===` | ✅ 分开 | ❌ 每段一个 `EpubBoxFrame` ⇒ 拆成几块，段距空隙又露出来 |
+| 背景签名（`adjacentGap` 那套） | ❌ 并成一块，中间本该有的分隔边框消失 | ✅ 合并 |
+| **`firstLine` 开组 / `lastLine` 闭组** | ✅ 卡片 A 末行 `lastLine` 闭组，卡片 B 首行 `firstLine` 开新组 | ✅ 中间段两端都是 false，自然并在一组 |
+
+**实现**：
+- 新增纯对象 `BoxGroup`（`plan(): List<Plan>`），输入是 `Float`/`Boolean` 组成的
+  `LineGeom` —— 绘制层在 JVM 起不来，能钉住行为的只有这种纯数据。单测 12 条。
+- `TextLine.drawParagraphBox` 拆成「分派 + `drawOneBox(矩形, 端点标记)`」：
+  `Role.WHOLE` 用 `boxSpan` 一次画完；`Role.NONE` 直接返回；
+  `Role.PER_LINE`（非矩形盒子）走原来的逐行逻辑，**行为与 P4-26 之前完全一致**。
+- 🔴 **绘制顺序是对的**：`TextLine.draw` 按行依次调用，owner 是组内第一行，
+  它画的整块背景先落盘，后续行再画文字 ⇒ 文字压在背景上，与既有「先底后字」一致。
+  `canvasRecorder` 是**每行独立**录制（`recordIfNeededThenDraw(canvas, w, 行高)`），
+  重放仍按行顺序，不受影响。
+- **顺带修掉 P4-15 的一处不一致**：阴影 owner 此前用 `===` 挑，与背景分组是两套判据
+  ⇒ 可能出现「影子归 A 行、背景归 B 行」。现在统一用 `BoxGroup` 的分组结果。
+- 删掉 `boxShadowSpan`（只到末行 `lineBottom`、没算延伸 ⇒ 影子比背景矮一截），
+  影子与背景共用同一个矩形。
+- `backgroundShader` 改为按**这次真正画的矩形高度**取样（此前写死成
+  「本行高 + 本行 extend」，整块模式下是错的）。
+
+单测：`BoxGroupTest`（新，12 条）。双变体 **599 / 0 / 0**。
+
 ### 出包校验（`3.26.110123` / versionCode 10058）
 
 | 项 | 结果 |
