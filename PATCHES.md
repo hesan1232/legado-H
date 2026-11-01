@@ -1582,6 +1582,16 @@ paint.alpha = (box.opacity * 255).toInt()    // 🔴 145 被**换成了** 255
 Y 必须是**合成后的结果**，否则 X 的 alpha 就被静默丢掉。全仓按这个口径扫过一遍：
 `TextLine` 之外没有第二处（`GalleryPage` 的 `paint.alpha = 170` 是刻意常量，无颜色携带 alpha）。
 
+**出包校验（`3.26.110114` / versionCode 10053）**
+
+- `apksigner verify --print-certs`：签名通过（`CN=legado local build`，SHA-256 `0e80dd0c…`）
+- 🔴 **dex 里 grep 类名会误判**：`BoxAlpha` / `BoxSeam` / `ofOpaque` / `overlapPx`
+  在 `classes*.dex` 里**一个都搜不到** —— R8 把这些「小对象 + 纯函数」**内联进了
+  `drawParagraphBox`**。这不是没编进去，而是名字没了。
+  正确做法是查 `app/build/outputs/mapping/appRelease/mapping.txt`：
+  `int io.legado.app.ui.book.read.page.provider.BoxAlpha.of(int,float):42 -> drawParagraphBox`
+  一行就是证据。**「出包后 dex 断言」这一条要按 mapping 查，不能按符号名 grep。**
+
 ## 构建与签名
 
 ```bash
