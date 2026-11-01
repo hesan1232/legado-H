@@ -94,7 +94,14 @@ class EpubParagraphBuilder(
          * —— 只认图片自身的 100%，那张封面缩略图会被撑满整个版心
          * （真机反馈「制作说明页面的封面图片大小不对」）。
          */
-        val widthPercent: Float = 0f
+        val widthPercent: Float = 0f,
+        /**
+         * P4-14：`::first-line` 折出来的首行样式（绝大多数块为 null）。
+         *
+         * 与 [dropCap] 同一套路：在 `walk()` 里拿「本块自己的 element」算好塞进来，
+         * 因为 `flush()` 只知道计算样式、不知道是哪个元素。
+         */
+        val firstLine: EpubFirstLineStyle? = null
     )
 
     /**
@@ -178,6 +185,8 @@ class EpubParagraphBuilder(
 
     /** 全书 `::first-letter` 规则（[EpubStyleComputer.matchRules] 会跳过它们，这里单独用） */
     private var firstLetterRules: List<EpubCss.Rule> = emptyList()
+    /** P4-14：`::first-line` 规则（同样被 `matchRules` 跳过，这里单独消费） */
+    private var firstLineRules: List<EpubCss.Rule> = emptyList()
 
     private lateinit var computer: EpubStyleComputer
     private lateinit var matched: IdentityHashMap<Element, MutableList<EpubCss.Rule>>
@@ -232,6 +241,7 @@ class EpubParagraphBuilder(
 
         val rules = computer.collectRules(root, baseHref)
         firstLetterRules = rules.filter { it.firstLetter }
+        firstLineRules = rules.filter { it.firstLine }
         verticalWriting = rules.any { rule ->
             rule.declarations.any { d ->
                 d.name.endsWith("writing-mode") && d.value.trim().startsWith("vertical", true)
@@ -413,7 +423,11 @@ class EpubParagraphBuilder(
             "table" -> {
                 if (inTableCell) return // 嵌套表格按普通块走，避免递归把行拼错
                 flush()
-                val tableBox = EpubBox.of(style, widthPercent = boxWidthPercent(style))
+                val tableBox = EpubBox.of(
+                    style,
+                    widthPercent = boxWidthPercent(style),
+                    baseTextSizePx = baseTextSizePx
+                )
                     ?.takeIf { it.isVisible }
                 val start = result.size
                 stack.addLast(
@@ -512,7 +526,11 @@ class EpubParagraphBuilder(
              * 表现为正文每一段下面都糊着一张底图 —— 比不画还糟。 */
             if (element !== rootElement) {
                 containerStart = result.size
-                containerBox = EpubBox.of(style, widthPercent = boxWidthPercent(style))
+                containerBox = EpubBox.of(
+                    style,
+                    widthPercent = boxWidthPercent(style),
+                    baseTextSizePx = baseTextSizePx
+                )
                     ?.takeIf { it.isVisible }
             }
             stack.addLast(
@@ -531,6 +549,9 @@ class EpubParagraphBuilder(
                      * 不从父块继承 —— `body::first-letter` 这种写法在 EPUB 里不存在，
                      * 而继承会让整本书每一段都长一个大字。 */
                     dropCap = dropCapOf(element, style),
+                    /* P4-14：与 dropCap 同理只认本块命中的规则（`body::first-line`
+                     * 会让每一段首行都变样，那不是作者要的）。 */
+                    firstLine = firstLineStyleOf(element, style),
                     widthPercent = EpubDuokanCompat.widthPercentOf(style)
                 )
             )
@@ -870,6 +891,82 @@ class EpubParagraphBuilder(
      * 🔴 第 3 条只看**同一父节点内**的后续兄弟：`<figure><img><figcaption>说明</figcaption></figure>`
      * 里 figcaption 是块级元素，会在这里被挡掉 ⇒ 图仍是独立图 + 图注，不会把插图缩成图标。
      */
+    /**
+     * `::first-line` 落地（P4-14）。
+     *
+     * 命中规则里只有**真会改变观感**的声明才产出对象 —— 空的 `::first-line{}`
+     * 不该让排版层为它多断一次行。
+     *
+     * 🔴 颜色只认十六进制写法（`#rgb` / `#rrggbb`）：正确答案是 `currentColor`
+     * 或颜色关键字，而这里拿不到最终文字色，拍一个默认色上去会出现
+     * 「书本来没阴影、现在黑乎乎一片」。认不出来就当没写。
+     */
+    private fun firstLineStyleOf(element: Element, style: EpubComputedStyle): EpubFirstLineStyle? {
+        if (firstLineRules.isEmpty()) return null
+        val hit = firstLineRules
+            .filter { rule -> runCatching { element.`is`(rule.selector) }.getOrDefault(false) }
+            .maxWithOrNull(compareBy({ it.specificity }, { it.order }))
+            ?: return null
+        val paraFont = style.fontSizePx ?: baseTextSizePx
+        var sizePx = 0f
+        var bold = false
+        var italic = false
+        var underline = false
+        var color: Int? = null
+        var letterSpacing = 0f
+        hit.declarations.forEach { declaration ->
+            when (declaration.name) {
+                "font-size" -> sizePx = resolveFontPx(declaration.value, paraFont)
+                "font-weight" -> bold = declaration.value.isBoldWeight()
+                "font-style" -> italic = declaration.value.isItalicStyle()
+                "text-decoration", "text-decoration-line" ->
+                    underline = declaration.value.contains("underline", ignoreCase = true)
+                /* 🔴 复用 `EpubColor.parse`，不要 `androidx.core.graphics.toColorInt`：
+                 * 后者走 `android.graphics.Color`，在 JVM 单测里是 stub（永远失败），
+                 * 会让这条声明在真机生效、在单测里静默失效。 */
+                "color" -> color = EpubColor.parse(declaration.value)
+                "letter-spacing" -> letterSpacing =
+                    declaration.value.lengthOrSpacingPx(paraFont)
+            }
+        }
+        val hasSize = sizePx > 0f && abs(sizePx / paraFont - 1f) > 0.01f
+        if (!hasSize && !bold && !italic && !underline &&
+            color == null && letterSpacing == 0f
+        ) {
+            return null
+        }
+        return EpubFirstLineStyle(
+            sizeScale = if (hasSize) sizePx / paraFont else 1f,
+            bold = bold,
+            italic = italic,
+            underline = underline,
+            color = color,
+            letterSpacingPx = letterSpacing
+        )
+    }
+
+    /** 长度单位换算（px / em / rem / pt），给 `letter-spacing` 用 */
+    private fun String.lengthOrSpacingPx(fontPx: Float): Float {
+        val v = trim().lowercase(Locale.ROOT)
+        return when {
+            v.endsWith("px") -> v.dropLast(2).toFloatOrNull()
+            v.endsWith("rem") -> v.dropLast(3).toFloatOrNull()?.let { it * baseTextSizePx }
+            v.endsWith("em") -> v.dropLast(2).toFloatOrNull()?.let { it * fontPx }
+            v.endsWith("pt") -> v.dropLast(2).toFloatOrNull()?.let { it * 4f / 3f }
+            else -> v.toFloatOrNull()
+        } ?: 0f
+    }
+
+    private fun String.isBoldWeight(): Boolean {
+        val v = trim().lowercase(Locale.ROOT)
+        return v == "bold" || v == "bolder" || v.toIntOrNull()?.let { it >= 600 } == true
+    }
+
+    private fun String.isItalicStyle(): Boolean {
+        val v = trim().lowercase(Locale.ROOT)
+        return v == "italic" || v == "oblique"
+    }
+
     private fun isInlineImage(element: Element, style: EpubComputedStyle): Boolean {
         val display = style.rawDeclarations["display"]?.value?.trim()?.lowercase(Locale.ROOT)
         if (display != null && display !in inlineDisplays) return false
@@ -965,7 +1062,11 @@ class EpubParagraphBuilder(
             /* P4-1：图片容器也可能有底色（`.duokan-image-gallery{background:#f5f5f5}`），
              * 图集和整页底图就靠它。盒子画在这个图片段的整行范围上。
              * P4-10：图片的容器若有底色，盒子宽度跟着图片的祖先累乘比例走。 */
-            box = EpubBox.of(style, widthPercent = imageWidthPercent(style) / 100f),
+            box = EpubBox.of(
+                style,
+                widthPercent = imageWidthPercent(style) / 100f,
+                baseTextSizePx = baseTextSizePx
+            ),
             /* P4-6：`<p><a href="#fn"><img note.png></a></p>` 这种孤立图标走的是
              * 独立图片段（没有相邻文字），点击动作同样要带上。 */
             imageClicks = if (footnote == null) emptyList() else listOf(EpubFootnote.clickOf(footnote))
@@ -1327,7 +1428,11 @@ class EpubParagraphBuilder(
             /* P4-1：盒子。`padding` 的 em 在 compute 阶段已按本段字号折成 px，
              * 这里不再乘 `sizeScale`（乘了会二次缩放，块边距比书里写的大一圈）。
              * P4-10：宽度按祖先链累乘（见 [boxWidthPercent]）。 */
-            box = EpubBox.of(style, widthPercent = boxWidthPercent(style)),
+            box = EpubBox.of(
+                style,
+                widthPercent = boxWidthPercent(style),
+                baseTextSizePx = baseTextSizePx
+            ),
             /* P4-3：绕排障碍（图片绕排 / 首字下沉）。 */
             floats = floats,
             /* P4-5：行内图。（`toList` 而非直接给引用：`inlineImages` 会被复用清空，
@@ -1340,7 +1445,20 @@ class EpubParagraphBuilder(
                 inlineImageClicks.toList()
             },
             /* P4-7：本段的内嵌字体（已解压到本机）。null = 系统字体。 */
-            fontPath = resolveFontPath(style)
+            fontPath = resolveFontPath(style),
+            /* P4-14：作者显式写的 `letter-spacing`。0 = 没写，正文的疏密完全交给
+             * 阅读器的全局「字间距」设置（那一份已经压在 `contentPaint` 上）。
+             *
+             * 🔎 「写了 0」与「没写」在这里是**同一个值**：`Float` 字段表达不了
+             * 「有没有写」，两者的处理也一致（都不叠加）。想区分得换成
+             * `Float?` 或加布尔位 —— 目前没有这个需求，别在注释里假装区分了。 */
+            letterSpacingPx = style.letterSpacingPx,
+            /* P4-14：文字阴影（继承属性，父层写了 body 的标题也会带上）。 */
+            textShadow = style.textShadow,
+            /* P4-14：`::first-line` 折出来的首行样式（绝大多数段落为 null）。 */
+            firstLineStyle = ctx?.firstLine,
+            /* P4-16：作者显式写的 `word-spacing`（同 `letter-spacing`，0 = 没写）。 */
+            wordSpacingPx = style.wordSpacingPx
         )
         inlineImages.clear()
         inlineImageClicks.clear()

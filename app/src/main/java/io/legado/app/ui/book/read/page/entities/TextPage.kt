@@ -348,8 +348,13 @@ data class TextPage(
     }
 
     private fun drawPage(view: ContentTextView, canvas: Canvas) {
+        prepareBoxShadow()
         for (i in lines.indices) {
             val line = lines[i]
+            /* P4-14：绘制前先按相邻行算好「缝宽」，`TextLine.drawParagraphBox`
+             * 据此向上下各外扩半个行距 —— 不这么做，有行距时.row 之间会露出背景缝。 */
+            line.boxGapBefore = adjacentGap(lines.getOrNull(i - 1), line)
+            line.boxGapAfter = adjacentGap(lines.getOrNull(i + 1), line)
             canvas.withTranslation(0f, line.lineTop) {
                 line.draw(view, this)
             }
@@ -358,6 +363,83 @@ data class TextPage(
          * 不参与行/列的等距模型 —— 硬塞进列里会让「一行字符数」和绘制内容脱钩，
          * 选择与进度全乱。 */
         gallery?.draw(view, canvas)
+    }
+
+    /**
+     * P4-15：为 `box-shadow` 挑出每个盒子的「绘制负责人」并量出盒子高度。
+     *
+     * 阴影是半透明的，逐行各画一次会在相邻行的模糊重叠区叠加 ⇒ 卡片边上出现横向深带。
+     * 所以一个盒子**只能有一行画**，且那一行必须知道盒子在本页的总高（它自己只知道
+     * 自己那一行的高度）。这两件事只有这里（能看见 `lines` 全貌）做得了。
+     *
+     * ## 「同一个盒子」怎么判定
+     *
+     * 用 **实例同一性**（`===`）：同一段落的各行共享同一个 [EpubBox] 实例
+     * （见 [io.legado.app.model.localBook.epubcss.EpubBoxFrame] 的注释），
+     * 跨页时下一页会重新起一段 ⇒ 下一页的第一行自然成为它自己的 owner。
+     *
+     * 🔴 不用 `TextPage.adjacentGap` 那套「背景签名」判据：签名相同说明**观感**一样，
+     * 但两个相邻且底色相同的独立段落各自都该有自己的影子，合并成一个会让中间那道
+     * 本该有的影子消失。
+     */
+    private fun prepareBoxShadow() {
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            line.boxShadowOwner = false
+            val box = line.boxFrame?.box
+            if (box == null || box.shadow == null) {
+                i++
+                continue
+            }
+            var last = i
+            var j = i + 1
+            while (j < lines.size && lines[j].boxFrame?.box === box) {
+                last = j
+                j++
+            }
+            line.boxShadowOwner = true
+            line.boxShadowSpan = lines[last].lineBottom - line.lineTop
+            i = j
+        }
+    }
+
+    /**
+     * 相邻两行之间可以外扩的行距（P4-14）。返回 0 表示不外扩。
+     *
+     * ## 只有「同一种背景」才扩
+     *
+     * 相邻行可能来自不同段落（不同盒子、不同颜色），背景不一样时外扩会把
+     * 别人的地盘涂成本段的颜色。判定用**背景签名**（底色 + 不透明度 + 背景图）
+     * 而不是对象同一性：同一个容器盒子可能被拆成多个 [EpubBox] 实例，
+     * 靠 `===` 会漏扩 ⇒ 又露缝。
+     *
+     * ## 为什么系数是 0.5
+     *
+     * 各行分到的量是相邻行距的一半，两块边界正好落在同一点，
+     * 这就是 `includeLineSpacingMiddle` 的语义：接缝落在行距正中的空白里。
+     *
+     * ## 防越界
+     * 段间距也可能很大，无限制外扩会让卡片盖住页边距。上限取本行自身高度。
+     */
+    private fun adjacentGap(neighbor: TextLine?, line: TextLine): Float {
+        neighbor ?: return 0f
+        val a = line.boxFrame?.box ?: return 0f
+        val b = neighbor.boxFrame?.box ?: return 0f
+        if (!a.isVisible || !b.isVisible) return 0f
+        if (a.backgroundColor != b.backgroundColor) return 0f
+        if (a.opacity != b.opacity) return 0f
+        if (a.background.imageHref != b.background.imageHref) return 0f
+        if (a.backgroundColor == null && a.background.imageHref.isNullOrEmpty()) return 0f
+        val delta = if (neighbor.lineTop > line.lineTop) {
+            /* 邻居在下面：从本行落脚到下一行抬头的距离 */
+            neighbor.lineTop - line.lineBottom
+        } else {
+            /* 邻居在上面：它的落脚到本行抬头的距离 */
+            line.lineTop - neighbor.lineBottom
+        }
+        if (delta <= 0f) return 0f
+        return delta.coerceAtMost(line.height)
     }
 
     fun render(view: ContentTextView): Boolean {

@@ -255,6 +255,14 @@ object EpubStructuredContent {
                 .append('|').append(paragraph.lineHeightEm.num())
                 // P4-12：分页控制位掩码（老缓存没有这一格 ⇒ 读侧按 0）
                 .append('|').append(paragraph.pageBreak)
+                // P4-14：逐段字间距（px，追加字段；0 = 没写，跟随阅读器设置）
+                .append('|').append(paragraph.letterSpacingPx.num())
+                // P4-14：文字阴影（追加字段；空 = 没有）
+                .append('|').append(paragraph.textShadow?.encode().orEmpty())
+                // P4-14：::first-line 首行样式（追加字段；空 = 没写）
+                .append('|').append(paragraph.firstLineStyle?.encode().orEmpty())
+                // P4-16：逐段词间距（px，追加字段；0 = 没写，只对空格生效）
+                .append('|').append(paragraph.wordSpacingPx.num())
                 .append('\n')
             // 正文里的换行在 builder 阶段已被折叠掉；这里兜一道，避免破坏行式结构
             sb.append(paragraph.text.replace('\n', ' ').replace('\r', ' ')).append('\n')
@@ -404,8 +412,11 @@ object EpubStructuredContent {
         .append('|').append(box.border.top?.color?.toString().orEmpty())
         .append('|').append(box.border.right?.widthPx?.num().orEmpty())
         .append('|').append(box.border.right?.color?.toString().orEmpty())
-        .append('|').append(box.border.bottom?.widthPx?.num().orEmpty())
+        .append('|')        .append(box.border.bottom?.widthPx?.num().orEmpty())
         .append('|').append(box.border.bottom?.color?.toString().orEmpty())
+        // P4-15：盒子阴影。追加在尾部 —— 老字段下标一个都不动，
+        // 老缓存取不到这一格就当「没写阴影」（见 [parseBox] 的 getOrNull）。
+        .append('|').append(box.shadow?.encode().orEmpty())
         .toString()
 
     /**
@@ -592,6 +603,18 @@ object EpubStructuredContent {
                 },
                 // P4-12：分页控制位掩码（追加字段，老缓存没有 ⇒ 0 = 不控制分页）
                 pageBreak = if (fields.size > 17) fields[17].toIntOrNull() ?: 0 else 0,
+                // P4-14：逐段字间距（追加字段，老缓存没有 ⇒ 0 = 跟随阅读器设置）
+                letterSpacingPx = if (fields.size > 18) {
+                    fields[18].toFloatOrNull()?.coerceIn(-20f, 100f) ?: 0f
+                } else {
+                    0f
+                },
+                // P4-14：文字阴影（追加字段，老缓存没有 ⇒ null）
+                textShadow = EpubTextShadow.decode(fields.getOrNull(19)),
+                // P4-14：::first-line（追加字段，老缓存没有 ⇒ null）
+                firstLineStyle = EpubFirstLineStyle.decode(fields.getOrNull(20)),
+                // P4-16：逐段词间距（追加字段，老缓存没有 ⇒ 0 = 跟随阅读器）
+                wordSpacingPx = fields.getOrNull(21)?.toFloatOrNull()?.coerceIn(-20f, 100f) ?: 0f,
                 text = text,
                 runs = runs,
                 box = box,
@@ -721,7 +744,12 @@ object EpubStructuredContent {
                 /* P4-10：追加字段。宽容读法 —— 老缓存（P10 及更早）没有这几项，
                  * 取不到就当「作者没写」，而不是把整段盒子作废。 */
                 widthPx = f.getOrNull(24 + offset)?.toFloatOrNull() ?: 0f,
-                widthPercent = f.getOrNull(25 + offset)?.toFloatOrNull() ?: 0f
+                widthPercent = f.getOrNull(25 + offset)?.toFloatOrNull() ?: 0f,
+                /* P4-15：盒子阴影（第 34 格，紧跟 bottom.color 之后）。
+                 * 同样是宽容读 —— 老缓存没有这一格 ⇒ null。
+                 * 🔴 下标错了会读到 `bottom.border.color`（一个 Int 串），
+                 * `EpubBoxShadow.decode` 会因为 split 不出 5 段返回 null ⇒ 静默失效。 */
+                shadow = EpubBoxShadow.decode(f.getOrNull(34 + offset))
             )
         }.getOrNull()
     }

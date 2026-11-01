@@ -3,6 +3,7 @@ package io.legado.app.ui.book.read.page.entities
 import android.annotation.SuppressLint
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -22,15 +23,19 @@ import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.EpubFontStore
 import io.legado.app.model.localBook.epubcss.EpubBackgroundRepeat
 import io.legado.app.model.localBook.epubcss.EpubBackgroundSize
+import io.legado.app.model.localBook.epubcss.EpubBox
 import io.legado.app.model.localBook.epubcss.EpubBoxFrame
 import io.legado.app.model.localBook.epubcss.EpubFloatFrame
 import io.legado.app.model.localBook.epubcss.EpubSizeValue
+import io.legado.app.model.localBook.epubcss.EpubTextShadow
 import io.legado.app.model.localBook.epubcss.scaleOf
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextPage.Companion.emptyTextPage
 import io.legado.app.ui.book.read.page.entities.column.BaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
+import io.legado.app.ui.book.read.page.provider.BoxAlpha
+import io.legado.app.ui.book.read.page.provider.BoxSeam
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.canvasrecorder.recordIfNeededThenDraw
@@ -310,8 +315,16 @@ data class TextLine(
         if (extraLetterSpacing != 0f) {
             paint.letterSpacing += extraLetterSpacing
         }
+        /* P4-16：书籍 CSS 的字距/词距。**必须补进 paint**，否则「列坐标按含间距算、
+         * 字形按不含间距推进」⇒ 整行画窄，两端对齐的右边缘差一截。 */
+        if (cssLetterSpacingPx != 0f) {
+            paint.letterSpacing += cssLetterSpacingPx / paint.textSize
+        }
         if (wordSpacing != 0f) {
             paint.wordSpacing = wordSpacing
+        }
+        if (cssWordSpacingPx != 0f) {
+            paint.wordSpacing += cssWordSpacingPx
         }
         val offsetX = if (atLeastApi35) letterSpacingHalf else extraLetterSpacingOffsetX
         val y = lineBase - lineTop
@@ -418,6 +431,74 @@ data class TextLine(
     }
 
     /**
+     * 相邻行之间的实际行距（P4-14），绘制盒子背景时用。
+     *
+     * 「每行画一块矩形」在**有行距**时会露出缝：`lineBottom` 到下一行 `lineTop`
+     * 之间那段（含行距、缩进差异、行内大字号撑高）不属于任何一行，
+     * 于是愚者途径那种整块卡片看起来是「一条条白块」。
+     *
+     * 解决办法不是重组绘制结构，而是**逐行矩形向上下各外扩半个行距**
+     * （等价于 `includeLineSpacingMiddle` 的语义）：相邻行的盒子恰好在行距中点相接，
+     * 接缝落在行距正中的空白里，视觉上就是一整块。
+     *
+     * 🔴 必须是**实际测得的行距**，不能用配置的 `lineSpacingExtra` ——
+     * 段首缩进、行内混排大字号、段间距都会让两者对不上。
+     * 由 `TextPage.drawPage` 在绘制前据相邻行填好，0 = 不外扩。
+     */
+    var boxGapBefore: Float = 0f
+    var boxGapAfter: Float = 0f
+
+    /**
+     * 书籍 CSS 写的 `letter-spacing` / `word-spacing`（px，P4-16）。0 = 没写。
+     *
+     * ## 为什么要单独存一份，而不是直接并进 [extraLetterSpacing] / [wordSpacing]
+     *
+     * 后两个是**排版算出来的**（两端对齐把余量摊给字距或空格），每行都不一样，
+     * 由 `addCharsToLineJustify` 赋值（不是累加）。CSS 这两份是**作者意图**，
+     * 每行都一样、且与对齐余量**相加**关系。混在一个字段里，任何一处「赋值」都会把
+     * 作者意图抹掉，而赋值点有四五个、分散在三个函数里 —— 漏一个就是「有的行有字距、
+     * 有的行没有」。
+     *
+     * ## 为什么绘制必须补上
+     *
+     * 排版层把这两份折进了 `widthsArray`（断行、列宽、对齐都跟着走），而快绘制是
+     * **一次 `drawText` 画整行**，字形推进完全由 paint 决定。paint 里没有这两份，
+     * 画出来的行就比列坐标**窄**一截 —— 表现是「两端对齐的最后一行左边缘到了、
+     * 右边缘差一截」，字距一多就非常明显。
+     */
+    var cssLetterSpacingPx: Float = 0f
+    var cssWordSpacingPx: Float = 0f
+
+    /**
+     * 本行负责画整个盒子的 `box-shadow`（P4-15）。
+     *
+     * 🔴 **一个盒子只许有一行画阴影**：阴影是半透明的，逐行各画一次会在相邻行的
+     * 模糊重叠区叠加 —— 表现为卡片右侧/下方出现一道道横向深带。所以 `TextPage.drawPage`
+     * 在绘制前扫一遍，只把「同一盒子在本页的第一行」标成 owner。
+     *
+     * 跨页盒子的每一页各有一个 owner（下一页的第一行也是 owner），
+     * 这样翻页时才不会出现「第二页的卡片没有影子」。
+     */
+    var boxShadowOwner: Boolean = false
+
+    /**
+     * 盒子在本页的总高（px，P4-15）：从**本行 lineTop** 到本盒末行 lineBottom。
+     *
+     * 只有 [boxShadowOwner] 为 true 时有意义。阴影是「整个盒子的形状」投影出来的，
+     * 一行不知道盒子有多高，只能由 `TextPage.drawPage` 那个能看见全部行的地方填。
+     */
+    var boxShadowSpan: Float = 0f
+
+    /**
+     * 本行的文字阴影（P4-14）。来自段落让的 `text-shadow`，整行共用一个。
+     *
+     * 挂在行上而不是列上：[TextColumn.draw] 的默认分支用的是全局共享 paint，
+     * 阴影必须「画完就恢复」，否则同一页后面的行都会带上。把它放在行上，
+     * 列只需要在绘制时问一句「这一行有没有阴影」。
+     */
+    var textShadow: EpubTextShadow? = null
+
+    /**
      * 绘制段落盒子（P4-2）：背景色 / 背景图 / 边框 / 圆角 / 透明度。
      *
      * ## 坐标系
@@ -440,13 +521,18 @@ data class TextLine(
      *
      * ## 明确不画
      *
-     * `box-shadow`、`outline`、`background-clip` 不进白名单；
+     * `outline`、`background-clip` 不进白名单；
      * `float` 绕排属 P4-3（这里只画整行宽的盒子）。
+     * P4-15 起 `box-shadow` 会画（[drawBoxShadow]），但只画**外阴影**：
+     * `inset` 在书里没见过，且要 `clip` + 反向绘制，性价比低。
      */
     private fun drawParagraphBox(canvas: Canvas) {
         val frame = boxFrame ?: return
         val box = frame.box
-        if (!box.isVisible) return
+        /* P4-15：只有阴影、没有背景也没有边框的盒子也要进绘制分支（影子得画出来）。
+         * [EpubBox.isVisible] 故意不把 shadow 算进去 —— 它被 `TextPage.adjacentGap`
+         * 用作「有没有底色可外扩」的判据，一个纯阴影盒子不该触发背景外扩。 */
+        if (!box.isVisible && box.shadow == null) return
         val left = frame.left
         val right = frame.right
         val h = height
@@ -454,19 +540,63 @@ data class TextLine(
 
         /* P4-8：延伸区。容器盒子跨段连续的空隙（段距）由排版层记在 frame 上，
          * 背景与左右边框要画进这块空隙，上下边框/圆角仍按 first/last 只在真正的
-         * 盒子端点画。非容器盒子（单段盒子）延伸为 0，行为与之前完全一致。 */
-        val top = -frame.extendTop
-        val bottom = h + frame.extendBottom
+         * 盒子端点画。非容器盒子（单段盒子）延伸为 0，行为与之前完全一致。
+         *
+         * 🔴 P4-16 复核修的两点（都是「半透明底色才看得见」的叠印）：
+         *
+         * 1. **叠缝只在底色不透明时才加**。相邻两行各向外多吃 `BoxSeam.OVERLAP_PX`，
+         *    中间就有一段 `2 × BoxSeam.OVERLAP_PX` 被画两遍。不透明色画两遍看不出来；
+         *    半透明（真书：诡秘 `.box` rgba(92,92,73,0.57)、道诡异仙 `.zzsm`
+         *    rgba(247,250,249,0.8)）画两遍就是**每条行界一道更深 1px 的横带**。
+         *
+         * 2. **延伸与半行距外扩取 `maxOf` 而不是相加**。两者覆盖的是同一段空隙
+         *    （P4-8 从 padding 算、P4-14 从实测行距算），相加会让交界处再叠一层。
+         *    `maxOf` 保证「够长即可」：谁覆盖得多用谁，不叠加。
+         */
+        val seam = BoxSeam.overlapPx(
+            backgroundColorAlpha = box.backgroundColor?.let { BoxAlpha.of(it, 1f) },
+            opacity = box.opacity
+        )
+        val top = -BoxSeam.extendPx(frame.extendTop, boxGapBefore, seam)
+        val bottom = h + BoxSeam.extendPx(frame.extendBottom, boxGapAfter, seam)
 
         val paint = PaintPool.obtain()
         paint.isAntiAlias = true
-        val alpha = (box.opacity.coerceIn(0f, 1f) * 255f).toInt()
+        /* 🔴 P4-17：`paint.alpha` 是**赋值**语义 —— `setAlpha()` 把颜色自带的 alpha
+         * 整个换掉，不是相乘。此前这里写 `opacity * 255`，于是所有 `rgba()` 底色
+         * 的 alpha 都被抹成 255：《诡秘之主》`.box{background-color:rgba(92,92,73,0.57)}`
+         * 叠在白底上本该是浅暖灰，真机画成不透明的深橄榄（用户反馈「制作说明的
+         * 背景色没有生效」）。最终 alpha = 颜色 alpha × opacity，见 [BoxAlpha]。 */
+        val shaderAlpha = BoxAlpha.ofOpaque(box.opacity)
 
         val radius = box.borderRadius
         val rTL = if (frame.firstLine) radius.topLeftPx else 0f
         val rTR = if (frame.firstLine) radius.topRightPx else 0f
         val rBL = if (frame.lastLine) radius.bottomLeftPx else 0f
         val rBR = if (frame.lastLine) radius.bottomRightPx else 0f
+
+        /* ---------------- 阴影（P4-15） ----------------
+         * 必须在背景之前：CSS 外阴影画在盒子底下，且**被盒子自身裁掉**
+         * （border-box 内部不显示影子）。 */
+        if (boxShadowOwner) {
+            /* 盒子底边用 [boxShadowSpan]（本行 lineTop 到盒末行 lineBottom 的距离），
+             * **不是** `top + span`：`top` 已经把容器延伸/半行距外扩算进去了，
+             * 再加一次会让影子比盒子高出一块。 */
+            drawBoxShadow(
+                canvas = canvas,
+                box = box,
+                left = left,
+                right = right,
+                top = top,
+                bottom = boxShadowSpan.coerceAtLeast(h),
+                firstLine = frame.firstLine,
+                lastLine = frame.lastLine,
+                rTL = rTL,
+                rTR = rTR,
+                rBL = rBL,
+                rBR = rBR
+            )
+        }
 
         /* ---------------- 背景 ---------------- */
         val hasColor = box.backgroundColor != null
@@ -487,24 +617,24 @@ data class TextLine(
                 paint.style = Paint.Style.FILL
                 if (shader != null) {
                     paint.shader = shader
-                    paint.alpha = alpha
+                    paint.alpha = shaderAlpha
                     canvas.drawPath(path, paint)
                     paint.shader = null
                 } else if (hasColor) {
                     paint.color = box.backgroundColor!!
-                    paint.alpha = alpha
+                    paint.alpha = BoxAlpha.of(box.backgroundColor!!, box.opacity)
                     canvas.drawPath(path, paint)
                 }
             } else {
                 paint.style = Paint.Style.FILL
                 if (shader != null) {
                     paint.shader = shader
-                    paint.alpha = alpha
+                    paint.alpha = shaderAlpha
                     canvas.drawRect(rect, paint)
                     paint.shader = null
                 } else if (hasColor) {
                     paint.color = box.backgroundColor!!
-                    paint.alpha = alpha
+                    paint.alpha = BoxAlpha.of(box.backgroundColor!!, box.opacity)
                     canvas.drawRect(rect, paint)
                 }
             }
@@ -523,9 +653,13 @@ data class TextLine(
              * 画一条边。`@param x1/y1/x2/y2` 已含半线宽的居中修正。
              */
             fun side(widthPx: Float, color: Int?) {
+                val sideColor = color ?: baseColor
                 paint.strokeWidth = widthPx
-                paint.color = color ?: baseColor
-                paint.alpha = alpha
+                paint.color = sideColor
+                /* 边框色也可能是 rgba（诡秘 `.box` 的 `#20F2f0` 不透明，但
+                 * `.zzsm1{border:1px solid rgba(0,0,0,.2)}` 这类写法不少）——
+                 * 同样不能把颜色自带的 alpha 抹掉。 */
+                paint.alpha = BoxAlpha.of(sideColor, box.opacity)
             }
             val lw = border.leftWidthPx
             if (lw > 0f) {
@@ -583,6 +717,109 @@ data class TextLine(
         }
 
         PaintPool.recycle(paint)
+    }
+
+    /**
+     * 绘制 `box-shadow`（P4-15）。
+     *
+     * ## 画法
+     *
+     * 用 `Paint.setShadowLayer` 画一个**比盒子大 spread 的圆角矩形**，再把这个矩形
+     * 本身从画布上裁掉 —— 剩下的就是 CSS 语义里的外阴影（盒子内部不显示影子）。
+     *
+     * 🔴 **必须挖洞**：`setShadowLayer` 会「先画影子、再画形状本体」，形状本体是用
+     * [Paint.color] 画的不透明色。不挖洞的话，`background` 为空的盒子（书里很常见，
+     * 很多卡片只有 `border` + `box-shadow`）会被填成一整块黑 —— 比不画还糟。
+     *
+     * ## 挖洞的 API 门槛
+     *
+     * `Canvas.clipOutPath` 要 API 26。更低的版本只能靠「之后画的不透明背景盖住本体」，
+     * 而那只在这盒子确实有不透明底色/底图时才成立 —— 否则**宁可整条不画**：
+     * 少一个影子只是观感差一点，多一块黑矩形是明显的错误。
+     *
+     * ## 为什么整段进出 `save/restore`
+     *
+     * `clipOutPath` 改的是全局裁剪区，不还原会连后面的正文一起裁掉。
+     * `PaintPool` 的 paint 是复用的，`clearShadowLayer()` 必须在归还前调用。
+     */
+    @SuppressLint("NewApi")
+    private fun drawBoxShadow(
+        canvas: Canvas,
+        box: EpubBox,
+        left: Float,
+        right: Float,
+        top: Float,
+        bottom: Float,
+        firstLine: Boolean,
+        lastLine: Boolean,
+        rTL: Float,
+        rTR: Float,
+        rBL: Float,
+        rBR: Float
+    ) {
+        val shadow = box.shadow ?: return
+        if (bottom <= top + 0.5f || right <= left + 0.5f) return
+        /* 三个量全为 0 时这个「阴影」什么也看不见（影子与本体重合、又被裁掉），
+         * 直接省掉一次 save/clip/draw。 */
+        if (shadow.blurPx <= 0f && shadow.dxPx == 0f && shadow.dyPx == 0f &&
+            shadow.spreadPx == 0f
+        ) return
+
+        val coverOpaque = box.backgroundColor?.let { Color.alpha(it) == 0xFF } == true ||
+            !box.background.imageHref.isNullOrEmpty()
+        if (!atLeastApi26 && !coverOpaque) return
+
+        val spread = shadow.spreadPx
+        val alpha = (box.opacity.coerceIn(0f, 1f) * Color.alpha(shadow.color)).toInt()
+            .coerceIn(0, 255)
+        if (alpha == 0) return
+        val shadowColor = Color.argb(
+            alpha,
+            Color.red(shadow.color),
+            Color.green(shadow.color),
+            Color.blue(shadow.color)
+        )
+
+        val hole = RectF(left, top, right, bottom)
+        val shape = RectF(
+            left - spread,
+            top - spread,
+            right + spread,
+            bottom + spread
+        )
+        /* CSS：外扩 spread 之后圆角半径同样加 spread（不然影子四个角会是尖的）。 */
+        val radii = floatArrayOf(
+            if (firstLine) rTL + spread else 0f, if (firstLine) rTL + spread else 0f,
+            if (firstLine) rTR + spread else 0f, if (firstLine) rTR + spread else 0f,
+            if (lastLine) rBR + spread else 0f, if (lastLine) rBR + spread else 0f,
+            if (lastLine) rBL + spread else 0f, if (lastLine) rBL + spread else 0f
+        )
+        val holeRadii = floatArrayOf(
+            if (firstLine) rTL else 0f, if (firstLine) rTL else 0f,
+            if (firstLine) rTR else 0f, if (firstLine) rTR else 0f,
+            if (lastLine) rBR else 0f, if (lastLine) rBR else 0f,
+            if (lastLine) rBL else 0f, if (lastLine) rBL else 0f
+        )
+
+        val save = canvas.save()
+        if (atLeastApi26) {
+            val holePath = Path()
+            holePath.addRoundRect(hole, holeRadii, Path.Direction.CW)
+            canvas.clipOutPath(holePath)
+        }
+        val paint = PaintPool.obtain()
+        paint.isAntiAlias = true
+        paint.style = Paint.Style.FILL
+        /* 形状本体用什么颜色无所谓（会被裁掉/被背景盖住），但**必须不透明** ——
+         * 模糊遮罩的形状 alpha 取自绘制的覆盖率 × paint alpha，透明就什么都画不出。 */
+        paint.color = Color.BLACK
+        paint.setShadowLayer(shadow.blurPx, shadow.dxPx, shadow.dyPx, shadowColor)
+        val shapePath = Path()
+        shapePath.addRoundRect(shape, radii, Path.Direction.CW)
+        canvas.drawPath(shapePath, paint)
+        paint.clearShadowLayer()
+        PaintPool.recycle(paint)
+        canvas.restoreToCount(save)
     }
 
     /**
@@ -689,7 +926,15 @@ data class TextLine(
         }
         /* P4-12：有行内样式的行只能逐列画（一次 drawText 只有一个 paint）。 */
         if (hasRunStyle) return false
-        if (wordSpacing != 0f && (!atLeastApi26 || !wordSpacingWorking)) {
+        /* P4-14：文字阴影同理 —— 快绘制是一次 drawText 喂整行字符串，
+         * 阴影层只能通过单独的 paint 生效。 */
+        if (textShadow != null) return false
+        /* P4-16：书籍 CSS 的词距同样依赖 `Paint.wordSpacing`（API 26+ 且要真能生效），
+         * 老系统上它是个空操作 ⇒ 快绘制会「按含词距的列坐标画、按不含词距的字形推进」，
+         * 退回逐列才不会错位。 */
+        if ((wordSpacing != 0f || cssWordSpacingPx != 0f) &&
+            (!atLeastApi26 || !wordSpacingWorking)
+        ) {
             return false
         }
         return searchResultColumnCount == 0
@@ -711,6 +956,12 @@ data class TextLine(
     @SuppressLint("NewApi")
     companion object {
         val emptyTextLine = TextLine()
+        /**
+         * 相邻两块盒子背景相接处的**重叠量**（px）。
+         *
+         * 半行距外扩让两块边界正好落在同一点，两次抗锯齿各吃掉半个像素 ⇒
+         * 中间露出一条发丝缝。多叠 0.5px 的成本远小于接缝可见的代价。
+         */
         private val atLeastApi26 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
         val atLeastApi28 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
         private val atLeastApi35 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM

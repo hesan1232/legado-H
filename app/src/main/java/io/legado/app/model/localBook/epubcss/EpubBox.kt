@@ -1,5 +1,7 @@
 package io.legado.app.model.localBook.epubcss
 
+import java.util.Locale
+
 /**
  * 段落盒子（P4-1）。
  *
@@ -30,6 +32,111 @@ package io.legado.app.model.localBook.epubcss
  * - `box-shadow`、`outline`、`background-clip`：不进白名单
  * - `opacity` 不做真图层混合（`saveLayer` 代价高），只折进背景色/边框色的 alpha
  */
+/**
+ * CSS `box-shadow`（P4-15）。
+ *
+ * 真书样本（决定了必须认哪些写法）：
+ * ```
+ * .duokan-image-gallery-cell { box-shadow: 5px 5px 5px #888888 }   // 诡秘之主
+ * box-shadow: 4px 4px 5px #a49d9d;                                 // 凡人
+ * box-shadow: 0 0 1em #E659E7;                                     // 凡人（无单位 + em）
+ * box-shadow: 0px 0px 2px rgba(25,25,112,0.1);                     // 道诡异仙
+ * box-shadow: 2% 2% 5% rgba(33,33,33,0.6);                         // 凡人（非法的 % 偏移）
+ * ```
+ *
+ * 🔴 **只画外阴影**：`inset` 在书里没见过，且需要 `clip` + 反向绘制，性价比低。
+ * 🔴 **`%` 当 px 用**：CSS 里 `box-shadow` 的偏移不接受百分比（只有 `spread` 相关的
+ * 少数实现认），作者写 `%` 是笔误；按 px 解释比整条丢弃更接近他的意图。
+ */
+data class EpubBoxShadow(
+    val dxPx: Float,
+    val dyPx: Float,
+    val blurPx: Float,
+    val spreadPx: Float = 0f,
+    val color: Int
+) {
+    fun encode(): String = "$dxPx,$dyPx,$blurPx,$spreadPx,$color"
+
+    companion object {
+        fun decode(raw: String?): EpubBoxShadow? {
+            if (raw.isNullOrBlank()) return null
+            val p = raw.split(',')
+            if (p.size < 5) return null
+            val c = p[4].toIntOrNull() ?: return null
+            return EpubBoxShadow(
+                dxPx = p[0].toFloatOrNull() ?: 0f,
+                dyPx = p[1].toFloatOrNull() ?: 0f,
+                blurPx = p[2].toFloatOrNull() ?: 0f,
+                spreadPx = p[3].toFloatOrNull() ?: 0f,
+                color = c
+            )
+        }
+
+        /**
+         * 解析一段 `box-shadow` 值。认不出返回 null（当作没写）。
+         *
+         * 与 `text-shadow` 的差别：这里多了第四个长度（spread），
+         * 且颜色可以夹在中间 —— 逐 token 试长度解释，其余当颜色。
+         */
+        fun parse(
+            raw: String?,
+            fontSizePx: Float,
+            baseTextSizePx: Float
+        ): EpubBoxShadow? {
+            if (raw.isNullOrBlank()) return null
+            /* 多重阴影只取第一条（CSS 里第一条画在最上层）。必须先在**顶层逗号**处切开：
+             * `rgba(33,33,33,0.6)` 内部的逗号在括号里，不能被当成分隔符。 */
+            val first = EpubCss.splitCommaList(raw).firstOrNull() ?: return null
+            /* 用 [EpubCss.splitValueList] 而不是按空白切：`rgba(33, 33, 33, 0.6)`
+             * 这种带空格的写法被按空白切开会碎成四个无法解释的 token。 */
+            val tokens = EpubCss.splitValueList(first)
+            if (tokens.any { it.equals("inset", true) }) return null
+            val nums = ArrayList<Float>(4)
+            var color: Int? = null
+            for (token in tokens) {
+                val len = lengthPx(token, fontSizePx, baseTextSizePx)
+                if (len != null && nums.size < 4) {
+                    nums.add(len)
+                } else if (color == null) {
+                    color = EpubColor.parse(token)
+                }
+            }
+            val c = color ?: return null
+            if (nums.size < 2) return null
+            return EpubBoxShadow(
+                dxPx = nums[0],
+                dyPx = nums[1],
+                blurPx = nums.getOrElse(2) { 0f },
+                spreadPx = nums.getOrElse(3) { 0f },
+                color = c
+            )
+        }
+
+        /**
+         * px / em / rem / pt / 无单位；`%` 按 px 兜底（作者笔误，见类注释）。
+         *
+         * 🔴 **必须先剥掉单位再 `toFloatOrNull`**：`5px`.toFloatOrNull() 是 null，
+         * 直接拿原串去转会让「带单位的长度」全部被误判成「不是长度」（进而当颜色试，
+         * 再失败被丢掉）—— 表现是所有 `box-shadow` 静默失效。
+         */
+        private fun lengthPx(token: String, fontPx: Float, basePx: Float): Float? {
+            val v = token.trim().lowercase(Locale.ROOT)
+            val unitAt = v.indexOfFirst { it !in '0'..'9' && it != '.' && it != '-' && it != '+' }
+            val numText = if (unitAt < 0) v else v.substring(0, unitAt)
+            val unit = if (unitAt < 0) "" else v.substring(unitAt)
+            val n = numText.toFloatOrNull() ?: return null
+            return when (unit) {
+                "", "px" -> n
+                "rem" -> n * basePx
+                "em" -> n * fontPx
+                "pt" -> n * 4f / 3f
+                "%" -> n
+                else -> null
+            }
+        }
+    }
+}
+
 data class EpubBox(
     /** `background-color`（ARGB）；null = 未指定 */
     val backgroundColor: Int? = null,
@@ -43,6 +150,8 @@ data class EpubBox(
     val margin: EpubEdgeValue = EpubEdgeValue.Zero,
     /** 0..1，[Float.NaN] 表示未指定（跟随 1.0） */
     val opacity: Float = 1f,
+    /** P4-15：`box-shadow`（不含 `inset`）。null = 没写 */
+    val shadow: EpubBoxShadow? = null,
     /**
      * 作者写的**内容宽度**（绝对 px，P4-10）。0 = 未指定（auto，撑满可用宽度）。
      *
@@ -132,7 +241,12 @@ data class EpubBox(
              * 这里的入参已经是「祖先链累乘」之后的结果（同图片宽度的算法）。
              * 0 = 没写百分比宽度。
              */
-            widthPercent: Float = 0f
+            widthPercent: Float = 0f,
+            /**
+             * P4-15：正文基准字号（px）。`box-shadow` 里的 `em` / `rem` 要按它折算，
+             * 单独构造盒子（单测 / 直接 new）时给个常见值兜底。
+             */
+            baseTextSizePx: Float = 16f
         ): EpubBox? {
             val border = style.border
             val borderVisible = border.hasAnySide
@@ -173,10 +287,17 @@ data class EpubBox(
                 padding = style.padding.scaled(scale),
                 margin = style.margin.scaled(scale),
                 opacity = style.opacity.coerceIn(0f, 1f),
+                /* P4-15：盒子阴影。从 `rawDeclarations` 取而不是新加计算字段 ——
+                 * 它和 `duokan-bleed` 一样是「只留原值、下游消费」的那一类。 */
+                shadow = EpubBoxShadow.parse(
+                    raw = style.rawDeclarations["box-shadow"]?.value,
+                    fontSizePx = style.fontSizePx ?: baseTextSizePx,
+                    baseTextSizePx = baseTextSizePx
+                ),
                 widthPx = boxWidthPx.coerceAtLeast(0f),
                 widthPercent = boxWidthPercent.coerceIn(0f, 1f)
             )
-            return if (box.isVisible || box.hasGeometry) box else null
+            return if (box.isVisible || box.hasGeometry || box.shadow != null) box else null
         }
     }
 }

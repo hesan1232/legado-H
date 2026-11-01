@@ -196,7 +196,44 @@ data class EpubParagraph(
      *
      * null = 用阅读器设置的正文字体（绝大多数网络小说）。
      */
-    val fontPath: String? = null
+    val fontPath: String? = null,
+
+    /**
+     * 作者显式写的 `letter-spacing`（px，P4-14）。**0 = 没写**。
+     *
+     * 与阅读器的全局「字间距」是两件事：全局那份压在 `contentPaint` 上、
+     * 作用于**所有**文本；这一份只作用于**这一段**，且叠加在全局之上
+     * —— 书的排版意图（题注、封面副标题拉宽）不能被用户设置抹掉。
+     */
+    val letterSpacingPx: Float = 0f,
+
+    /**
+     * 作者显式写的 `word-spacing`（px，P4-16）。**0 = 没写**。
+     *
+     * 与 [letterSpacingPx] 的区别是**作用对象**：`letter-spacing` 加在每个字之间，
+     * `word-spacing` 只加在**空格**（U+0020）上。中文正文没有空格 ⇒ 对中文几乎无效，
+     * 它是西文书（尤其制书模板里 `word-spacing:0.1em` 拉宽排版）才用得上的属性。
+     *
+     * 🔴 与两端对齐的「词间距拉伸」不是一回事：那是排版算出来的余量分配
+     * （`TextLine.wordSpacing`），这里存的是**作者意图**，两者在绘制时相加。
+     */
+    val wordSpacingPx: Float = 0f,
+
+    /**
+     * P4-14：整段的 `text-shadow`。null = 没有。
+     *
+     * 放在段落而不是 [runs] 上，是因为这条声明绝大多数写在块级元素上
+     * （标题、题注），没必要为了它给每个字符都建一个 run 对象。
+     */
+    val textShadow: EpubTextShadow? = null,
+
+    /**
+     * P4-14：`::first-line` 的首行样式。null = 作者没写。
+     *
+     * 只在**本段真正渲染出来的第一行**生效；跨页时被分页切开的下半段
+     * 不再算首行（CSS 语义如此，浏览器也不会给它的第一行套 `::first-line`）。
+     */
+    val firstLineStyle: EpubFirstLineStyle? = null
 ) {
 
     /** 本段被摘出来单独绘制的前置字符（目前只有首字下沉，按顺序拼接） */

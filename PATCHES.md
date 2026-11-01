@@ -1272,8 +1272,315 @@ FULLSCREEN 图的 `bleed` 是 0** ⇒ `maxHeight` 只有版心高度，图顶到
 
 **已知取舍**（本批未做，等下一轮真机复核）
 
-- 容器盒子背景**按行绘制**，行与行之间的行距段没覆盖 ⇒ 愚者途径那种卡片看着是「一条条白块」（`004248`）。要连成一块得把「行」改成「段的连续区间」重新组织绘制。
+- 容器盒子背景**按行绘制**，行与行之间的行距段没覆盖 ⇒ 愚者途径那种卡片看着是「一条条白块」（`004248`）。→ **P4-15 已用「半行距外扩」修掉**，见 #39。
 - `TextColumn` 通路以外的九个绘制点（页码/页眉/注释小字）还没有统一的样式出口。
+
+### 39. `P4-15` — 剩下的三项 CSS + 画廊手势收窄 + 容器背景连块
+
+**触发**：用户逐条点名「`:first-line` / `text-shadow` / 逐段 `letter-spacing` / 画廊竖向拖拽手感」
+都要做，并追加一条硬约束：**「画廊应该是在画廊图拖拽生效，或者是下面的小圆点去点控制，
+而不能接管整页的点击事件」**；另要求把未做项全部列出来（→ `未做项清单.md`）。
+
+**改动**
+
+| 文件 | 改动 |
+|---|---|
+| `ReadView` | 🔴 DOWN 判据从「这一页是不是图集页」改成 **「手指落在画廊图上」**（`galleryHitTest`）。原先图集页任意位置按下都被图集吞掉 —— 用户点页面是想开菜单/翻页，结果变成切下一张图 |
+| `PageView` / `ContentTextView` | 新增 `galleryHitTest`，坐标换算与 `onClick` 严格一致（减 `imgBgPaddingStart` / `contentTopOffset`）；只认图片矩形，**不认圆点带**，单帧也不认 |
+| `TextLine` / `TextPage` | 容器背景**逐行矩形 + 半行距外扩**：`TextPage.drawPage` 绘制前按相邻行算 `boxGapBefore/After`（实测行距，不是配置的 `lineSpacingExtra`），`drawParagraphBox` 上下各扩 `gap/2 + 0.5px` 叠缝。判定用**背景签名**（底色+不透明度+背景图）而不是对象同一性 |
+| `EpubParagraph` / builder / 缓存 | 新增 `letterSpacingPx`（`P|` 第 19 字段）、`textShadow`（第 20）、`firstLineStyle`（第 21）；全部**追加在行尾**，老缓存按 `fields.size` 宽容读 |
+| `EpubComputedStyle` | 新增 `EpubTextShadow`（单层：`dx dy blur color`，颜色可前可后）与 `EpubFirstLineStyle`（sizeScale/粗斜体/下划线/色/字距），各带 `encode`/`decode` |
+| `EpubCss` | `text-shadow` 进白名单；`::first-line` 从「整条选择器作废」改为**保留并打标记**（与 `::first-letter` 同套路），`toSupportedSelector` 返回 `Triple` |
+| `EpubStyleComputer` | `matchRules` 一并跳过 `::first-line`（否则「首行小字号」会套到整段） |
+| `TextChapterLayout` | ① 逐段字间距折进 `widthsArray`（断行前）；② 首行字号变化 ⇒ **两趟断行**（先量一次拿首行字数，改宽再断）；③ `applyFirstLineStyle` 铺首行样式，**排在 `runs` 之前** |
+| `TextColumn` / `TextLine` | 阴影走 `setShaderLayer`，共享 paint 用 `try/finally` 清；`checkFastDraw` 对「有阴影」返回 false |
+
+**这三条 CSS 的共同陷阱**
+
+1. 🔴 **凡是改变字宽的，都必须在断行之前折进 `widthsArray`** —— letter-spacing、行内 `sizeScale`、
+   首行 `font-size` 是同一个坑的三种形态。晚一步就是「按原宽断行、按新尺寸绘制」，表现分别是
+   挤成一团（`004636`）和首行字数不对。
+2. 🔴 **`::first-line` 的字数断行前无从得知** ⇒ 只能两趟。第二趟的首行可能比第一趟少几个字，
+   但差别落在行尾，继续迭代不划算。
+3. 🔴 **背景缝宽必须用实测行距**：首行、段首缩进、行内大字号都会让「配置的行距」与「实际缝隙」对不上。
+4. 🔎 半行距外扩比「重组成段区间」便宜得多（约 20 行 vs 改绘制组织），且接缝落在行距正中的空白里，
+   视觉上就是一整块 —— 这是 `includeLineSpacingMiddle` 的语义。
+
+**单测**：新增 `EpubFirstLineAndShadowTest`（13 条：首行往返 / 不泄漏到整段 / 单冒号老写法 /
+空规则 / 字距 / 阴影三种写法 / 无颜色忽略 / 逐段字距往返）。
+
+### 40. `P4-15b` — `box-shadow`（只画外阴影）
+
+**触发**：用户从「未做项清单」点名 #1（`box-shadow`）+ #5（网格图集）——「都是『图集/卡片看着不像』
+的直接来源，且绘制层改动可控」。本条是 #1。
+
+**真书写法（决定了必须认哪些）**
+
+```
+.duokan-image-gallery-cell { border:1px solid; box-shadow:5px 5px 5px #888888 }  // 诡秘之主
+box-shadow: 4px 4px 5px #a49d9d;                                                // 凡人
+box-shadow: 0 0 1em #E659E7;                                                    // 凡人（无单位+em）
+box-shadow: 2% 2% 5% rgba(33,33,33,0.6);                                        // 凡人（% 是笔误）
+box-shadow: 0px 0px 2px rgba(25,25,112,0.1);                                    // 道诡异仙
+```
+
+**改动**
+
+| 文件 | 改动 |
+|---|---|
+| `EpubCss` | `box-shadow` 进白名单；新增 `splitCommaList`（按**顶层逗号**切，尊重括号）供多重阴影/带空格的 `rgba()` 使用 |
+| `EpubBox` | 新增 `EpubBoxShadow`（dx/dy/blur/spread/color + `encode`/`decode`/`parse`）；`of()` 多一个 `baseTextSizePx` 入参（`em`/`rem` 折算），返回判据加 `shadow != null`（**只有阴影的卡片也必须留盒子**） |
+| `EpubStyleComputer` | 🔴 修 `parseRgbFunction` **丢 alpha** —— 此前 `rgba()` 只取前三通道（那时只用在正文色上），但阴影靠它压淡，丢掉就是一块黑 |
+| `EpubStructuredContent` | `B|`/`K|` 行尾追加第 34 格（阴影），`parseBox` 用 `getOrNull(34+offset)` 宽容读 |
+| `TextPage` | 新增 `prepareBoxShadow()`：绘制前扫一遍，给每个盒子挑**唯一一行**当 owner 并量出 `boxShadowSpan` |
+| `TextLine` | 新增 `drawBoxShadow`：`setShadowLayer` 画「外扩 spread 的圆角矩形」+ `clipOutPath` **挖掉盒子本体** |
+
+**三个坑（都是静默失效，真机上极难排查）**
+
+1. 🔴 **`5px`.toFloatOrNull() 是 null** —— 剥单位之前转 float，所有带单位的长度都会被误判成
+   「不是长度」→ 当颜色试 → 再失败丢掉 ⇒ 整条 `box-shadow` 静默失效。单测里 8 条全红才暴露。
+2. 🔴 **追加落盘字段的下标要重数一遍**：我第一版写 `f[33]`，而 33 是 `bottom.border.color`
+   （一个 Int 串），`decode` 因 split 不出 5 段返回 null ⇒ 又是静默失效。正确是 **34**。
+3. 🔴 **一个盒子只能有一行画阴影**：阴影半透明，逐行各画一次会在相邻行的模糊重叠区叠加 ⇒
+   卡片边上出现一道道横向深带。所以由 `TextPage`（唯一能看见 `lines` 全貌的地方）选 owner。
+   「同一个盒子」用**实例同一性**（`===`），不用 `adjacentGap` 那套背景签名 —— 签名相同只说明
+   观感一样，两个相邻的同底色段落各自都该有自己的影子。
+
+**画法上的取舍**
+
+- **只画外阴影**：`inset` 书里没见过，且要 `clip` + 反向绘制，性价比低 ⇒ 直接返回 null。
+- **必须挖洞**：`setShadowLayer` 会「先画影子、再画形状本体」，本体用不透明色画。不挖洞的话
+  `background` 为空的盒子（书里很常见，很多卡片只有 `border` + `box-shadow`）会被填成一整块黑。
+  `clipOutPath` 要 API 26；更低的版本只在「盒子确实有不透明底色/底图」时才画（靠后续背景盖住），
+  否则**整条不画** —— 少一个影子只是观感差一点，多一块黑矩形是明显的错误。
+- **`%` 当 px 用**：CSS 的 `box-shadow` 偏移不接受百分比，作者写 `%` 是笔误；按 px 解释比整条丢弃更接近意图。
+
+**单测**：新增 `EpubBoxShadowTest`（14 条：5 种真书写法 / 多重阴影取第一条 / spread /
+`inset` 忽略 / 无颜色忽略 / 只有阴影也留盒子 / em 按段字号 / 落盘往返 / **老缓存缺第 34 格仍能读出盒子**）。
+双变体 **463 / 0 / 0**。
+
+### 41. `P4-16` — 逐段 `word-spacing`（并补上字距/词距的 paint 侧）
+
+**触发**：用户从「未做项清单」先点 #1（已完成，见 #40），#5 核查后无样书实例、
+改成做 #2 `word-spacing`。
+
+**样书核查（先说结论）**：5 本 epub 的 `.css` 与内嵌 `<style>` 里
+`word-spacing` **命中 0 次**；`letter-spacing` 只有《龙族》`.enc_tit{letter-spacing:0.15em}`
+一处。所以这一条是「按规范补齐」，真机验证得等一本真写了它的书。
+
+**改动**
+
+| 文件 | 改动 |
+|---|---|
+| `EpubParagraph` | 新增 `wordSpacingPx`（0 = 没写） |
+| `EpubStructuredContent` | `P|` 行尾追加第 **21** 格；读侧 `getOrNull(21)` 宽容读 |
+| `EpubParagraphBuilder` | 传 `style.wordSpacingPx`（继承属性，body 上写了也会下来） |
+| `ParagraphSpacing`（新） | 字距/词距折进字符级 `widthsArray` 的纯函数，带单测 |
+| `TextChapterLayout.setTypeText` | 新入参 `wordSpacingPx`；断行**之前**折宽；每行挂 `cssLetterSpacingPx`/`cssWordSpacingPx` |
+| `TextLine` | 两个新字段；`fastDrawTextLine` 把它们补进 paint（`letterSpacing / textSize`、`wordSpacing +=`）；`checkFastDraw` 对「CSS 词距 + 无 `wordSpacing` 支持的系统」返回 false |
+
+**顺带修掉的一个真 bug（比 `word-spacing` 本身更值）**
+
+`letter-spacing` 从 P4-14 起就只折进 `widthsArray`，**paint 侧没补**。而快绘制是
+「一次 `drawText` 画整行」，字形推进完全由 paint 决定 ⇒ 列坐标比画出来的宽一截。
+可见后果有两个：
+
+1. 两端对齐的中间行**右边不到版心右缘**（差 `n × letterSpacingPx`）；
+2. 居中的标题（《龙族》`.enc_tit` 就是 `letter-spacing:0.15em` + `text-align:center`）
+   **整体偏左**半行字宽。
+
+P4-16 把两份都补进 paint 后，几何与绘制同源。这条同样是「改变字宽的东西必须在
+断行前折进 `widthsArray`」那个坑的延伸 —— 折了，但只折了一半。
+
+**🔴 一个仍未修的同类点（已记进 `未做项清单` #25）**
+
+`CjkSpacing`（A4 中西文间距，0.25em）也只折 `widthsArray`、paint 侧没有对应，
+症状与上面 `letter-spacing` 一模一样。之所以这次不动它：中西间距只作用于
+「中西文相邻」的那一对字，量比字距小，且 `CjkSpacingTest` 已经把判据钉死，
+贸然改绘制口径会牵动 A4 的全部现有观感 —— 应当单独一批 + 真机并排截图再动。
+
+**取舍**
+
+- 词距**只作用于 U+0020**，不碰全角空格（U+3000）与不断行空格（U+00A0）：
+  Android `Paint.wordSpacing` 就是按空格字形加宽的，多折一个就「断行按宽算、
+  绘制按原宽画」，整行右边缘一路偏出去。
+- 首行缩进的占位字符一律不加（字距词距都不加），否则首行起点像「多缩进了一点」。
+- 与两端对齐的「词距拉伸」（`TextLine.wordSpacing`）分开存：那个是排版算出来的
+  余量、每行都不同且是**赋值**语义，混在一起会被赋值点抹掉。绘制时两者相加。
+
+**单测**：新增 `EpubWordSpacingTest`（8 条：em→px / px / `normal` / 继承 /
+与字距分开记 / 缓存往返 / 老缓存缺第 21 格仍读得出段落 / 没写保持 0）
+与 `ParagraphSpacingTest`（9 条：字距逐字加、缩进跳过、负值不为负；
+词距只认 U+0020、缩进跳过、纯中文不受影响、与字距叠加、缩进越界不崩）。
+双变体 **480 / 0 / 0**。
+
+**收尾时清掉的一处「假动作」**
+
+`EpubParagraphBuilder.flush()` 里原本写着
+
+```kotlin
+letterSpacingPx = if (style.letterSpacingPx > 0f || style.letterSpacingPx < 0f) style.letterSpacingPx else 0f
+wordSpacingPx   = style.wordSpacingPx.takeIf { it != 0f } ?: 0f     // 我第一版自己加的
+```
+
+两个**都是恒等式**（结果永远等于原值），注释却宣称「保留『有没有写』的区分」。
+`Float` 字段表达不了三态，「写了 0」与「没写」在这里本来就同值同处理 ——
+属于典型的「注释承诺了、代码没做」，留着只会让后来人以为这里有什么机关。
+改成直接赋值，注释改成说明「两者同值、要区分得换 `Float?`」。**行为零变化。**
+
+**一个留给真机的疑点（已记 `未做项清单` #26，未改）**
+
+`TextLine.fastDrawTextLine` 的 `offsetX` 在 API 35+ 取 `letterSpacingHalf`，而
+`letterSpacing` 是在补 `cssLetterSpacingPx` **之前**算的（311 行 vs 319 行）。
+两端对齐的 `extraLetterSpacing` 也是「先算 offsetX、后补 paint」的既有口径，
+说明这不是本次漏的 —— 但 CSS 字距要不要同样补一半，只有 API 35 真机能定，
+量级 ≤1.5px，先记不改。
+
+
+### 42. `P4-16b` — 三项「真机复核」：D-05 跨页 / 容器背景外扩 / 首行样式
+
+**触发**：用户要求「真机复核 D-05 / 容器背景外扩 / 首行样式（#10、本批两项）」。
+
+🔎 **先说一个前提**：本机 **没有挂载设备**（`adb devices` 空列表，SDK 在
+`D://AI//rea//tools//android_sdk`）。所以这一轮做的是**真机前置复核** ——
+用仓库里 5 本真书的 CSS/HTML 当证据，对着代码逐条追，找出「只有真机才会暴露」的缺口。
+下面三条都是这么找出来的，不是靠读代码猜的。
+
+**取证结论（决定了哪些能验、哪些不能）**
+
+| 项 | 样书命中 | 能不能真机验 |
+|---|---|---|
+| `rendition:spread` / `page-spread-*` / `spread=` | **0 / 5** | ❌ 一本都没有 |
+| `::first-line` / `:first-line` | **0 / 5** | ❌ 一本都没有 |
+| 半透明容器背景（可验「外扩叠印」） | 诡秘 `.box` rgba(92,92,73,**0.57**)、道诡异仙 `div.zzsm` rgba(247,250,249,**0.8**)、全职 `div.v2` rgba | ✅ 有实例 |
+
+---
+
+#### 42.1 D-05 跨页图：拼合失败会**整张图消失**（真 bug，已修）
+
+调用点原来是
+
+```kotlin
+if (right != null) { setTypeStructuredSpread(book, src, right); skipSpreadRight = true }
+```
+
+而 `setTypeStructuredSpread` 内部有一串提前 `return`（右半没 src / 图缺失导致
+`getImageSize` 为 0 / 算不出缩放）。**任意一条走到**：左半没画，右半又因为
+`skipSpreadRight` 被跳过 ⇒ 整幅跨页图**凭空消失**，且没有任何回退。
+
+改成「画成了才算拼合成功」：函数返回 `Boolean`，失败则按普通图片段画左半，
+右半照常走它自己的一次迭代。
+
+#### 42.2 容器背景外扩：半透明底色被**叠印**成一条条深带（真 bug，已修）
+
+`TextLine.drawParagraphBox` 里两条延伸机制并存，且**覆盖同一段空隙**：
+
+- P4-8 `extendTop/extendBottom`（从 padding 算）
+- P4-14 `boxGapBefore/After`（从实测行距算，各分一半）
+
+原来是 `extend + gap*0.5 + 0.5叠缝` **相加**，于是相邻两行在交界处叠了一层；
+叠缝本身又是上下各 0.5px ⇒ **每条行界都被画两遍**。
+
+- 底色不透明：画两遍看不出来（这就是为什么之前没人报）；
+- **底色半透明**：`1-(1-α)²`，诡秘 `.box`（α=0.57）叠印后等效 **0.82** ⇒
+  每条行间一道明显更深 1px 的横带。
+
+修法（抽成纯函数 `BoxSeam`，可单测）：
+
+1. **叠缝只给不透明底色**：`(alpha==255 && opacity>=1)` 才加 0.5px。
+   半透明宁可留一条发丝缝（几乎看不见），也不要一道深色带（很明显）。
+2. **延伸与半行距外扩取 `maxOf` 而不是相加**：语义是「够长即可」，谁覆盖得多用谁。
+
+#### 42.3 首行样式：单行段**不重断行**（真 bug，已修）
+
+两趟断行的判据里写了 `specs.size > 1`：
+
+```kotlin
+if (firstLine != null && isFirstLine && specs.size > 1 && abs(scale-1) > 0.001f)
+```
+
+单行段（`specs.size == 1`）直接跳过 ⇒ 首行样式按放大后的字号**画**，
+列坐标却仍是基准字号算出来的 ⇒ **整行右溢出**。而 `::first-line` 覆盖的正是
+「整个第一行」，单行段里它就是整段 —— 放大后应当允许折成两行。
+
+改成不再要求 `specs.size > 1`，且 `n` 在单行时取整段长度（而不是「第一行的字数」）。
+
+---
+
+**🔴 复核留下的两条判据**
+
+1. **「两套机制覆盖同一区间」要主动查**：P4-8 与 P4-14 各自都正确，合起来才出错，
+   而且**只在半透明时显形**（不透明是天然幂等）。这类 bug 读代码看不出来，
+   必须落到「这块的底色是不透明还是半透明」这一层。
+2. **「提前 return + 外面已经置位」是丢内容的经典形状**：D-05 这个
+   （`skipSpreadRight = true` 先置、函数里再 return）与「defer/close 先注册、
+   中间抛异常」是同一类。凡是「消费游标」与「实际产出」分离的地方都要盯。
+
+**单测**：新增 `BoxSeamTest`（8 条：不透明给叠缝 / 半透明 0.57 与 0.8 都不给 /
+`opacity<1` 不给 / 无底色按不透明 / 无邻居用 padding / 有邻居取大 /
+**半透明时叠印高度 = 0** / 不透明时叠印 = 1px）。双变体 **488 / 0 / 0**。
+
+### 43. `P4-17` — 半透明底色被画成实心（`paint.alpha` 是赋值语义）
+
+**触发**：用户报「诡秘之主制作说明的背景色没有生效」。
+
+**取证**（不是猜的）
+
+1. 真书 CSS：`OEBPS/Styles/style.css`
+   ```css
+   .box-bg { background-color: #fff; }                       /* 页面白底 */
+   .box { margin: 0em 50% 0em 0em; padding: 3px; border: 2px solid #20F2f0;
+          border-radius: 10px; background-color: rgba(92,92,73,0.57); }
+   ```
+2. 用仓库里的真书探针（`GuimiDiagnostic`）跑这一页：`containerBox` **在**，
+   `bgC=-1856218039` = `ARGB(145, 92,92,73)`，`first=true` —— 解析侧没问题。
+3. 再补一个「落盘 → 读回」探针：`K|` 行往返后 `containerBox` 依旧是它，
+   `first/last` 也保住了 —— **缓存侧也没问题**。
+4. 对着真机截图量色：卡片是不透明的 **#5C5C49**（92,92,73），而 0.57 的 alpha
+   叠在 `#fff` 上应该是 **#A2A29A**（162,162,154）。差值正好是 alpha 被抹平。
+5. 多看同页截图（`截图/screenshot_20261101_004116_com.duokan.readesxiaolan.jpg`）
+   确认为**浅暖灰卡片 + 青色描边 + 10px 圆角**，只占左半页 —— 与 0.57 叠白底一致。
+
+**根因**
+
+```kotlin
+paint.color = box.backgroundColor!!          // 自带 alpha = 145
+paint.alpha = (box.opacity * 255).toInt()    // 🔴 145 被**换成了** 255
+```
+
+`Paint.setAlpha()` 是**赋值**语义（文档原文：「only assigns the alpha component」），
+不是相乘。所有 `rgba()` 底色因此一律变成实心色。真书里这类写法很常见：
+
+| 书 | 选择器 | 声明 |
+|---|---|---|
+| 诡秘之主 | `div.box` | `rgba(92,92,73,0.57)` |
+| 道诡异仙 | `div.zzsm` | `rgba(247,250,249,0.8)` |
+| 全职高手 | `div.v2` | `rgba(...)` |
+
+顺带让 P4-16b 那条「半透明叠印」修复**此前根本没机会生效** —— 画出来是全不透明的，
+`1-(1-α)²` 的深带自始至终不存在。两处修复是配套的。
+
+**改动**
+
+| 文件 | 改动 |
+|---|---|
+| `BoxAlpha`（新，`page/provider`） | 纯函数：`of(color, opacity)` = 颜色 alpha × opacity；`ofOpaque(opacity)` 给 `BitmapShader` 用。纯位运算，不碰 `android.graphics.Color`（JVM 单测里是空壳） |
+| `TextLine.drawParagraphBox` | 底色 / 背景图 / **边框**三处 alpha 全部改走 `BoxAlpha`；`BoxSeam` 判据里的 `Color.alpha` 也换成 `BoxAlpha.of(it, 1f)` |
+
+**取舍**
+
+- 边框也一起改：`border:1px solid rgba(0,0,0,.2)` 这种写法书里不少，只修底色会剩下
+  「边框深、底色浅」的怪组合。
+- `opacity` 仍然只折进 alpha，不做真图层混合（与此前的取舍一致）—— 差别在
+  「折进去之后不能把颜色自己的 alpha 丢掉」。
+
+**单测**：新增 `BoxAlphaTest`（7 条：不透明仍是 255 / 0.57 与 0.8 不被抹平 /
+**叠白底合成后是浅灰 162 而不是实心 92** / 与 opacity 相乘 / transparent 恒 0 /
+越界夹住 / 背景图只乘 opacity）。双变体 **495 / 0 / 0**。
+
+**🔴 留下的一条判据**：凡是「先 `paint.color = X` 再 `paint.alpha = Y`」的地方，
+Y 必须是**合成后的结果**，否则 X 的 alpha 就被静默丢掉。全仓按这个口径扫过一遍：
+`TextLine` 之外没有第二处（`GalleryPage` 的 `paint.alpha = 170` 是刻意常量，无颜色携带 alpha）。
 
 ## 构建与签名
 

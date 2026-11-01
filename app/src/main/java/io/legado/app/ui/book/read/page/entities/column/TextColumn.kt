@@ -75,6 +75,9 @@ data class TextColumn(
         if (textPaint.color != textColor) {
             textPaint.color = textColor
         }
+        /* P4-14：文字阴影。`textPaint` 是全局共享对象，
+         * `setShadowLayer` 上去了必须在画完清掉 —— 否则后续每一行都带影子。
+         * 这里用 try/finally 而不是「后面记得清」：中途抛异常时污染更难查。 */
         val y = textLine.lineBase - textLine.lineTop
         /* P4-7b：内嵌字体。这里用的 `textPaint` 是全局共享对象（长期就这么用的），
          * 所以按需切换后必须恢复 —— 否则下一行（可能是别的字体或系统字体）会继承它。 */
@@ -83,7 +86,16 @@ data class TextColumn(
         if (typeface != null) {
             textPaint.typeface = typeface
         }
-        drawChar(canvas, textPaint, y)
+        textLine.textShadow?.let {
+            textPaint.setShadowLayer(it.blurPx, it.dxPx, it.dyPx, it.color)
+        }
+        try {
+            drawChar(canvas, textPaint, y)
+        } finally {
+            if (textLine.textShadow != null) {
+                textPaint.clearShadowLayer()
+            }
+        }
         if (typeface != null) {
             textPaint.typeface = oldTypeface
         }
@@ -140,6 +152,11 @@ data class TextColumn(
         when (style.script) {
             1 -> y -= paint.textSize * 0.35f
             2 -> y += paint.textSize * 0.18f
+        }
+        /* P4-14：这里的 paint 是从池里借的临时对象，画完即还，
+         * 不像共享 paint 那样需要 `clearShadowLayer` 复原。 */
+        textLine.textShadow?.let {
+            paint.setShadowLayer(it.blurPx, it.dxPx, it.dyPx, it.color)
         }
         drawChar(canvas, paint, y)
         PaintPool.recycle(paint)

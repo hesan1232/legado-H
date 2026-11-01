@@ -30,6 +30,8 @@ object EpubCss {
      * @param specificity `ids*100 + classes*10 + tags`，见 [cssSpecificity]
      * @param order 规则在**整本书样式表合并后**的序号，后者胜（由 [EpubStyleComputer.collectRules] 重排）
      * @param firstLetter 这条规则来自 `::first-letter`（P4-3）。
+     * @param firstLine 这条规则来自 `::first-line`（P4-14）。同样是 `matchRules`
+     *   要跳过的伪元素规则，由 `EpubParagraphBuilder` 单独折成「首行样式」。
      *
      *   🔴 它**不能参与普通元素匹配** —— `selector` 已经被剥成宿主选择器（`p::first-letter`
      *   → `p`），直接进 [EpubStyleComputer.matchRules] 会把「首字大字」套到整段上，
@@ -41,7 +43,8 @@ object EpubCss {
         val declarations: List<Declaration>,
         val specificity: Int,
         val order: Int,
-        val firstLetter: Boolean = false
+        val firstLetter: Boolean = false,
+        val firstLine: Boolean = false
     )
 
     data class Declaration(
@@ -130,9 +133,10 @@ object EpubCss {
                     .split(',')
                     .map { it.trim() }
                     .mapNotNull { it.toSupportedSelector() }
-                    .forEach { (selector, firstLetter) ->
+                    .forEach { (selector, firstLetter, firstLine) ->
                         rules += Rule(
-                            selector, declarations, selector.cssSpecificity(), order, firstLetter
+                            selector, declarations, selector.cssSpecificity(),
+                            order, firstLetter, firstLine
                         )
                     }
                 order++
@@ -197,6 +201,38 @@ object EpubCss {
         }
         value.substring(start).trim().takeIf { it.isNotBlank() }?.let(result::add)
         return result
+    }
+
+    /**
+     * 按逗号切**顶层**值列表，尊重括号（P4-15）。
+     *
+     * 多重阴影 `box-shadow:0 0 2px #000, 0 1px 4px #333` 必须按顶层逗号切开 ——
+     * 直接按空白切会把第一条的颜色 `#000,` 和 `0` 混在一起，解析出来的影子是错的。
+     * `rgba(33,33,33,0.6)` 内部的逗号在括号里，不切。
+     */
+    fun splitCommaList(value: String): List<String> {
+        val result = arrayListOf<String>()
+        var quote: Char? = null
+        var parenDepth = 0
+        var start = 0
+        for (index in value.indices) {
+            val char = value[index]
+            if (quote != null) {
+                if (char == quote && value.getOrNull(index - 1) != '\\') quote = null
+                continue
+            }
+            when (char) {
+                '\'', '"' -> quote = char
+                '(' -> parenDepth++
+                ')' -> if (parenDepth > 0) parenDepth--
+                ',' -> if (parenDepth == 0) {
+                    result += value.substring(start, index)
+                    start = index + 1
+                }
+            }
+        }
+        result += value.substring(start)
+        return result.map { it.trim() }.filter { it.isNotEmpty() }
     }
 
     private fun splitDeclarations(style: String): List<String> {
@@ -277,37 +313,39 @@ object EpubCss {
     /**
      * @return `(选择器, 是否来自 ::first-letter)`；null = 整条选择器作废。
      */
-    private fun String.toSupportedSelector(): Pair<String, Boolean>? {
-        val (normalized, firstLetter) = normalizeSelectorPseudo() ?: return null
+    private fun String.toSupportedSelector(): Triple<String, Boolean, Boolean>? {
+        val (normalized, firstLetter, firstLine) = normalizeSelectorPseudo() ?: return null
         val replaced = normalized.replace("|", "\\:")
         val selector = if (replaced.isBlank()) {
             /* `::first-letter{...}` 单独成规则（没有宿主选择器）⇒ 等价于 `*::first-letter`。
              * 普通规则走到这里是病态输入，只能作废。 */
-            if (firstLetter) "*" else return null
+            if (firstLetter || firstLine) "*" else return null
         } else {
             replaced
         }
         if (selector.indexOfAny(charArrayOf('{', '}', ';')) >= 0) return null
-        return selector to firstLetter
+        return Triple(selector, firstLetter, firstLine)
     }
 
     /**
      * 伪类/伪元素规整（§移植差异 ②）。
      *
-     * - 伪元素（`::before` / `::first-line` / `:before`）→ **整条选择器作废**。
+     * - 伪元素（`::before` / `:before`）→ **整条选择器作废**。
      *   原版把这些剥掉后把 `p::before` 变成 `p`，等于把装饰规则套到正文段落上。
-     * - **`::first-letter` 例外**（P4-3）：剥掉伪元素但**保留规则并打标记**。
-     *   首字下沉在 EPUB 里几乎只有这一种标准写法，丢掉它等于不支持首字下沉；
-     *   打标记是为了让它不进普通匹配（否则整段变成大字）。
+     * - **`::first-letter` 例外**（P4-3）与 **`::first-line` 例外**（P4-14）：
+     *   剥掉伪元素但**保留规则并打标记**。首字下沉、首行特殊样式的 libro 写法
+     *   就只此一种，丢掉等于不支持；打标记是为了不让它们进普通匹配
+     *   （否则整段变成大字 / 整段都变小字号）。
      * - jsoup 支持的结构伪类 → 原样保留（含括号参数），让 `p:first-child{text-indent:0}`
      *   真的只命中首段 —— 这条对「首段不缩进」的书是可见排版差异。
      * - 其余动态伪类（`:hover`/`:link`/`:visited`）→ 丢弃（剥成基础选择器，行为等价）。
      *
-     * @return `(规整后的选择器, 是否 ::first-letter)`；null = 作废
+     * @return `(规整后的选择器, 是否 ::first-letter, 是否 ::first-line)`；null = 作废
      */
-    private fun String.normalizeSelectorPseudo(): Pair<String, Boolean>? {
+    private fun String.normalizeSelectorPseudo(): Triple<String, Boolean, Boolean>? {
         val builder = StringBuilder(length)
         var firstLetter = false
+        var firstLine = false
         var index = 0
         var bracketDepth = 0
         while (index < length) {
@@ -339,6 +377,8 @@ object EpubCss {
                     when {
                         /* 单冒号写法 `:first-letter` 在 CSS2 里也是伪元素，两种都认 */
                         name == "first-letter" -> firstLetter = true
+                        /* P4-14：首行样式。 `:first-line` 是 CSS2 的老写法，两种都认。 */
+                        name == "first-line" -> firstLine = true
                         pseudoElement -> return null
                         name in supportedPseudoClasses -> {
                             builder.append(':').append(name)
@@ -353,7 +393,7 @@ object EpubCss {
                 }
             }
         }
-        return builder.toString().trim() to firstLetter
+        return Triple(builder.toString().trim(), firstLetter, firstLine)
     }
 
     private fun String.findMatchingParenthesis(start: Int): Int {
@@ -645,6 +685,11 @@ object EpubCss {
         "display", "visibility", "position", "float",
         "text-align", "text-indent", "text-decoration", "text-decoration-line",
         "text-decoration-color", "text-transform", "letter-spacing", "word-spacing",
+        // P4-14：文字阴影。制书模板常用它给标题做描边/浮雕，
+        // 解析落在 EpubComputedStyle.textShadow，由绘制层额外画一层。
+        "text-shadow",
+        // P4-15：盒子阴影。落在 EpubBox.shadow，绘制层先画影子再画背景。
+        "box-shadow",
         "vertical-align", "color", "opacity",
         "background", "background-color", "background-image", "background-repeat",
         "background-size", "background-position",

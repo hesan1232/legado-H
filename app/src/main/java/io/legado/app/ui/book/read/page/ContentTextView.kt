@@ -502,6 +502,18 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     val isGalleryPage: Boolean get() = textPage.gallery != null
 
     /**
+     * 手势命中测试（P4-14）：手指是否落在**图集图**上。
+     *
+     * 只认图片矩形，**不认圆点带**——圆点是「点一下跳帧」，从这里起手滑动应当照常翻页。
+     * 单帧图集没有可拖的东西，也返回 false（点击放大仍走 [galleryTap]）。
+     */
+    fun galleryHitTest(x: Float, y: Float): Boolean {
+        val gallery = textPage.gallery ?: return false
+        if (gallery.count <= 1) return false
+        return gallery.isOnImage(x, y)
+    }
+
+    /**
      * 图集页单击。
      *
      * @return null = 本页不是图集（交给常规点击逻辑）；

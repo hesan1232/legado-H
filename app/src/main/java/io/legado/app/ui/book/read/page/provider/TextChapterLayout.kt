@@ -37,12 +37,14 @@ import io.legado.app.model.localBook.epubcss.EpubDuokanCompat
 import io.legado.app.model.localBook.epubcss.EpubFloat
 import io.legado.app.model.localBook.epubcss.EpubFloatFrame
 import io.legado.app.model.localBook.epubcss.EpubFloatSide
+import io.legado.app.model.localBook.epubcss.EpubFirstLineStyle
 import io.legado.app.model.localBook.epubcss.EpubGallery
 import io.legado.app.model.localBook.epubcss.EpubImageKind
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParaType
 import io.legado.app.model.localBook.epubcss.EpubParagraph
 import io.legado.app.model.localBook.epubcss.EpubRun
+import io.legado.app.model.localBook.epubcss.EpubTextShadow
 import io.legado.app.model.localBook.epubcss.EpubTableCell
 import io.legado.app.model.localBook.epubcss.StructuredChapter
 import io.legado.app.ui.book.read.page.entities.TextChapter
@@ -1542,6 +1544,51 @@ class TextChapterLayout(
          */
         runs: List<EpubRun> = emptyList(),
         /**
+         * P4-14：本段作者写的额外 `letter-spacing`（px）。**0 = 没写**。
+         *
+         * 阅读器的全局字间距已经挂在 `textPaint` 上（走 Android 原生 `letterSpacing`），
+         * 这一份是**叠加**在其上的书籍意图。
+         *
+         * 🔴 实现方式与全局那份不同：原生 letterSpacing 作用于 `drawText` 内部的
+         * 字形推进，而我们这里**一个列一次 drawText**（CJK 逐字），所以只需要把
+         * 间距折进每个字符的 advance —— 折完之后断行、对齐、列坐标
+         * 全都跟着走，测量与绘制天然一致。
+         *
+         * 已知取舍：拉丁词是整词一个列，折进的是整个词的宽度，
+         * 词**内部**不会散开（间距表现为词尾多一点留白）。作者同时给
+         * 中文正文写 letter-spacing 的情况才是常态，那条路径完全正确。
+         */
+        letterSpacingPx: Float = 0f,
+        /**
+         * P4-16：本段作者写的 `word-spacing`（px）。**0 = 没写**。
+         *
+         * 与 [letterSpacingPx] 只差作用对象：它只加在**空格字符**（U+0020）上。
+         * 中文正文没有空格 ⇒ 对中文几乎无效，它是西文书 / 制书模板拉宽排版才用的。
+         *
+         * 🔴 折进 `widthsArray` 时**只认 ' '**：Android 的 `Paint.wordSpacing` 就是按
+         * 空格字形加宽的，多折一个全角空格（U+3000）或不断行空格（U+00A0）会让
+         * 「断行按宽算、绘制按原宽画」，整行右边缘一路偏出去。
+         *
+         * 🔴 首行缩进那几个空格**不算**：它们是占位不是词间隔（同 [letterSpacingPx]）。
+         */
+        wordSpacingPx: Float = 0f,
+        /**
+         * P4-14：整段文字阴影。null = 没有。
+         *
+         * 挂在行上而不是列上：`TextColumn.draw` 的默认分支用全局共享 paint，
+         * 同一份阴影该由「行」统一提供，列只问「这一行有没有」。
+         */
+        textShadow: EpubTextShadow? = null,
+        /**
+         * P4-14：`::first-line` 的首行样式。null = 没写。
+         *
+         * 🔴 带 `font-size` 时这一行的**宽度**变了，而断行之前没人知道首行有几个字 ——
+         * 所以走两趟：先按基准字号断一次拿到首行长度，把那一段的字宽按
+         * `sizeScale` 折了再断一次。代价是这一段多一次断行，而一本书里通常只有
+         * 每章第一段会命中 `::first-line`，可以忽略。
+         */
+        firstLineStyle: EpubFirstLineStyle? = null,
+        /**
          * P4-12（D-10）：本段已经预支的段前距（px）。
          *
          * 只有「块原子性」要用：判断「整段能不能塞进本页剩余空间」时，剩余空间不能把
@@ -1618,14 +1665,47 @@ class TextChapterLayout(
         /* P4-12：行内字号缩放折进字宽。必须在断行之前 —— 断行、两端对齐、压缩
          * 全都读这份 widths，晚一步就是「按原宽断行、按缩放绘制」。 */
         if (runs.isNotEmpty()) applyRunWidthScale(widthsArray, runs, indentChars, text.length)
+        /* P4-14：逐段字间距。同样必须在断行之前，理由同上。
+         *
+         * 缩进字符（书籍 `text-indent` 拼进开头的那几个空格）**不加间距** ——
+         * 它们是占位不是字形，加宽会让首行起点比预期更靠右，看起来像「多缩进了一点」。 */
+        ParagraphSpacing.applyLetterSpacing(text, widthsArray, indentChars, letterSpacingPx)
+        /* P4-16：逐段词间距。只加在空格上（见 [ParagraphSpacing] 与 [wordSpacingPx]）。 */
+        ParagraphSpacing.applyWordSpacing(text, widthsArray, indentChars, wordSpacingPx)
         /* A4：中西文间距并进字符 advance（只作用于精排；旧两态保持上游宽度，便于逐像素对比） */
         if (layoutMode == LayoutMode.PRECISE) {
             CjkSpacing.apply(text, widthsArray, textPaint.textSize)
         }
-        val specs = buildLineSpecs(
+        var specs = buildLineSpecs(
             text, textPaint, widthsArray, isFirstLine, indentChars, lineWidth,
             widthAt = if (floatFrames.isEmpty()) null else flow::widthAt
         )
+        /* P4-14：首行字号变了 ⇒ 先量一次拿到首行有几个字，改宽了再断一次。
+         * 只迭代一趟：第二趟算出来的首行可能比第一趟少几个字，但差别落在行尾，
+         * 继续迭代的收益远小于再断一遍的成本。
+         *
+         * 🔴 P4-16 复核修的一点：**单行段也必须重断**。原来判据里有 `specs.size > 1`，
+         * 单行段（`specs.size == 1`）直接跳过 ⇒ 首行样式按放大后的字号**画**，
+         * 列坐标却还是基准字号算出来的 ⇒ 整行右溢出。而 `::first-line` 覆盖的正是
+         * 「整个第一行」，单行段里它就是整段 —— 缩放后可能变成两行，这才是对的。
+         * 所以 `n` 在单行时取整段长度，而不是「第一行的字数」。 */
+        val firstLine = firstLineStyle
+        if (firstLine != null && isFirstLine &&
+            kotlin.math.abs(firstLine.sizeScale - 1f) > 0.001f
+        ) {
+            val n = if (specs.size > 1) specs.first().text.length else text.length
+            if (n > 0 && n <= text.length) {
+                for (i in 0 until n) {
+                    widthsArray[i] = (
+                        widthsArray[i] * firstLine.sizeScale + firstLine.letterSpacingPx
+                        ).coerceAtLeast(0f)
+                }
+                specs = buildLineSpecs(
+                    text, textPaint, widthsArray, isFirstLine, indentChars, lineWidth,
+                    widthAt = if (floatFrames.isEmpty()) null else flow::widthAt
+                )
+            }
+        }
         if (BuildConfig.DEBUG) {
             LineBreakProbe.beatSpecs(
                 specs.size,
@@ -1714,6 +1794,11 @@ class TextChapterLayout(
                簇数在 [LineSpec] 构造时已校验，这里直接用。 */
             val lineCompress = spec.compress
             textLine.text = lineText
+            textLine.textShadow = textShadow
+            /* P4-16：书籍 CSS 的字距/词距。排版已经把它们折进字宽，绘制必须让 paint
+             * 也知道 —— 挂在行上（每行都要），不能只挂首行。 */
+            textLine.cssLetterSpacingPx = letterSpacingPx
+            textLine.cssWordSpacingPx = wordSpacingPx
             /* P4-2：盒子帧。首行/末行标记决定这一行画不画上下边框与上下圆角。
              * P4-8：首行/末行携带段距延伸量，容器盒子的背景与左右边框
              * 要连续地画过段与段之间的空隙。 */
@@ -1810,8 +1895,18 @@ class TextChapterLayout(
              * 叠字、画廊「滑动切换，点击放大」字符互叠，全是这一个根因。
              * 浏览器 line-box 语义：行高取**行内最大字号**。 */
             var rowScale = 1f
+            /* P4-14：首行样式只作用于本段第一行（`lineIndex == 0`），且排在 [runs]
+             * **之前**落笔 —— 行内 `<span>` 是作者更具体的声明，优先级高于
+             * `::first-line`（CSS 层叠里也是如此）。 */
+            if (lineIndex == 0 && firstLineStyle != null) {
+                rowScale = maxOf(rowScale, firstLineStyle.sizeScale)
+                applyFirstLineStyle(textLine, firstLineStyle)
+            }
             if (runs.isNotEmpty()) {
-                rowScale = applyRunStyle(textLine, runs, paraCharOffset, indentChars)
+                rowScale = maxOf(
+                    rowScale,
+                    applyRunStyle(textLine, runs, paraCharOffset, indentChars)
+                )
                 paraCharOffset += lineText.length
             }
             calcTextLinePosition(textPages, textLine, stringBuilder.length)
@@ -1903,8 +1998,13 @@ class TextChapterLayout(
                             /* D-05：双页模式下，`spread-left` + `spread-right` 合成一幅跨页图。
                              * 单页模式不做（两半各自独占一页才是多看单页的观感）。 */
                             val right = spreadRightOf(paragraphs, index, para)
-                            if (right != null) {
-                                setTypeStructuredSpread(book, src, right)
+                            /* 🔴 P4-16 复核：拼合**失败必须回退**。原来只看 `right != null`
+                             * 就把 `skipSpreadRight` 置位，而 `setTypeStructuredSpread`
+                             * 内部有一串提前 return（图缺失 / 尺寸为 0 / 算不出缩放）；
+                             * 一旦走到，左半没画、右半又被跳过 ⇒ **整张跨页图消失**。
+                             * 改成「画成了才算拼合成功」，否则按普通图片段画左半，
+                             * 右半照常走它自己的一次迭代（不再 skip）。 */
+                            if (right != null && setTypeStructuredSpread(book, src, right)) {
                                 skipSpreadRight = true
                             } else {
                                 setTypeStructuredImage(
@@ -2318,6 +2418,14 @@ class TextChapterLayout(
             floats = para.floats,
             // P4-12（#51）：行内样式（加粗/斜体/字号/颜色/下划线/链接）
             runs = para.runs,
+            // P4-14：作者在 CSS 里写的逐段 letter-spacing（px，0 = 没写）
+            letterSpacingPx = para.letterSpacingPx,
+            // P4-16：逐段 word-spacing（px，0 = 没写；只作用于空格）
+            wordSpacingPx = para.wordSpacingPx,
+            // P4-14：整段 text-shadow
+            textShadow = para.textShadow,
+            // P4-14：`::first-line` 首行样式
+            firstLineStyle = para.firstLineStyle,
             // P4-12（D-10）：块原子性要区分「段前距」与「本段高度」
             spaceBeforePx = if (para.spaceBeforeEm > 0f) textHeight * para.spaceBeforeEm else 0f,
             // P4-12：作者显式声明的 `page-break-inside: avoid`
@@ -2721,18 +2829,18 @@ class TextChapterLayout(
         book: Book,
         leftSrc: String,
         right: EpubParagraph
-    ) {
-        val rightSrc = right.imageSrc ?: return
+    ): Boolean {
+        val rightSrc = right.imageSrc ?: return false
         val leftSize = ImageProvider.getImageSize(book, leftSrc, ReadBook.bookSource)
         val rightSize = ImageProvider.getImageSize(book, rightSrc, ReadBook.bookSource)
-        if (leftSize.width <= 0 || rightSize.width <= 0) return
-        if (leftSize.height <= 0 || rightSize.height <= 0) return
+        if (leftSize.width <= 0 || rightSize.width <= 0) return false
+        if (leftSize.height <= 0 || rightSize.height <= 0) return false
         val totalW = (leftSize.width + rightSize.width).toFloat()
         val totalH = maxOf(leftSize.height, rightSize.height).toFloat()
         val availW = viewWidth.toFloat()
         val availH = visibleHeight.toFloat()
         val scale = minOf(availW / totalW, availH / totalH)
-        if (scale <= 0f) return
+        if (scale <= 0f) return false
         val w1 = leftSize.width * scale
         val w2 = rightSize.width * scale
         val height = totalH * scale
@@ -2761,6 +2869,7 @@ class TextChapterLayout(
             textPage.height = durY
         }
         closeFullWidthPage()
+        return true
     }
 
     /**
@@ -3224,6 +3333,33 @@ class TextChapterLayout(
         }
         if (styled) textLine.hasRunStyle = true
         return maxScale
+    }
+
+    /**
+     * P4-14：`::first-line` 落到第一行的每个文字列上。
+     *
+     * 与 [applyRunStyle] 的差别：这里**无法知道**行内有没有更具体的 span，
+     * 所以先铺首行样式，再让 `applyRunStyle` 用行内 `<span>` 覆盖它 —— 后者代表
+     * 作者更具体的声明（CSS 层叠里 `span` 赢 `::first-line`）。
+     *
+     * 🔴 一样必须抠 [RunStyle.needsOwnPaint]：只有加粗/斜体/下划线/颜色/字号变化
+     * 才让整行退出快绘制，纯链接不影响。
+     */
+    private fun applyFirstLineStyle(textLine: TextLine, firstLine: EpubFirstLineStyle) {
+        val style = RunStyle(
+            bold = firstLine.bold,
+            italic = firstLine.italic,
+            sizeScale = firstLine.sizeScale,
+            color = firstLine.color,
+            underline = firstLine.underline,
+            script = EpubRun.SCRIPT_NONE
+        )
+        for (column in textLine.columns) {
+            if (column is TextColumn && column.runStyle == null) {
+                column.runStyle = style
+            }
+        }
+        if (style.needsOwnPaint) textLine.hasRunStyle = true
     }
 
     /** 字号缩放线性作用于 font metrics（同一字体的 ascent/descent 与 textSize 成正比） */

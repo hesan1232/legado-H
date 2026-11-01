@@ -48,6 +48,8 @@ data class EpubComputedStyle(
     val opacity: Float = 1f,
     val letterSpacingPx: Float = 0f,
     val wordSpacingPx: Float = 0f,
+    /** P4-14：文字阴影（`text-shadow: dx dy blur color`） */
+    val textShadow: EpubTextShadow? = null,
     val textTransform: EpubTextTransform = EpubTextTransform.None,
     val verticalAlign: EpubVerticalAlign = EpubVerticalAlign.Baseline,
     val textAlign: EpubTextAlign = EpubTextAlign.Start,
@@ -245,6 +247,80 @@ data class EpubBorderRadius(
 
     companion object {
         val Zero = EpubBorderRadius()
+    }
+}
+
+/**
+ * CSS `text-shadow`（P4-14）。
+ *
+ * 只支持**单层**：CSS 允许逗号分隔多层阴影，但 EPUB 里的实际用法
+ * 99% 是给标题做一圈描边/浮雕（一层）；多层要叠，通常是肉眼几乎看不出的写法，
+ * 届时再扩字段，不为此把每一项都变成列表。
+ *
+ * @param blurPx 模糊半径。**0 且 dx/dy 非零**时视觉上就是描边 —— 这正好是
+ *   制书模板最常见的写法（`text-shadow:1px 1px 0 #fff` 从暗底上把字「抠」出来）。
+ */
+/**
+ * `::first-line` 的首行样式（P4-14）。
+ *
+ * 只收**能量化又不改变排版结构**的几条：`font-size`（转成相对倍率）、
+ * `font-weight` / `font-style` / `text-decoration-line`、`color`、`letter-spacing`。
+ *
+ * 🔴 `sizeScale` 存的是**相对本段字号的倍率**而不是绝对 px：书本的自带字号会被
+ * 阅读器的「字号缩放」整体放大，存绝对值等于绕过了用户设置。
+ *
+ * 🔴 支持 `font-size` 意味着**这一行的宽度变了**，所以必须在断行**之前**知道
+ * 首行有多少字符 —— 排版层为此多断一次行（详见 `TextChapterLayout`）。
+ */
+data class EpubFirstLineStyle(
+    val sizeScale: Float = 1f,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val color: Int? = null,
+    val letterSpacingPx: Float = 0f
+) {
+    fun encode(): String =
+        listOf(sizeScale, bold, italic, underline, color ?: -1, letterSpacingPx)
+            .joinToString(",")
+
+    companion object {
+        fun decode(raw: String?): EpubFirstLineStyle? {
+            if (raw.isNullOrBlank()) return null
+            val p = raw.split(',')
+            if (p.size < 6) return null
+            val c = p[4].toIntOrNull() ?: return null
+            return EpubFirstLineStyle(
+                sizeScale = p[0].toFloatOrNull() ?: 1f,
+                bold = p[1].toBooleanStrictOrNull() ?: false,
+                italic = p[2].toBooleanStrictOrNull() ?: false,
+                underline = p[3].toBooleanStrictOrNull() ?: false,
+                color = c.takeIf { it != -1 },
+                letterSpacingPx = p[5].toFloatOrNull() ?: 0f
+            )
+        }
+    }
+}
+
+data class EpubTextShadow(
+    val dxPx: Float,
+    val dyPx: Float,
+    val blurPx: Float,
+    val color: Int
+) {
+    fun encode(): String = "$dxPx,$dyPx,$blurPx,$color"
+
+    companion object {
+        fun decode(raw: String?): EpubTextShadow? {
+            if (raw.isNullOrBlank()) return null
+            val p = raw.split(',')
+            if (p.size < 4) return null
+            val dx = p[0].toFloatOrNull() ?: return null
+            val dy = p[1].toFloatOrNull() ?: return null
+            val blur = p[2].toFloatOrNull() ?: return null
+            val c = p[3].toIntOrNull() ?: return null
+            return EpubTextShadow(dx, dy, blur, c)
+        }
     }
 }
 

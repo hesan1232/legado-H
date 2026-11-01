@@ -234,11 +234,19 @@ class ReadView(context: Context, attrs: AttributeSet) :
          *
          * 单击仍走 `onClick`：圆点跳帧、点图进全屏都在那里（见 `ContentTextView.galleryTap`）。 */
         if (event.action == MotionEvent.ACTION_DOWN) {
-            /* 🔴 滚动翻页模式下**不认领**：那里一屏是多页拼起来的，
-             * `curPage.isGalleryPage` 说的是「当前页」，与手指落在哪一页无关 ——
-             * 认领了会把整个滚动视图的竖滑全吞掉（表现为「这本书滑不动了」）。
-             * 滚动模式下仍然可以点圆点跳帧（走常规点击路径 [ContentTextView.click]）。 */
-            galleryTouch = !isScroll && curPage.isGalleryPage
+            /* P4-14 收窄：只在**手指落在画廊图上**才认领手势。
+             *
+             * 原先的判据是「这一页是不是图集页」⇒ 图集页任意位置按下都被图集吞掉，
+             * 用户点页面是想开菜单/翻页，结果变成切下一张图（用户的原话：
+             * 「不能接管整页的点击事件」）。
+             *
+             * 这三种情况一定不认领：
+             * - **圆点带**：那是「点一下跳帧」，不是拖拽区（走下面普通点击路径，
+             *   `ContentTextView.galleryTap` 处理）；从这里开始滑应当照常翻页；
+             * - **滚动翻页模式**：一屏是多页拼起来的，`curPage` 说的「当前页」
+             *   与手指落在哪一页无关 —— 认领会把整个滚动视图的竖滑全吞掉；
+             * - **图以外的留白/图题**：页面自己的九宫格点击与翻页。 */
+            galleryTouch = !isScroll && curPage.galleryHitTest(event.x, event.y)
             if (galleryTouch) {
                 galleryStartX = event.x
                 /* 单击判定要用按下点，所以这里得把起点记下来（正常分支在下面

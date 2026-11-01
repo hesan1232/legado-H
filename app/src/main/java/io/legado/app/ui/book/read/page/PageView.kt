@@ -457,6 +457,18 @@ class PageView(context: Context) : FrameLayout(context) {
     fun galleryCanStep(dx: Float): Boolean = binding.contentTextView.galleryCanStep(dx)
 
     /**
+     * 手指是否落在「图集图」上（P4-14）。
+     *
+     * 只有命中才把手势交给图集拖动；圆点与页面其余部分一律走普通路径，
+     * 否则图集会吞掉整页的点击与翻页（用户原话：「不能接管整页的点击事件」）。
+     *
+     * 坐标换算必须与 [onClick] 完全一致（减 `imgBgPaddingStart` / `contentTopOffset`），
+     * 否则热点整体偏移，表现为「点在图上没反应、点在图外反而能拖」。
+     */
+    fun galleryHitTest(x: Float, y: Float): Boolean =
+        binding.contentTextView.galleryHitTest(x - imgBgPaddingStart, y - contentTopOffset)
+
+    /**
      * 长按事件
      */
     fun longPress(

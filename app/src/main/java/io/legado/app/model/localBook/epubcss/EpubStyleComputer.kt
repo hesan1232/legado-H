@@ -119,9 +119,10 @@ class EpubStyleComputer(
     ): IdentityHashMap<Element, MutableList<EpubCss.Rule>> {
         val matched = IdentityHashMap<Element, MutableList<EpubCss.Rule>>()
         rules.forEach { rule ->
-            /* 🔴 `::first-letter` 规则的选择器已被剥成宿主选择器（`p::first-letter` → `p`），
-             * 进普通匹配会把「首字 3em」套到整段上。它由 builder 单独消费。 */
-            if (rule.firstLetter) return@forEach
+            /* 🔴 `::first-letter` / `::first-line` 规则的选择器已被剥成宿主选择器
+             * （`p::first-letter` → `p`），进普通匹配会把「首字 3em」套到整段上
+             * （首行同理：会把「首行小字号」套到整段）。二者都由 builder 单独消费。 */
+            if (rule.firstLetter || rule.firstLine) return@forEach
             runCatching {
                 if (root.`is`(rule.selector)) matched.getOrPut(root) { arrayListOf() }.add(rule)
                 root.select(rule.selector).forEach { element ->
@@ -234,6 +235,8 @@ class EpubStyleComputer(
             opacity = raw("opacity").toOpacity() ?: parent.opacity,
             letterSpacingPx = raw("letter-spacing").toSpacingPx(fontSize) ?: parent.letterSpacingPx,
             wordSpacingPx = raw("word-spacing").toSpacingPx(fontSize) ?: parent.wordSpacingPx,
+            // P4-14：文字阴影（CSS 里这条是继承属性，所以走 parent 兜底）
+            textShadow = raw("text-shadow").toTextShadow(fontSize) ?: parent.textShadow,
             textTransform = raw("text-transform").toTextTransform() ?: parent.textTransform,
             verticalAlign = raw("vertical-align").toVerticalAlign() ?: parent.verticalAlign,
             textAlign = raw("text-align").toTextAlign() ?: parent.textAlign,
@@ -476,6 +479,43 @@ class EpubStyleComputer(
     private fun String?.toOpacity(): Float? {
         val clean = this?.trim()?.lowercase(Locale.ROOT) ?: return null
         return clean.toFloatOrNull()?.coerceIn(0f, 1f)
+    }
+
+    /**
+     * `text-shadow: dx dy blur color`（P4-14）。
+     *
+     * 三种写法都要认：`1px 1px 0 #fff`、`#fff 1px 1px 0`、**无单位 0**（`0 0 2px #000`）。
+     * 做法是逐 token 试长度解释：能解释成长度的进「数值槽」，否则当颜色 ——
+     * 比按位置取更稳，作者把颜色写在前面时不会把 `#fff` 喂给长度解析器。
+     *
+     * 🔴 **没有颜色就不出阴影**：CSS 里缺省色是 `currentColor`，而这里拿不到
+     * 「本段最终算出的文字色」（在构造 `EpubComputedStyle` 的过程中），
+     * 拍一个默认黑色上去会出现「书本来没阴影、现在黑乎乎一片」。宁缺勿错。
+     */
+    private fun String?.toTextShadow(fontSizePx: Float): EpubTextShadow? {
+        /* P4-15：与 `box-shadow` 同口径 —— 用尊重括号的切法，
+         * 否则 `text-shadow:0 1px 1px rgba(255, 255, 255, .8)` 会被切碎。 */
+        val tokens = this?.let { EpubCss.splitCommaList(it).firstOrNull() }
+            ?.let { EpubCss.splitValueList(it) }
+            ?: return null
+        val nums = ArrayList<Float>(3)
+        var color: Int? = null
+        for (token in tokens) {
+            val len = token.toLengthPx(fontSizePx, fontSizePx) ?: token.toFloatOrNull()
+            if (len != null && nums.size < 3) {
+                nums.add(len)
+            } else if (color == null) {
+                color = token.toColorInt()
+            }
+        }
+        val c = color ?: return null
+        if (nums.size < 2) return null
+        return EpubTextShadow(
+            dxPx = nums[0],
+            dyPx = nums[1],
+            blurPx = nums.getOrElse(2) { 0f },
+            color = c
+        )
     }
 
     private fun String?.toSpacingPx(fontSizePx: Float): Float? {
@@ -792,7 +832,13 @@ internal object EpubColor {
         }
     }
 
-    /** 只取前三通道；`rgba()` 的 alpha 在阅读器里不参与合成（正文底色固定）。 */
+    /**
+     * `rgb(r,g,b)` / `rgba(r,g,b,a)`。
+     *
+     * P4-15 之前**丢掉了 alpha**：那时 `rgba()` 只用在正文色上，alpha 确实不参与合成。
+     * 但 `box-shadow` / `text-shadow` 靠它压淡（凡人 `rgba(33,33,33,0.6)`、
+     * 道诡异仙 `rgba(25,25,112,0.1)`），丢掉会把淡影子画成一块黑。
+     */
     private fun parseRgbFunction(clean: String): Int? {
         val inner = clean.substringAfter('(', "").substringBeforeLast(')', "")
         val parts = inner.split(',').map { it.trim().removeSuffix("%") }
@@ -800,7 +846,15 @@ internal object EpubColor {
         val r = parts[0].toFloatOrNull()?.roundToInt()?.coerceIn(0, 255) ?: return null
         val g = parts[1].toFloatOrNull()?.roundToInt()?.coerceIn(0, 255) ?: return null
         val b = parts[2].toFloatOrNull()?.roundToInt()?.coerceIn(0, 255) ?: return null
-        return rgb(r, g, b)
+        /* P4-15：`rgba(33,33,33,0.6)` 的 **alpha 不能丢** —— 真书就靠它把阴影压淡
+         * （凡人 `box-shadow:2% 2% 5% rgba(33,33,33,0.6)`、道诡异仙
+         * `rgba(25,25,112,0.1)`）。丢掉会被当成全不透明，阴影糊成一块黑。 */
+        val a = parts.getOrNull(3)?.toFloatOrNull()
+        return if (a == null) {
+            rgb(r, g, b)
+        } else {
+            argb((a.coerceIn(0f, 1f) * 255f).roundToInt(), r, g, b)
+        }
     }
 
     private val namedColors = mapOf(
