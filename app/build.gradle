@@ -22,8 +22,14 @@ static def releaseTime() {
 def name = "legado"
 def version = "3." + releaseTime()
 // 无 .git（源码直接拷贝）时 git 返回空串，parseInt 会炸 ⇒ 容错为 0
-static def gitCommitsCount() {
-    def out = 'git rev-list HEAD --count'.execute().text.trim()
+def gitCommitsCount() {
+    // 🔴 不能依赖 daemon 的 cwd：`'git rev-list'.execute()` 继承 **gradle daemon 的
+    // 工作目录** —— 从别处用 `-p` 调起（daemon 冷启动于非仓库目录）时 git 返回空，
+    // versionCode 退化成 10000，比已装的 100xx 低 ⇒ 覆盖安装直接失败（真机出过包）。
+    // 必须 `-C` 钉死项目根，再把子进程 cwd 也设成根目录双保险。
+    def root = rootDir.absolutePath
+    def out = ['git', '-C', root, 'rev-list', 'HEAD', '--count']
+        .execute(null, new File(root)).text.trim()
     return out.isInteger() ? Integer.parseInt(out) : 0
 }
 def gitCommits = gitCommitsCount()
