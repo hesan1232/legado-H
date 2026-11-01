@@ -106,7 +106,7 @@ class StructuredChapter(
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP15"
+    const val HEADER = "#EPUBP16"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -278,6 +278,8 @@ object EpubStructuredContent {
                 .append('|').append(paragraph.firstLineStyle?.encode().orEmpty())
                 // P4-16：逐段词间距（px，追加字段；0 = 没写，只对空格生效）
                 .append('|').append(paragraph.wordSpacingPx.num())
+                // P4-26b：HTML 属性写死的图片宽（px，追加字段；0 = 未指定）
+                .append('|').append(paragraph.attrWidthPx.num())
                 .append('\n')
             // 正文里的换行在 builder 阶段已被折叠掉；这里兜一道，避免破坏行式结构
             sb.append(paragraph.text.replace('\n', ' ').replace('\r', ' ')).append('\n')
@@ -641,6 +643,8 @@ object EpubStructuredContent {
                 firstLineStyle = EpubFirstLineStyle.decode(fields.getOrNull(20)),
                 // P4-16：逐段词间距（追加字段，老缓存没有 ⇒ 0 = 跟随阅读器）
                 wordSpacingPx = fields.getOrNull(21)?.toFloatOrNull()?.coerceIn(-20f, 100f) ?: 0f,
+                // P4-26b：HTML 属性写死的图片宽（px，追加字段，老缓存没有 ⇒ 0 = 未指定）
+                attrWidthPx = fields.getOrNull(22)?.toFloatOrNull()?.coerceIn(0f, 10000f) ?: 0f,
                 text = text,
                 runs = runs,
                 box = box,

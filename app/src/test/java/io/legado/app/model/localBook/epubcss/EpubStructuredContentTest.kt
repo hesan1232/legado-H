@@ -233,16 +233,14 @@ class EpubStructuredContentTest {
     fun headerIsVersioned() {
         /* 改段落语义必须升版本，否则老缓存会被新代码按新语义解读。
          *
-         * P4-23/23b 两个都改了**出参的值**（不是格式）：
-         * - 图片宽度多了一条来源（HTML 属性 `width="85%"`），
-         *   老缓存里《龙族》作者简介那张图存的是 0；
-         * - `R|` 行的 `sizeScale` 语义变更（脚注徽标补偿回正文字号），
-         *   老缓存里是没补偿的 0.56 这种数。
-         * 两者都不会被新代码反推出来 ⇒ `#EPUBP14` → `#EPUBP15`。
+         * P4-26b 改了**出参的值**（不是格式）：
+         * - 图片宽度多了一条来源（HTML 属性 `width="120"` 这类无单位 px 展示宽），
+         *   老缓存里《龙族》序幕 logo 那张图存的是 0；
+         * 不会被新代码反推出来 ⇒ `#EPUBP15` → `#EPUBP16`。
          *
          * 🔴 这条断言是刻意的「升版闸门」：改了段落出参就必须回来改这里，
          * 顺带逼自己确认一次「老缓存要不要失效」。 */
-        assertEquals("#EPUBP15", EpubStructuredContent.HEADER)
+        assertEquals("#EPUBP16", EpubStructuredContent.HEADER)
     }
 
     @Test

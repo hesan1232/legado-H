@@ -338,6 +338,11 @@ data class TextLine(
         /* P4-7b：内嵌字体。`set(textPaint)` 已经把全局 contentPaint 的字体拷进来了，
          * 这里只在本行声明了字体时覆盖 —— 改的还是临时 paint，不污染全局。 */
         fontPath?.let { EpubFontStore.typefaceOf(it) }?.let { paint.typeface = it }
+        /* P4-26b：段级字号缩放必须先进 textSize —— 下面的 letterSpacing 补偿与
+         * CSS 字距折算都按 `paint.textSize` 成比例，顺序反了就按未缩放字号算。 */
+        if (lineTextScale != 1f) {
+            paint.textSize = textPaint.textSize * lineTextScale
+        }
         val letterSpacing = paint.letterSpacing * paint.textSize
         val letterSpacingHalf = letterSpacing * 0.5f
         if (extraLetterSpacing != 0f) {
@@ -499,6 +504,22 @@ data class TextLine(
      */
     var cssLetterSpacingPx: Float = 0f
     var cssWordSpacingPx: Float = 0f
+
+    /**
+     * 本行的段级字号缩放（P4-26b）。1f = 与正文字号一致（绝大多数行）。
+     *
+     * 来源是结构化段落的 [EpubParagraph.sizeScale]（书籍 CSS `font-size:70%` /
+     * `0.9em` 折算成相对正文字号的倍数）。断行早已按缩放后的字号量宽
+     * （`setTypeStyledText` 里 `paint.textSize = contentPaint.textSize * scale`），
+     * 但绘制层此前**从未消费**这个值 —— 列坐标按 0.7 排、字形按 1.0 画，
+     * 正好叠字 30%（真机取证：龙族 CIP 版权页、道诡异仙制作说明，凡
+     * 「自定义字体 + 非默认字号」的段落全部叠字，100% 字号段正常）。
+     *
+     * 快绘制（[fastDrawTextLine]）与逐列绘制（[TextColumn.draw]）都要按它
+     * 缩放 paint 的 textSize；行内 run 的 sizeScale 是**相对段落**的倍数，
+     * `drawStyled` 里要乘上这一份才是相对正文的完整缩放。
+     */
+    var lineTextScale: Float = 1f
 
     /**
      * 本行负责画整个盒子的 `box-shadow`（P4-15）。

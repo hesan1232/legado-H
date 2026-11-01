@@ -60,6 +60,20 @@ data class EpubParagraph(
     val bleedEdges: Int = 0,
     /** [EpubParaType.IMAGE] 专用：作者指定的宽度占版心比例（1..100），0 = 未指定 */
     val widthPercent: Float = 0f,
+    /**
+     * [EpubParaType.IMAGE] 专用：HTML 属性写死的展示宽度 px（P4-26b），0 = 未指定。
+     *
+     * `<img src="logo.png" width="120"/>` 的老派写法里，无单位数字是 **CSS px 展示宽**
+     * （HTML presentational hint ≈ `width:120px`），不是坐标、更不是比例。
+     * 《龙族Ⅰ》序幕的 `logo.png` 自然尺寸 1500×1500，只认 `%` 的旧判据把它当
+     * 「作者没指定」→ 按自然尺寸缩到版心宽 → 一张满屏的方块图把章节标题顶走
+     * （多看按 120px 显示一个小 logo）。
+     *
+     * 存**原始 CSS px**，density 折算放在排版层（本类要进 JVM 单测，
+     * `Resources.getSystem()` 起不来）。SVG 的 `<image width="600">` 是 viewBox
+     * 坐标，builder 侧不下这个字段。
+     */
+    val attrWidthPx: Float = 0f,
     /** 段落角色（P2-7）：图题/图注要居中、零缩进，排版层据此给额外留白 */
     val role: EpubParaRole = EpubParaRole.BODY_TEXT,
     /** 来源元素的 class 原值（P2-7 多看类名映射要用，也是「结构化是否生效」的可观测点） */

@@ -2,6 +2,7 @@ package io.legado.app.model.localBook.epubcss
 
 import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -60,6 +61,38 @@ class EpubImageAttrWidthTest {
         val paras = build("<p><img src='a.png' width='600'/></p>")
         val img = paras.single { it.type == EpubParaType.IMAGE }
         assertEquals("像素宽度不能被当成百分比", 0f, img.widthPercent, 0.01f)
+    }
+
+    /**
+     * P4-26b：无单位像素属性是 **CSS px 展示宽**，进 [EpubParagraph.attrWidthPx]。
+     *
+     * 现场：《龙族Ⅰ》序幕 `<img src="logo.png" width="120"/>`，logo 自然尺寸
+     * 1500×1500 —— 旧判据「无单位 → 忽略」让它按自然尺寸缩到版心宽，
+     * 一张满屏方块图把章节标题顶走（多看按 120px 显示小 logo）。
+     */
+    @Test
+    fun imgWidthAttributePx_becomesAttrWidthPx() {
+        val paras = build("<p><img src='logo.png' width='120'/></p>")
+        val img = paras.single { it.type == EpubParaType.IMAGE }
+        assertEquals("无单位属性宽进 attrWidthPx", 120f, img.attrWidthPx, 0.01f)
+        assertEquals("仍然不是百分比", 0f, img.widthPercent, 0.01f)
+    }
+
+    @Test
+    fun imgWidthAttrPx_zeroOrGarbage_isZero() {
+        val paras = build("<p><img src='a.png' width='0'/><img src='b.png' width='abc'/></p>")
+        assertEquals(2, paras.count { it.type == EpubParaType.IMAGE })
+        assertTrue(paras.filter { it.type == EpubParaType.IMAGE }.all { it.attrWidthPx == 0f })
+    }
+
+    /** 落盘往返：attrWidthPx 必须能过一遍缓存（`M|` 尾部追加格）。 */
+    @Test
+    fun attrWidthPx_roundTrips() {
+        val paras = build("<p><img src='logo.png' width='120'/></p>")
+        val encoded = EpubStructuredContent.encode(paras, baseSize)
+        val back = EpubStructuredContent.decode(encoded).paragraphs
+            .single { it.type == EpubParaType.IMAGE }
+        assertEquals(120f, back.attrWidthPx, 0.01f)
     }
 
     /** CSS 与属性同时存在时取较大者（属性写得比样式宽，就按属性来）。 */

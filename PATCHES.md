@@ -2053,6 +2053,56 @@ export JAVA_HOME="C:\\Program Files\\Java\\jdk-17"                # 默认指 jd
 **下一个包的 map-id**：`82907a33fa11d8983c2b235cdf03409b0c1ab65e46e39be4caaf5759ffeb9c1b`
 （前两个包是 `bff3a85f…` 与 `df5d5a18…`，别混用）。
 
+### 55. `P4-26b` — 段级字号缩放传导到绘制层 + HTML 属性 px 图宽 + 逐段排版兜底
+
+真机第二轮反馈（3 本样书 × 多看对照 18 张）拆出三个确定性根因 + 一个待真机定位项。
+
+**55-1 叠字（龙族 CIP 版权页/内容简介、道诡异仙制作说明 —— 黑体段叠字、衬线段正常）**
+
+根因：**段级 `sizeScale` 从未传导到绘制层**。`setTypeStyledText` 断行时
+`paint.textSize = contentPaint.textSize * scale`（CSS `font-size:70%` → 0.7）量宽排列坐标，
+但 `TextColumn.draw` 快路径画的是共享 `contentPaint`（1.0 字号）—— 列坐标按 0.7 排、
+字形按 1.0 画，正好叠字 30%。重叠段的共性是「@font-face 自定义字体 + 非默认字号」
+（`cp` 70%、`zzsm2` 75%、`deg1/2` 0.9em）；100% 字号段（`pretxt`）不触发 —— 与截图逐段吻合。
+`drawStyled` 的 `style.sizeScale` 是**相对段落**的倍数，同样没乘段级缩放。
+
+修法：`TextLine.lineTextScale`（= `para.sizeScale`，断行时挂上）；
+- `fastDrawTextLine`：临时 paint `textSize *= lineTextScale`（必须**先于** letterSpacing 补偿与
+  CSS 字距折算 —— 它们都按 `paint.textSize` 成比例）；
+- `TextColumn.draw`：共享 paint 改 `textSize` 后 finally 恢复（与 typeface 同一规矩）；
+- `TextColumn.drawStyled`：`paint.textSize = base.textSize * lineTextScale * style.sizeScale`。
+行高/基线**不需要**动：`textHeight`/`fontMetrics` 在断行时已经按段级缩放算过。
+
+**55-2 插图过大（龙族序幕 logo 顶满整屏）**
+
+根因：`<img src="logo.png" width="120"/>`（logo 自然尺寸 **1500×1500**）—— HTML 无单位
+`width` 属性是 **CSS px 展示宽**（presentational hint），P4-22 的「只认 `%`」判据把它当
+「作者没指定」→ 走自然尺寸 → 缩到版心宽 → 满屏方块图顶走章节标题。多看按 120px 显示小 logo。
+
+修法：`EpubParagraph.attrWidthPx`（builder 侧只认普通 `<img>` 的无单位数字；SVG `<image>` 的
+viewBox 坐标不下字段 —— `kindOverride != null` 即跳过）→ `M|` 行尾部追加字段（老缓存
+`getOrNull` 容忍）→ **`HEADER` 升 `#EPUBP16`** → 排版层 `width` 决策插一档
+`para.attrWidthPx.dpToPx()`（EPUB CSS px 是设备无关像素，按 dp 折算才与多看观感一致；
+`coerceAtMost(contentWidth)` 防溢出），优先级压在百分比之下。
+`EpubImageAttrWidthTest` +3（含落盘往返），`EpubStructuredContentTest.headerIsVersioned` 改 `#EPUBP16`。
+
+**55-3 排版中断吞噬整章（诡秘之主制作说明「截断」，#53 的升级）**
+
+诡秘制作说明页（`illustration.xhtml`：`div.box` 容器 + h1 + p + `<hr>` + p×2）真机只显示
+标题+边框，后面全没。解析复现单测 `EpubIllustrationPageTest`（5 条，真实 HTML/CSS 同款）
+**全绿** —— 解析层不丢段、容器盒子覆盖完整、`sizeScale` 正确、50% margin 比例正确。
+⇒ 异常发生在**排版层**，但精确栈只有真机 AppLog 能给（#38 仍开放）。
+
+升级 #53 的整章兜底为**逐段兜底**：单段 try/catch，AppLog 记段级上下文
+（`#下标 type class src text前24字`），失败段跳过、后续继续；连续失败 5 次判定排版状态
+已坏才升级整章中断。🔴 跳过段必须维持字符守恒：文本段补 `\n`、HR 段补 `HR_PLACE_CHAR`，
+不补的话后面所有行 `chapterPosition` 集体前移。
+
+**待真机定位**：#78 封面不全屏（用户截图里没有 legado 封面图，P4-22 的 cover 物理屏宽
+修复未覆盖用户场景，需要截图）、#80 精确异常栈（下一包装上后看 AppLog 的段级上下文）。
+
+单测：双变体 **607 / 0 / 0**（+8：`EpubIllustrationPageTest` 5、`EpubImageAttrWidthTest` +3）。
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批

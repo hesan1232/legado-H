@@ -1086,6 +1086,9 @@ class EpubParagraphBuilder(
              * 0 仍然保留「作者没指定」的语义（交给排版层按图片样式定），
              * 只有祖先真的收窄过才用祖先的比例。 */
             widthPercent = imageWidthPercent(style, element),
+            /* P4-26b：HTML 属性写死的 px 宽（`<img width="120">`）。SVG 的
+             * `<image width="600">` 是 viewBox 坐标，不下这个字段。 */
+            attrWidthPx = if (kindOverride == null) attrWidthPxOf(element) else 0f,
             className = element.className().ifBlank { null },
             /* P4-1：图片容器也可能有底色（`.duokan-image-gallery{background:#f5f5f5}`），
              * 图集和整页底图就靠它。盒子画在这个图片段的整行范围上。
@@ -1142,6 +1145,23 @@ class EpubParagraphBuilder(
         val raw = element.attr("width").trim()
         if (!raw.endsWith("%")) return 0f
         return raw.dropLast(1).trim().toFloatOrNull()?.coerceIn(1f, 100f) ?: 0f
+    }
+
+    /**
+     * `<img width="120">` → 120f（P4-26b）。无单位的 HTML `width`/`height` 属性是
+     * **CSS px 展示宽**（presentational hint ≈ `width:120px`），不是百分比也不是坐标。
+     *
+     * 只认普通 `<img>`：SVG 的 `<image width="600">` 是 viewBox 坐标（调用方已用
+     * `kindOverride` 分流），百分比走 [attrWidthPercent]，两路互不掺和。
+     *
+     * 🔴 高度属性不读：排版层只吃「宽度定、高度按图比例推」一个口径，
+     * `height="120" width="900"` 的拉伸语义多看自己都不支持，别引入。
+     */
+    private fun attrWidthPxOf(element: Element): Float {
+        val raw = element.attr("width").trim()
+        if (raw.isEmpty() || raw.endsWith("%")) return 0f
+        val n = raw.toFloatOrNull() ?: return 0f
+        return if (n > 0f) n else 0f
     }
 
     /**

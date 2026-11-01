@@ -1516,6 +1516,13 @@ class TextChapterLayout(
          */
         fontPath: String? = null,
         /**
+         * 段级字号缩放（P4-26b）。结构化路径传 `para.sizeScale`（CSS `font-size:70%`
+         * 等折算成相对正文字号的倍数）。断行用 `textPaint`（已按缩放拷贝过 textSize）
+         * 量宽，但绘制层的列是共享 `contentPaint` 画的 —— 不把这个值挂到行上，
+         * 绘制就是「列坐标按缩放排、字形按原字号画」，整段叠字。
+         */
+        textScale: Float = 1f,
+        /**
          * 绕排障碍（P4-3）：图片绕排 / 首字下沉。
          *
          * 非空时**前 N 行**的可用宽度要扣掉障碍宽度、起点右移（左浮动），
@@ -1828,6 +1835,8 @@ class TextChapterLayout(
         specs.forEachIndexed { lineIndex, spec ->
             val textLine = TextLine(isTitle = isTitle)
             if (fontPath != null) textLine.fontPath = fontPath
+            /* P4-26b：段级字号缩放。快绘制与逐列绘制都按它缩放 paint 的 textSize。 */
+            textLine.lineTextScale = textScale
             /* P4-21：书里写的段落文字色。绘制层据此上屏（夜间自动反色）——
              * 此前 `EpubParagraph.color` 解析、落盘都有，就是没人读到绘制层，
              * 于是「制作说明」的浅绿/浅紫字一直显示成主题色。 */
@@ -2100,13 +2109,31 @@ class TextChapterLayout(
         var wordCount = 0
         /* D-05：跨页图的右半由左半一起画掉，轮到它自己时直接跳过（不产生任何行）。 */
         var skipSpreadRight = false
+        /* P4-26b：逐段兜底的熔断计数（每章重置）。 */
+        var paragraphFailures = 0
         paragraphs.forEachIndexed { index, rawPara ->
             currentCoroutineContext().ensureActive()
             /* P4-20：百分比 margin/padding 在这一行统一折成像素。下面的所有分支
              * （图片/图集/H-R/文本）拿到的 `para` 都已经没有比例字段，
              * 六处 `box.margin.leftPx` 之类的消费点一个都不用改。 */
             val para = resolvePercentBox(rawPara)
-            when (para.type) {
+            /* P4-26b：**逐段兜底**而不是整章兜底（#53 的升级）。
+             *
+             * 真机现象：《诡秘之主》制作说明页只显示「制作说明」标题 + 边框卡片，
+             * 后面正文/分隔线全没了，下一章（introduction）也不显示 —— 整章兜底下
+             * 「异常之前的行保留」，但异常发生在第 2 段 ⇒ 整章等于只剩标题，
+             * 且**后续章节不受影响**这件事其实用户看不到（他以为被截断了）。
+             *
+             * 一段排版失败不该吞掉后面所有段：单段 try/catch，记**段级上下文**
+             * （下标/类型/className/文本头）进 AppLog，失败段落跳过、后续继续。
+             * 连续失败 5 次说明排版状态可能已经坏了（pendingTextPage/stringBuilder），
+             * 这时才升级成整章中断（rethrow 给外层兜底）。
+             *
+             * 🔴 跳过的段落必须维持守恒：文本段补 `\n`（与正常路径一致）、HR 段补
+             * 占位符 —— 不补的话后面所有行的 `chapterPosition` 集体前移，
+             * 进度条、选中、朗读都会错位。 */
+            try {
+                when (para.type) {
                 EpubParaType.IMAGE -> {
                     if (skipSpreadRight) {
                         skipSpreadRight = false
@@ -2181,6 +2208,26 @@ class TextChapterLayout(
                     }
                     pendingTextPage.lines.lastOrNull()?.isParagraphEnd = true
                     stringBuilder.append("\n")
+                }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val context = "结构化段落排版失败(#$index type=${para.type}" +
+                    " class=${para.className} src=${para.imageSrc}" +
+                    " text=${para.text.take(24)})"
+                paragraphFailures++
+                if (paragraphFailures >= 5) {
+                    AppLog.put("$context —— 连续失败 $paragraphFailures 次，疑似排版状态已坏，整章中断", e)
+                    throw e
+                }
+                AppLog.put("$context，跳过该段继续", e)
+                /* 守恒补位：文本段补 `\n`、HR 段补占位符（与正常路径逐字一致）；
+                 * 图片/图集/音视频本来就不进 stringBuilder，不用补。 */
+                when (para.type) {
+                    EpubParaType.HR -> stringBuilder.append(HR_PLACE_CHAR)
+                    EpubParaType.BODY, EpubParaType.HEADING -> stringBuilder.append("\n")
+                    else -> Unit
                 }
             }
         }
@@ -2279,6 +2326,10 @@ class TextChapterLayout(
             bleed != 0 -> contentWidth + bleedExtraWidth
             kind.needsOwnPage || fullStyle -> contentWidth
             para.widthPercent > 0f -> contentWidth * para.widthPercent / 100f
+            /* P4-26b：HTML 属性写死的 px 展示宽（`<img width="120">`）。EPUB 的 CSS px
+             * 是设备无关像素，按 dp 折成物理 px 才与多看观感一致（120px ≈ 1/3 屏宽），
+             * 再夹到版心内防溢出。优先级压在百分比之下：百分比是更明确的声明。 */
+            para.attrWidthPx > 0f -> (para.attrWidthPx.dpToPx()).coerceAtMost(contentWidth)
             else -> minOf(naturalW, contentWidth)
         }
         if (width <= 0f) return
@@ -2584,7 +2635,10 @@ class TextChapterLayout(
             } else 0f,
             // P4-10：盒子的显式宽度（`width:35px` ⇒ 窄盒 ⇒ 一个字一行）
             boxWidthPx = boxForExtend?.widthPx ?: 0f,
-            boxWidthPercent = boxForExtend?.widthPercent ?: 0f
+            boxWidthPercent = boxForExtend?.widthPercent ?: 0f,
+            // P4-26b：段级字号缩放传导到绘制层（此前只进断行 paint，绘制层
+            // 按 1.0 画 0.7 排的列坐标 ⇒ CSS 70% 字号段整段叠字）
+            textScale = scale
         )
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm

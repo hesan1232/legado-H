@@ -90,6 +90,14 @@ data class TextColumn(
         if (typeface != null) {
             textPaint.typeface = typeface
         }
+        /* P4-26b：段级字号缩放（CSS `font-size:70%` 等）。断行按缩放后的字号排的
+         * 列坐标，这里不缩放字形就是「列窄字大」→ 相邻字叠在一起。
+         * 与 typeface 同一套「改共享 paint 必须 finally 恢复」的规矩。 */
+        val scale = textLine.lineTextScale
+        val oldTextSize = if (scale != 1f) textPaint.textSize else 0f
+        if (scale != 1f) {
+            textPaint.textSize = oldTextSize * scale
+        }
         textLine.textShadow?.let {
             textPaint.setShadowLayer(it.blurPx, it.dxPx, it.dyPx, it.color)
         }
@@ -98,6 +106,9 @@ data class TextColumn(
         } finally {
             if (textLine.textShadow != null) {
                 textPaint.clearShadowLayer()
+            }
+            if (scale != 1f) {
+                textPaint.textSize = oldTextSize
             }
         }
         if (typeface != null) {
@@ -138,8 +149,15 @@ data class TextColumn(
         val paint = PaintPool.obtain()
         paint.set(base)
         textLine.fontPath?.let { EpubFontStore.typefaceOf(it) }?.let { paint.typeface = it }
-        if (kotlin.math.abs(style.sizeScale - 1f) > 0.001f) {
-            paint.textSize = base.textSize * style.sizeScale
+        /* P4-26b：`style.sizeScale` 是**相对段落字号**的倍数，而 `base.textSize`
+         * 是正文（1.0）字号 —— 段落自身还带着一层段级缩放（CSS 70% 段里的
+         * `<b>` 是 0.7×1.0，不是 1.0）。不乘 [TextLine.lineTextScale] 就是
+         * 行内带样式的字比周围无样式的字大一整圈。 */
+        val combinedScale = textLine.lineTextScale * style.sizeScale
+        if (kotlin.math.abs(style.sizeScale - 1f) > 0.001f ||
+            kotlin.math.abs(textLine.lineTextScale - 1f) > 0.001f
+        ) {
+            paint.textSize = base.textSize * combinedScale
         }
         if (style.bold) paint.isFakeBoldText = true
         if (style.italic) paint.textSkewX = -0.25f
