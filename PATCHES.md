@@ -2031,6 +2031,28 @@ export JAVA_HOME="C:\\Program Files\\Java\\jdk-17"                # 默认指 jd
 （反查崩溃栈时先比对它 —— 不一致说明 mapping 不是这个包的，栈不可信）。
 ⚠️ 上一个包是 `bff3a85f…`，**不要混用**。
 
+### 出包校验（`3.26.110200` / versionCode 10060）—— 含 P4-26
+
+| 项 | 结果 |
+|---|---|
+| 产物 | `app/build/outputs/apk/app/release/legado_app_3.26.110200.apk`（20,449,540 B ≈ 19.5 MiB） |
+| 签名 | `CN=legado local build`，SHA-256 `0e80dd0c…` —— 与上包同钥匙，可覆盖安装 |
+| 版本 | `versionCode=10060`、`versionName=3.26.110200` |
+| 缓存标记 | `#EPUBP14` = 0 / **`#EPUBP15` = 2** ✓ |
+| 新符号 | `BoxGroup -> R8$$REMOVED$$CLASS`（壳被内联消除）；`BoxGroup$Role -> rn.c`、
+  `$Span -> rn.d`、`$LineGeom -> rn.a` **都在** ✓ |
+| 单测 | 双变体 **599 / 0 / 0** |
+
+🔴 **`BoxGroup` 壳被 R8 标成 `REMOVED$$CLASS` 是正常的**，不是「没编进去」：
+它是一个 `object`，静态方法全被内联到唯一的调用处（`TextPage.prepareBoxGroups`）。
+要盯的是**类型**在不在 —— `TextLine.boxRole` 的字段类型就是 `BoxGroup.Role`，
+它被移除的话运行时会 `NoClassDefFoundError`；这里 `Role/Span/LineGeom` 都保留了。
+判据顺序同上一节：先查 `-> <混淆名>`，再看是不是 `REMOVED$$CLASS`，
+最后**必须确认被引用的嵌套类型没被一起移除**。
+
+**下一个包的 map-id**：`82907a33fa11d8983c2b235cdf03409b0c1ab65e46e39be4caaf5759ffeb9c1b`
+（前两个包是 `bff3a85f…` 与 `df5d5a18…`，别混用）。
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批
