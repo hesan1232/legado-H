@@ -5,12 +5,14 @@ import android.graphics.Paint
 import android.os.Build
 import androidx.annotation.Keep
 import io.legado.app.help.PaintPool
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.model.localBook.EpubFontStore
 import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextLine.Companion.emptyTextLine
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
+import io.legado.app.ui.book.read.page.provider.EpubNightTint
 
 /**
  * 文字列
@@ -67,10 +69,12 @@ data class TextColumn(
         } else {
             ChapterProvider.contentPaint
         }
-        val textColor = if (textLine.isReadAloud || isSearchResult) {
-            ReadBookConfig.textAccentColor
-        } else {
-            ReadBookConfig.textColor
+        val textColor = when {
+            textLine.isReadAloud || isSearchResult -> ReadBookConfig.textAccentColor
+            /* P4-21：书里显式声明的段落文字色（夜间已按通道反色）。
+             * 优先级压在朗读/搜索之下 —— 那两个是交互反馈，必须压过一切。 */
+            textLine.lineTextColor != 0 -> textLine.lineTextColor
+            else -> ReadBookConfig.textColor
         }
         if (textPaint.color != textColor) {
             textPaint.color = textColor
@@ -142,7 +146,12 @@ data class TextColumn(
         if (style.underline) paint.isUnderlineText = true
         paint.color = when {
             textLine.isReadAloud || isSearchResult -> ReadBookConfig.textAccentColor
-            style.color != null -> style.color
+            /* P4-21：行内 span 的颜色（`<span style="color:#92EBA8">`）同样上屏，
+             * 夜间按通道反色。此前这里只在 `style.color != null` 时用书色，
+             * 段落级颜色根本没进 runStyle，所以「制作说明」的浅色字一直不显示 ——
+             * 现在段落色走 [TextLine.lineTextColor]，这一层只管比段落更具体的区间。 */
+            style.color != null -> EpubNightTint.apply(style.color, AppConfig.isNightTheme)
+            textLine.lineTextColor != 0 -> textLine.lineTextColor
             else -> ReadBookConfig.textColor
         }
         /* P4-12：上下标的基线偏移。比例取自浏览器默认观感：

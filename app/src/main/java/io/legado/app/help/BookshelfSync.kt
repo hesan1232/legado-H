@@ -132,9 +132,21 @@ object BookshelfSync {
     }
 
     /**
-     * 删除：booksJson 列出要删的 bookUrl。只删「在该分组内 且 host 校验通过」的书；
-     * 书若同时属于其他分组则仅移出本分组，否则整本下架（走引擎现有删除路径，
-     * 含 DEL_BOOK_SHELF 回调与本地书文件删除）。
+     * 删除：booksJson 列出要删的 bookUrl。只删「在该分组内 且 host 校验通过」的书。
+     *
+     * ## 删除语义（2026-11-01 用户改为「真删」）
+     *
+     * 旧实现（2026-10-28 定稿）是「书若同时属于其他分组则仅移出本分组」——
+     * 动机是"别删掉用户手动放进别的分组的书"。用户实测后否掉了：
+     * **云端没有了就是不想读了，直接删书 + 删进度**，只移出分组会让书残留在
+     * 别处、下次同步又被算成 exists，越积越多。
+     *
+     * 所以现在**只在本分组内、host 校验通过**这两条准入不变，一旦准入成立就整本下架
+     * （走引擎现有删除路径，含 DEL_BOOK_SHELF 回调与本地书文件删除），
+     * 不再看它是否同时挂着别的分组。
+     *
+     * 🔴 返回值里的 `detached` 保留且**恒为 0**：书源侧脚本按这个键拼提示文案，
+     * 删掉会让老书源读到 undefined（`parseInt(undefined)` = NaN，提示里出现 "NaN 本"）。
      */
     fun remove(booksJson: String, groupName: String, source: BaseSource): String {
         if (isMainThread) {
@@ -144,7 +156,8 @@ object BookshelfSync {
         val group = appDb.bookGroupDao.getByName(groupName.trim())
             ?: return GSON.toJson(mapOf("removed" to 0, "detached" to 0, "groupId" to 0))
         var removed = 0
-        var detached = 0
+        /* 恒 0：见方法注释，只为兼容书源脚本的既有字段而保留。 */
+        val detached = 0
 
         for (item in items) {
             val bookUrl = item.bookUrl?.trim().orEmpty()
@@ -153,21 +166,16 @@ object BookshelfSync {
             val book = appDb.bookDao.getBook(bookUrl) ?: continue
             if (book.group and group.groupId == 0L) continue
 
-            if (book.group and group.groupId.inv() != 0L) {
-                // 还属于其他分组 → 仅移出本分组（BookshelfManageActivity 同款位运算）
-                appDb.bookDao.update(book.copy(group = book.group and group.groupId.inv()))
-                detached++
+            /* 真删（2026-11-01）：不再判断「是否还挂在其他分组」。
+             * 准入条件只有上面两条（本分组内 + host 同域），成立就整本下架。 */
+            appDb.bookDao.delete(book)
+            if (book.isLocal) {
+                LocalBook.deleteBook(book, false)
             } else {
-                // 只在本分组 → 整本下架（与 BookshelfManageViewModel.deleteBook 同路径）
-                appDb.bookDao.delete(book)
-                if (book.isLocal) {
-                    LocalBook.deleteBook(book, false)
-                } else {
-                    val bs = appDb.bookSourceDao.getBookSource(book.origin)
-                    SourceCallBack.callBackBook(SourceCallBack.DEL_BOOK_SHELF, bs, book)
-                }
-                removed++
+                val bs = appDb.bookSourceDao.getBookSource(book.origin)
+                SourceCallBack.callBackBook(SourceCallBack.DEL_BOOK_SHELF, bs, book)
             }
+            removed++
         }
         return GSON.toJson(mapOf("removed" to removed, "detached" to detached, "groupId" to group.groupId))
     }

@@ -34,6 +34,22 @@ data class EpubComputedStyle(
     val maxHeight: EpubSizeValue = EpubSizeValue.Auto,
     val margin: EpubEdgeValue = EpubEdgeValue.Zero,
     val padding: EpubEdgeValue = EpubEdgeValue.Zero,
+    /**
+     * `margin` / `padding` 里**按百分比声明**的那部分（P4-20）。
+     *
+     * 🔴 CSS 规定百分比 margin/padding 相对**包含块的宽度**（四个方向都是宽度，
+     * 上下也一样），而不是相对字号。P4-20 之前解析层一律按
+     * `百分比 × 字号` 折成 px，于是
+     * `《诡秘之主》.box{margin:0 50% 0 0}` 只缩进 22px（应为版心的一半），
+     * `.book-title{margin:45% auto}` 的「把标题推到版面中部」只推了 20px（应为 150px）。
+     *
+     * 解析层拿不到版心宽（那时还没打开阅读界面，宽度还能被字号/边距改），
+     * 所以百分比**原样保存比例**，由排版层按当前可见宽度折成 px
+     * （见 [EpubBox.resolvedFor]）。[margin] / [padding] 里只放 px 部分，
+     * 两处不会重复计入。
+     */
+    val marginRatio: EpubEdgeRatio = EpubEdgeRatio.Zero,
+    val paddingRatio: EpubEdgeRatio = EpubEdgeRatio.Zero,
     val border: EpubBorderValue = EpubBorderValue.None,
     val borderRadius: EpubBorderRadius = EpubBorderRadius.Zero,
     val fontFamily: String? = null,
@@ -173,6 +189,41 @@ data class EpubEdgeValue(
 
     companion object {
         val Zero = EpubEdgeValue()
+    }
+}
+
+/**
+ * 四边**比例**值（P4-20）：`margin:0 50% 0 0` 里的 `50%` 存成 0.5。
+ *
+ * 单独一个类型而不是复用 [EpubEdgeValue]：后者的字段叫 `leftPx` 且语义是像素，
+ * 混用会出现「50 被当成 50px」这种静默错，而且 `EpubEdgeValue` 已经散落在
+ * 落盘/绘制/单测几十处，改语义的半径太大。
+ *
+ * 可以为负（真书里有 `margin:5% -5%`），负值只对水平方向有意义
+ * （段距在 [EpubParagraphBuilder] 里已被 `coerceIn(0f, maxSpaceEm)` 夹住）。
+ */
+data class EpubEdgeRatio(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 0f,
+    val bottom: Float = 0f
+) {
+    val isZero: Boolean
+        get() = left == 0f && top == 0f && right == 0f && bottom == 0f
+
+    val horizontal: Float get() = left + right
+    val vertical: Float get() = top + bottom
+
+    /** 按包含块宽度 [width] 折成像素。 */
+    fun pxAt(width: Float): EpubEdgeValue = EpubEdgeValue(
+        leftPx = left * width,
+        topPx = top * width,
+        rightPx = right * width,
+        bottomPx = bottom * width
+    )
+
+    companion object {
+        val Zero = EpubEdgeRatio()
     }
 }
 

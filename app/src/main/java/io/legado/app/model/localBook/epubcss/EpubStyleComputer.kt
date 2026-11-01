@@ -213,6 +213,10 @@ class EpubStyleComputer(
             maxHeight = raw("max-height").toSizeValue(fontSize),
             margin = edgeValue("margin", fontSize),
             padding = edgeValue("padding", fontSize),
+            /* P4-20：百分比部分单独存比例（见 [EpubComputedStyle.marginRatio]）。
+             * `edgeValue` 遇到 `%` 直接返回 0，两处不重复。 */
+            marginRatio = edgeRatio("margin"),
+            paddingRatio = edgeRatio("padding"),
             border = borderValue(fontSize),
             borderRadius = borderRadiusValue(fontSize),
             fontFamily = raw("font-family")?.cleanFontFamily() ?: parent.fontFamily,
@@ -264,14 +268,40 @@ class EpubStyleComputer(
         )
     }
 
+    /**
+     * 四边长度（px）。`%` **不在这里折算**，返回 0 —— 交给 [edgeRatio]。
+     *
+     * 为什么不在这一层按字号折：CSS 的百分比 `margin`/`padding` 相对的是
+     * **包含块宽度**，四个方向都按宽度算（上下也是）。按字号折出来的数在
+     * 「窄版心 + 大字号」和「宽版心 + 小字号」下偏离真值好几倍，
+     * 《诡秘之主》制作说明卡片的 `margin:0 50% 0 0` 本该只占左半页，按字号折是 22px。
+     */
     private fun Map<String, EpubStyleValue>.edgeValue(prefix: String, fontSizePx: Float): EpubEdgeValue {
-        fun side(name: String): Float =
-            this["$prefix-$name"]?.value.toLengthPx(fontSizePx, fontSizePx) ?: 0f
+        fun side(name: String): Float {
+            val raw = this["$prefix-$name"]?.value?.trim() ?: return 0f
+            if (raw.endsWith("%")) return 0f
+            return raw.toLengthPx(fontSizePx, fontSizePx) ?: 0f
+        }
         return EpubEdgeValue(
             leftPx = side("left"),
             topPx = side("top"),
             rightPx = side("right"),
             bottomPx = side("bottom")
+        )
+    }
+
+    /** 四边百分比（0.5 = `50%`）。非百分比的边记 0。 */
+    private fun Map<String, EpubStyleValue>.edgeRatio(prefix: String): EpubEdgeRatio {
+        fun side(name: String): Float {
+            val raw = this["$prefix-$name"]?.value?.trim() ?: return 0f
+            if (!raw.endsWith("%")) return 0f
+            return raw.dropLast(1).toFloatOrNull()?.div(100f) ?: 0f
+        }
+        return EpubEdgeRatio(
+            left = side("left"),
+            top = side("top"),
+            right = side("right"),
+            bottom = side("bottom")
         )
     }
 

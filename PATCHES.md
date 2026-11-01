@@ -1592,6 +1592,248 @@ Y 必须是**合成后的结果**，否则 X 的 alpha 就被静默丢掉。全�
   `int io.legado.app.ui.book.read.page.provider.BoxAlpha.of(int,float):42 -> drawParagraphBox`
   一行就是证据。**「出包后 dex 断言」这一条要按 mapping 查，不能按符号名 grep。**
 
+### 44. `R1-A` — 本地书段评匹配：纯算法层（章节对齐 / 段落定位 / 候选打分）
+
+**触发**：用户提出「本地书匹配含段评能力的书源 → 目录对齐 → 评论定位到正文 → 点击查看」，
+并指路两份参考实现（`book.koplugin` 的匹配算法、`kindle-forge` 的候选选择）。
+方案与诊断见 **`本地书段评匹配-技术方案.md`**（新）。
+
+**先做的诊断：这个「口子」断在五处**
+
+| 层 | 现状 | 证据 |
+|---|---|---|
+| 书源 JSON 解析 `reviewUrl` | ✅ 通的 | `GsonExtensions.kt:49` 已注册 `ReviewRule.jsonDeserializer` |
+| 书源落库 | ❌ **恒丢** | `BookSource.Converters`：`stringToReviewRule` 恒 `null`、`reviewRuleToString` 恒 `"null"` |
+| 段评数据表 | ❌ 空壳 | `BookChapterReview` 只有 3 字段，**未进** `AppDatabase.entities`（v89），无 DAO |
+| 渲染 | 🟡 死代码 | `ReviewColumn` 画法完整但**从未被实例化**；`reviewPaint` 初始化被注释 |
+| 开关 | ❌ | `enableReview` 带 `BuildConfig.DEBUG &&` ⇒ release 包永远 false |
+
+> 附注：`reviewStr`（`꧁`）**不是**段评占位符 —— 它在「`<img style="TEXT">`」分支里当特殊字符
+> （`TextChapterLayout.kt:503/656`、`PaintExtensions.getTextWidthsCompat` 给它单独定宽）。
+> 做段评时不要动这条链，否则影响图片渲染。
+
+**本批只做零风险部分：三个纯算法模块**（不碰 DB / 网络 / UI，现有行为零变化）
+
+| 模块 | 移植自 | 要点 |
+|---|---|---|
+| `ChapterAligner` | `kindle-forge/backend/weread/doc_match.py`（711 行） | 归一化（中文数字/标点/空白）+ 剥分册尾缀 + 主体相等优先 + 单调游标 + 窗口 + 双阈值 + 空洞填充 + 碎片归并 |
+| `ParagraphMatcher` | `book.koplugin/book/annotations.lua:396 locateBatch` | 整章文字流 + 段尾 24 字指纹 + 多处出现用**已定位邻居**夹逼 + 不确定就放弃 |
+| `BookCandidateRanker` | 同上 `doc_match.py:533/571` | ISBN 100 / 书名相同 100（作者冲突 -30）/ 子串 70 / 二元组 Dice 0~60 / 作者一致 +10 |
+
+**三处「静默失效」的判断（都在单测里钉住）**
+
+1. 🔴 **前置多余章节必须「不推进游标」**：本地 epub 常多出「封面/内容简介/制作说明」。
+   若找不到对应就推进游标，后面**整段错开** —— 这是这类算法最常见的 bug。
+   正确做法是：找不到 ≠ 跳过一格，而是**原地不动**，让下一章继续在窗口内找。
+2. 🔴 **短标题必须靠「剥前缀后主体相等」提前拦截**：旧版插件只在模糊打分内剥前缀，
+   且主体 < 4 字会被封顶到 `0.69`（低于 `0.70` 阈值）⇒ 「重逢」这类两字标题
+   **永远匹配不上**。参考实现把「主体相等」提到最前面给 `0.92` 并归为 `related`
+   （绕过 margin），才修好短标题书。单测 `align_shortTitleWithChapterNumberMismatchStillMatches` 钉住。
+3. 🔴 **网文碎片章不能丢**：网文把整章拆成 `重逢(1)/(2)` 时，纯一对一只能对上
+   3/19（实测《何以笙箫默》）⇒ `mapping` 的 value 必须是**章号列表**，
+   把 subject 相同/互为包含的相邻碎片归并进来。
+
+**关于「用文字搜，不用序号猜」（对参考实现的一处修正）**
+
+`book/review_locate.lua` 用 `paragraphId` 直接索引本地 `<p>`（`paras[hotspot.range]`）——
+**这只对同源书成立**。本地 epub 段落结构与网文版不同（删广告段、合并短段、加卷首页），
+序号必然错位。所以 `ParagraphMatcher` 的入参是「指纹文字」而不是「段落序号」：
+上层必须**先向网文取该段正文**、截段尾 24 字，再在本地搜。`paragraphId` 只用于
+「取哪段文字」，不参与定位。
+
+**下标口径（自己踩过的一个坑）**
+
+`prepare` 会剔除空标题，所以「原始下标」与「列表下标」不是一回事。
+内部**一律用列表下标**（`Entry.position`），只在输出时映射回原始下标 ——
+空洞填充与碎片归并都在做「两锚点之间距离 == 中间项数」这类区间运算，
+混用会让中间夹一个空标题就凭空多 1，填充逻辑**静默失效**。
+
+**单测**：`ChapterAlignerTest` 14 条 / `ParagraphMatcherTest` 11 条 /
+`BookCandidateRankerTest` 12 条，共 **37** 条，含 700 章规模性能上限（< 3 秒）。
+双变体 **532 / 0 / 0**。
+
+**没做的部分（等你确认）**：DB 迁移（v89→v90 两张新表）、`BookSource.Converters` 修复、
+网络接线、`ReviewColumn` 上屏与点击。风险见方案 §8（R1 迁移不可逆 / R2 修 TypeConverter
+会让老书源的 `reviewUrl` 突然生效 / R3 起点段评要登录 cookie / R5 正文用完即弃）。
+
+### 45. `P4-18` — 短版权页不再被当成「纯脚注章」（`#EPUBP13`）
+
+**触发**：用户报「`duokan-footnote-content` 正文仍渲染在页面上」。
+清单 #17 一直挂着这条，但 P4-10 早就三处都调了 `EpubFootnote.stripContent`
+（压平 `EpubFile.getContent`、结构化 `EpubParagraphBuilder.build`、守恒对账克隆）。
+所以问题不在「没摘」，而在**判据把这一页判成了「纯脚注章」而跳过**。
+
+**真书取证（不靠猜）**
+
+扫 5 本样书里所有含 `footnote` 的 xhtml：
+
+| 书 / 文件 | 全章字数 | 脚注块字数 | 占比 | 判定 |
+|---|---|---|---|---|
+| 龙族 `chapter_01/02/04/06` | 3 万~4 万 | 59~551 | 0~1% | 普通章节，正常摘 |
+| 诡秘 `OEBPS/Text/copyright.xhtml` | **179** | **157** | **88%** | 被误判成纯脚注章 ⇒ **不摘** |
+
+`copyright.xhtml` 是「制作说明/版权页」：书名 + 作者 + 制作 + 官网链接（共 22 字）
+加一个 `ol.duokan-footnote-content` 装着 157 字的制作说明。
+`isPureFootnoteFile` 的 75% 判据在**极短页面**上必然误伤 —— 22 字压不过 157 字。
+
+**改法：加第三层判据（「这页自己有没有内容」）**
+
+```
+total ≥ 40 字  &&  脚注 ≥ 75%  &&  ( 标题命中注释词表 || 除脚注外 < 20 字 )
+```
+
+- 标题命中「注释/注解/注记/脚注/尾注/注釈/note(s)/footnote/endnote」⇒ 纯脚注章（D-08 的
+  跨文件 `notes.xhtml` 靠这条保住，那种页的 `<title>`/`<h2>` 就是「注释」）；
+- 标题不是，但除脚注外一句话都没有（< 20 字）⇒ 也是纯脚注章；
+- 其余都当普通章节 ⇒ 诡秘版权页按 P4-10 摘掉那段制作说明。
+
+🔴 `OWN_TEXT_MIN = 20` 不能调大：注释放进目录的「注释」页有时只有两三条 + 一行前言，
+除注释外也就十几字，调大就会把带前言的真注释页判成普通章节（那一页翻过去只剩前言）。
+
+**为什么要升 `#EPUBP12` → `#EPUBP13`**
+
+格式一个字节没变，但**解析结果变了**：老缓存里那段制作说明已经当正文编进段落，
+不升版就永远留着（「格式没变也必须升版」的又一例）。三处测试断言同步改成
+`startsWith(EpubStructuredContent.HEADER)`，以后升版不用再改测试。
+
+**取舍（回答「做了会影响什么」）**
+
+| 影响面 | 结论 |
+|---|---|
+| 守恒对账（P2-5） | 已同步：对账克隆本来就调 `stripContent`，判据收紧后两侧一起变，不会假报 |
+| 跨文件脚注章（D-08） | 靠标题词表保住；`EpubFootnoteResolver` 读的是**原始 xhtml**，即使被摘也不影响点击弹内容 |
+| 极短的真注释页 | 若标题里没有「注释」字样且除注释外 < 20 字 ⇒ 仍判纯脚注章，不会白页 |
+| 首开成本 | `titleLooksLikeNotes` 只在「脚注 ≥ 75%」之后才跑，普通章节零额外开销 |
+| 全量重解析 | 升版后每本书第一次打开要重解析一次（与 P4 各批次同款代价） |
+
+**单测**：`EpubFootnoteCrossFileTest` 新增 `copyrightPageWithLongNote_isNotPureFootnoteFile`
+（真书 179/157 结构，断言不判纯脚注章 + `stripContent` 后不含「网文现象级作品」）、
+`notesPageWithPreface_stillPureFootnoteFile`（标题「注释」+ 6 条注释 + 前言，断言仍保留）。
+双变体全量见本节末尾。
+
+### 46. `B5` 书架删除语义改「真删」+ 微信读书书源加「复制书单」
+
+**一、`BookshelfSync.remove` 不再保留「仅移出分组」**（用户 2026-11-01 定稿）
+
+旧实现：书若同时挂在本分组之外的任何分组 ⇒ 只 `group and groupId.inv()` 移出，不删。
+动机是「别删掉用户手动放进别的分组的书」。用户否掉：**云端没有了就是不想读了，直接删书+删进度**；
+只移出会让书残留在别处、下次同步又被算成 `exists`，越积越多。
+
+现在准入条件只有两条（本分组内 + `bookUrl` 与书源同域），成立就整本下架
+（`bookDao.delete` + 本地文件删除 / `DEL_BOOK_SHELF` 回调），不再看别的分组。
+
+🔴 返回值里的 `detached` **保留且恒 0**：书源脚本按这个键拼提示文案，
+删掉会让老书源读到 `undefined`（`parseInt` = NaN，提示里出现「NaN 本」）。
+番茄书源 `fqSyncShelf` 的「（N 本同时在其他分组，仅移出）」文案同步删除。
+
+**二、微信读书书源加「📤 复制微信读书书单」**
+
+清单 #20。只做复制、**不做一键同步**：`syncBookshelf` 要求 `bookUrl` 就是可读书地址，
+而微信读书书架只有 `bookId`（正文要靠三通道解包），拼出来的 `/web/book/<id>` 落库后
+开书路径与番茄完全不同 —— 先让用户走系统「导入书单」（`WebBook.preciseSearch` 正规入架，
+带封面/目录）更稳。
+
+- 生成器：`.workbuddy/tools/wrlegado/src/wr_login.js` 新增 `wr_exportShelf()`，
+  `build_source.py` 的 `loginUi` 加一整行按钮；产物 `书源交付/微信读书-开源阅读书源.json` 已重新生成。
+- 数据源：`GET /web/shelf/sync?userVid=&synckey=0`（与发现页「我的书架」同一个接口，
+  `books[].bookId/title/author`）。
+- 书单格式 `[{name, author, origin}]`：`origin` 让「导入书单」只在本源里精确匹配，
+  老版本 App 会忽略这个键（仍是合法 JSON 数组）。
+- 边界：`MP_WXS_` 开头是公众号（有 bookId 没正文）⇒ 跳过并回报条数；未登录时接口返回非 JSON
+  ⇒ 明确提示先做「🩺 登录自检」，不复制空书单。
+- 验证：`node --check`（剥掉 `<js>` 标签后）+ JSON 里 `wr_exportShelf` 与按钮均存在。
+
+### 47. `P4-20` — 百分比 `margin`/`padding` 按包含块宽度折算（`#EPUBP14`）
+
+**触发**：清单 #27（「百分比 margin 按字号折算，没按容器宽」）。用户 2026-11-01 定：继续做。
+
+**真书取证（5 本样书，55 处 `%` margin，另有 8 处 `%` padding）**
+
+| 书 | 声明 | 旧行为（按字号 22px 折） | 正确（按版心 340px 折） |
+|---|---|---|---|
+| 诡秘 | `.box{margin:0 50% 0 0}` | 缩进 11px | 缩进 **170px**（只占左半页） |
+| 诡秘 | `.book-title{margin:45% auto}` | 下移 10px | 下移 **153px**（版面中部） |
+| 凡人 | `.volume-title{margin:125% auto 0}` | 下移 27px | 下移 **425px** |
+| 道诡异仙 | `p{margin:2em 3% 2em auto}` | 右侧 0.66px | **10px** |
+| 道诡异仙 | `padding:3% 10% 5%` | 上下 0.66px | **上下 10px / 左右 34px** |
+
+CSS 规定百分比 `margin`/`padding` 相对**包含块宽度**，四个方向都按宽度算（上下也是）。
+按字号折在「窄版心 + 大字号」和「宽版心 + 小字号」下能差 6~7 倍。
+
+**改法：解析层只存比例，排版层按当前宽度折**
+
+1. `EpubStyleComputer.edgeValue` 遇到 `%` 返回 **0**（不再按字号换算）；
+   新增 `edgeRatio(prefix)` 把 `50%` 读成 `0.5`，存进 `EpubComputedStyle.marginRatio/paddingRatio`。
+   新类型 `EpubEdgeRatio`（left/top/right/bottom，可负）—— 不复用 `EpubEdgeValue`，
+   后者的字段叫 `leftPx`，混用就是「50 当 50px」的静默错。
+2. `EpubBox` 带同样的两个比例字段，新增 `resolvedFor(width)`：把比例折进
+   `margin`/`padding` 的 px 字段并清零比例。
+3. 排版层 `TextChapterLayout.resolvePercentBox(para)` 在 `setTypeStructured` 的
+   段落循环**入口**统一调一次 —— 下游六处 `box.margin.leftPx`（行宽收窄、盒子左右边、
+   段距延伸、叠缝……）一行都不用改，也不会出现「有的地方按百分比、有的地方按 0」。
+4. 垂直方向单独补段距：`spaceBeforeEm += (marginRatio.top + paddingRatio.top) × 版心宽 / 行高`。
+   **不套 `maxSpaceEm` 上限** —— 上限是给「书里写了 3em 段距」防呆的，
+   而 `.volume-title{margin:125%}` 这种「把标题推到下半页」是作者的显式版式意图。
+   用户把版式设置成「完全跟随设置」时（`useBookSpacing=false`）不补垂直，水平照折。
+
+**落盘**：`B|`/`K|` 尾部追加 8 格（margin 4 + padding 4，比例）。读侧 `getOrNull` 宽容，
+老缓存 8 格全空 = 0 = 与 P4-20 之前行为一致。
+
+**为什么必须 `#EPUBP13` → `#EPUBP14`**：老缓存里百分比已经被折成 px 落盘（25% 存成 5.5），
+新代码看到 `marginRatio` 全是 0，**不会**去猜「这个 5.5 本来是 25%」。
+
+**单测**：`EpubPercentMarginTest` 13 条（解析不换算 / 四边简写 / em 与 % 混合 / 负百分比 /
+`resolvedFor` 乘宽度与幂等与同实例返回 / 只有百分比也产盒子 / 落盘往返 / 老缓存容忍）。
+
+### 48. `P4-21` — 夜间纯数学反色（书里写死的颜色）
+
+**触发**：用户实测纠正 ——「制作说明这种只写了一套白天样式的书，切夜间**不是**读主题色，
+而是把颜色按通道取反（`255 - 原值`），alpha 不变」。并给出逐条实测：
+
+| CSS 位置 | 白天 | 夜间 |
+|---|---|---|
+| `.box-bg` 背景 | `#FFFFFF` | `#000000` |
+| `.box` 边框 | `#20F2f0` | `#DF0D0F` |
+| `.box` 背景 | `rgba(92,92,73,.57)` | `rgba(163,163,182,.57)` |
+| `.box-title` | `#C1B0CC` | `#3E4F33` |
+| `.box-txt` | `#92EBA8` | `#6D1457` |
+| `.box-line` | `#A2906A` | `#5D6F95` |
+| `.box-note` | `#E2DA9A` | `#1D2565` |
+
+**先补的前置洞：段落颜色此前根本没上屏**
+
+`EpubParagraph.color` 解析、落盘（`P|` 第 8 格）都有，但**没有绘制消费方** ——
+`TextColumn` 只用 `ReadBookConfig.textColor` 或行内 `span` 的 `RunStyle.color`。
+所以「制作说明的浅绿字」在真机上一直是主题色，反色也就无从谈起。
+
+改法：`setTypeText` 新增 `bookColor` 入参，排版层从 `para.color` 传下来
+→ `TextLine.bookColor`（存**白天原色**，因为夜间开关是运行时状态，写进排版结果就得整章重排）
+→ 绘制前统一算 `TextLine.lineTextColor = EpubNightTint.apply(bookColor, isNightTheme)`。
+
+**绘制层四处消费**（一行色值决定，逐字读字段不重复算）：
+
+| 位置 | 处理 |
+|---|---|
+| 快绘制 `fastDrawTextLine` | 1 次 `drawText` 也要换色，否则「书里写黑字 + 夜间」画出来仍是黑 |
+| 慢绘制 `TextColumn.draw` | 优先级：朗读/搜索高亮 > `lineTextColor` > 主题色 |
+| 行内样式 `drawStyled` | `style.color`（比段落更具体）> `lineTextColor`；两者都反色 |
+| 首字下沉 `drawOneFloat` | 跟随 `lineTextColor` |
+
+盒子侧：底色、四边边框（含单边）、`box-shadow` 颜色同样反色；**alpha 一律不动**
+（`rgba(92,92,73,.57)` 反成 `rgba(163,163,182,.57)`，半透明卡片夜间仍是半透明）。
+
+**不反色的东西（明确边界）**
+
+- 图片、CSS 背景图：照片取反是负片，多看也只反 CSS 颜色；
+- 页眉页脚/页码/进度：阅读器自己的 UI，用主题色；
+- 主题色（`ReadBookConfig.textColor`）：它本来就有白天/夜间两套，反色会画成反的。
+
+**顺带删掉的东西**：上一版按「方案 A：卡片内文字一律用主题色」写的 `CardTextColor`
+（含对比度兜底）整块删除 —— 反色方案下它会**再覆盖一次**反色结果，等于把多看的观感抹掉。
+
+**单测**：`EpubNightTintTest` 10 条，直接对着上表七行实测数据断言
+（含 alpha 保持、白天零改动、反两次回原色）。
+
 ## 构建与签名
 
 ```bash

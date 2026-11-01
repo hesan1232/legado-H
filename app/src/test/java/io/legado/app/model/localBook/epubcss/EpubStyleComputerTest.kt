@@ -157,7 +157,10 @@ class EpubStyleComputerTest {
         )
         val style = doc.style("p")
         assertEquals(16f, style.margin.topPx, 0.001f)      // 12pt = 16px
-        assertEquals(10f, style.margin.leftPx, 0.001f)     // 50% of 20px
+        /* P4-20：百分比**不在这里折**（CSS 里它相对包含块宽度，解析层不知道版心多宽）。
+         * 比例原样带出，由 `EpubBox.resolvedFor(width)` 在排版层折成像素。 */
+        assertEquals(0f, style.margin.leftPx, 0.001f)
+        assertEquals(0.5f, style.marginRatio.left, 0.001f)
         assertEquals(20f, style.margin.rightPx, 0.001f)    // 1rem = base 20px
         assertEquals(3f, style.margin.bottomPx, 0.001f)
     }

@@ -1603,6 +1603,13 @@ class TextChapterLayout(
          * avoid（题记、版权块），有的书有边框却允许切开（长表格）。
          */
         keepTogether: Boolean = false,
+        /**
+         * P4-21：书里为这一段显式声明的文字色（ARGB）。null = 没写，跟随阅读主题。
+         *
+         * 只存**白天原色**，夜间反色在绘制层做（[io.legado.app.ui.book.read.page.provider.EpubNightTint]）——
+         * 夜间开关是运行时状态，写进排版结果就得整章重排。
+         */
+        bookColor: Int? = null,
     ) {
         /* 盒子几何：左侧内缩 = margin + 边框 + padding，右侧同理。
          * 与 [EpubBox.hasGeometry] 同一个口径，垂直方向不在这里处理（已折进段距）。
@@ -1780,6 +1787,10 @@ class TextChapterLayout(
         specs.forEachIndexed { lineIndex, spec ->
             val textLine = TextLine(isTitle = isTitle)
             if (fontPath != null) textLine.fontPath = fontPath
+            /* P4-21：书里写的段落文字色。绘制层据此上屏（夜间自动反色）——
+             * 此前 `EpubParagraph.color` 解析、落盘都有，就是没人读到绘制层，
+             * 于是「制作说明」的浅绿/浅紫字一直显示成主题色。 */
+            textLine.bookColor = bookColor ?: 0
             prepareNextPageIfNeed(durY + lineBox)
             val lineText = spec.text
             val words = spec.words
@@ -1975,6 +1986,69 @@ class TextChapterLayout(
         }
     }
 
+    /**
+     * 百分比 margin/padding 按当前版心宽折算（P4-20）。
+     *
+     * ## 为什么必须在排版层做
+     *
+     * CSS 的百分比 `margin`/`padding` 相对**包含块宽度**，而版心宽要到打开阅读界面
+     * 才知道，并且会随字号、页边距、横竖屏一直变 —— 解析期的结果不能直接写进缓存。
+     * 所以解析层只存比例，这里每次排版按 `visibleWidth` 现算。
+     *
+     * ## 为什么集中成一个入口
+     *
+     * 下游有六处直接读 `box.margin.leftPx`（行宽收窄、盒子左右边、段距、叠缝……）。
+     * 在这里把比例**折进 `margin`/`padding` 的 px 字段**，六处一行都不用改，
+     * 也不会出现「有的地方按百分比、有的地方按 0」的半吊子状态。
+     *
+     * ## 垂直方向为什么单独补段距
+     *
+     * 段距（`spaceBeforeEm`/`spaceAfterEm`）是解析期按 px margin 算好并落盘的，
+     * 里面不含百分比部分；而 [EpubBox.resolvedFor] 只改盒子的 margin 字段，
+     * 不会回头改段距。所以这里补一条 `比例 × 版心宽 / 行高`，
+     * 且**不套 `maxSpaceEm` 上限** —— 上限是给「书里写了 3em 段距」防呆的，
+     * 而 `.book-title{margin:125% auto 0}` 那种「把标题推到版面下半页」是作者的
+     * 显式版式意图，压到 3em 就等于没做。
+     */
+    private fun resolvePercentBox(para: EpubParagraph): EpubParagraph {
+        val box = para.box
+        val container = para.containerBox
+        val boxHasRatio = box != null &&
+            (!box.marginRatio.isZero || !box.paddingRatio.isZero)
+        val containerHasRatio = container != null &&
+            (!container.marginRatio.isZero || !container.paddingRatio.isZero)
+        if (!boxHasRatio && !containerHasRatio) return para
+        val width = visibleWidth.toFloat()
+        val lineHeight = contentPaintTextHeight
+        fun em(px: Float) = if (lineHeight > 0f) px / lineHeight else 0f
+        var before = para.spaceBeforeEm
+        var after = para.spaceAfterEm
+        /* 用户在版式设置里选了「完全跟随设置」时，书籍的段距一律不看 ——
+         * 百分比 margin 的**垂直**部分属于段距，跟着同一个开关走。
+         * 水平缩进不归这个开关管：它决定盒子画在哪，盒子本身仍要照书显示。 */
+        val useVertical = epubLayoutSource.useBookSpacing
+        if (useVertical && box != null) {
+            before += em((box.marginRatio.top + box.paddingRatio.top) * width)
+            after += em((box.marginRatio.bottom + box.paddingRatio.bottom) * width)
+        }
+        /* 容器盒的垂直留白在 builder 里被补到「首段前 / 末段后」（见
+         * `EpubParagraphBuilder.applyContainerBox` 规则 3），这里跟着同一个口径。 */
+        if (useVertical && container != null) {
+            if (para.containerFirst) {
+                before += em((container.marginRatio.top + container.paddingRatio.top) * width)
+            }
+            if (para.containerLast) {
+                after += em((container.marginRatio.bottom + container.paddingRatio.bottom) * width)
+            }
+        }
+        return para.copy(
+            spaceBeforeEm = before,
+            spaceAfterEm = after,
+            box = box?.resolvedFor(width),
+            containerBox = container?.resolvedFor(width)
+        )
+    }
+
     private suspend fun setTypeStructured(
         book: Book,
         chapter: StructuredChapter,
@@ -1985,8 +2059,12 @@ class TextChapterLayout(
         var wordCount = 0
         /* D-05：跨页图的右半由左半一起画掉，轮到它自己时直接跳过（不产生任何行）。 */
         var skipSpreadRight = false
-        paragraphs.forEachIndexed { index, para ->
+        paragraphs.forEachIndexed { index, rawPara ->
             currentCoroutineContext().ensureActive()
+            /* P4-20：百分比 margin/padding 在这一行统一折成像素。下面的所有分支
+             * （图片/图集/H-R/文本）拿到的 `para` 都已经没有比例字段，
+             * 六处 `box.margin.leftPx` 之类的消费点一个都不用改。 */
+            val para = resolvePercentBox(rawPara)
             when (para.type) {
                 EpubParaType.IMAGE -> {
                     if (skipSpreadRight) {
@@ -2430,6 +2508,8 @@ class TextChapterLayout(
             spaceBeforePx = if (para.spaceBeforeEm > 0f) textHeight * para.spaceBeforeEm else 0f,
             // P4-12：作者显式声明的 `page-break-inside: avoid`
             keepTogether = (para.pageBreak and EpubParagraph.KEEP_TOGETHER) != 0,
+            // P4-21：书籍 CSS 里这一段自己的 `color`（夜间绘制时反色）
+            bookColor = para.color,
             // P4-8：书籍行距（em）与盒子背景的段距延伸。
             bookLineHeight = para.lineHeightEm,
             boxExtendTopPx = boxExtendPx(

@@ -232,7 +232,7 @@ class EpubStructuredContentTest {
     @Test
     fun headerIsVersioned() {
         // 改段落语义必须升版本，否则老缓存会被新代码按新语义解读
-        assertEquals("#EPUBP12", EpubStructuredContent.HEADER)
+        assertEquals("#EPUBP14", EpubStructuredContent.HEADER)
     }
 
     @Test
@@ -259,7 +259,7 @@ class EpubStructuredContentTest {
     fun headerBumpedToP2_oldCacheIsIgnored() {
         // 🔴 段落语义变了（新增图片块语义/出血/角色），老缓存必须读不出来 ——
         // 否则「改了代码但真机没变」，最容易被误判成没编译进去
-        assertEquals("#EPUBP12", EpubStructuredContent.HEADER)
+        assertEquals("#EPUBP14", EpubStructuredContent.HEADER)
         val legacy = """
             #EPUBP1
             #base=20.0
@@ -296,7 +296,7 @@ class EpubStructuredContentTest {
     fun oldParagraphLineWithoutNewFields_stillDecodes() {
         // 9 段/17 段的旧行：pageBreak 缺字段 ⇒ 0（不控制分页），段落不能丢
         val raw = buildString {
-            append("#EPUBP12\n#base=20.0\n")
+            append("#EPUBP14\n#base=20.0\n")
             append("P|BODY|0|2.0|J|0.0|0.5|1.0|0|0|||PLAIN|0|0.0|BODY_TEXT\n")
             append("旧行正文\n")
             append("R|0|1|1|0|1.0||0|\n")
@@ -312,7 +312,7 @@ class EpubStructuredContentTest {
     fun badImageKind_degradesToPlainButKeepsParagraph() {
         // 枚举改名后老缓存不该整章少一张图：kind/role 无效就退化，只有 type 严格
         val raw = buildString {
-            append("#EPUBP12\n#base=20.0\n")
+            append("#EPUBP14\n#base=20.0\n")
             append("P|IMAGE|0|0.0|C|0.3|0.3|1.0|0|0||a.jpg|NOT_A_KIND|0|0.0|NOT_A_ROLE\n")
             append("\n")
         }

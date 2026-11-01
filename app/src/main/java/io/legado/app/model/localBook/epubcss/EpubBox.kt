@@ -148,6 +148,16 @@ data class EpubBox(
     val padding: EpubEdgeValue = EpubEdgeValue.Zero,
     /** `margin`：盒子外边距，行宽要扣掉两侧 */
     val margin: EpubEdgeValue = EpubEdgeValue.Zero,
+    /**
+     * `margin` 里按百分比声明的部分（P4-20，0.5 = `50%`）。
+     *
+     * 解析层不知道版心多宽，比例必须原样带到排版层；排版层用
+     * [resolvedFor] 按当前可见宽度折成 px 之后，下游（排版/绘制/落盘）
+     * 看到的就都是真实像素，所有原有消费点一行都不用改。
+     */
+    val marginRatio: EpubEdgeRatio = EpubEdgeRatio.Zero,
+    /** `padding` 的百分比部分（P4-20，语义同 [marginRatio]） */
+    val paddingRatio: EpubEdgeRatio = EpubEdgeRatio.Zero,
     /** 0..1，[Float.NaN] 表示未指定（跟随 1.0） */
     val opacity: Float = 1f,
     /** P4-15：`box-shadow`（不含 `inset`）。null = 没写 */
@@ -199,7 +209,44 @@ data class EpubBox(
      */
     val hasGeometry: Boolean
         get() = padding.horizontalPx > 0f || margin.horizontalPx > 0f ||
+            !marginRatio.isZero || !paddingRatio.isZero ||
             border.hasAnySide || widthPx > 0f || widthPercent > 0f
+
+    /**
+     * 把百分比 margin/padding 折成像素（P4-20）。
+     *
+     * @param width 包含块宽度（阅读界面的可见版心宽）
+     *
+     * 排版层在**每段**调用一次，之后这条链路上所有
+     * `box.margin.leftPx` / `box.padding.topPx` 都是真值 —— 这就是「只改一处入口，
+     * 六处消费点零改动」的用意。没有比例时直接返回自身，不产生任何拷贝
+     * （背景图缓存按 `EpubBox` 实例命中，多一次 copy 就少一次命中）。
+     *
+     * 🔴 同一条链路上**只能 resolve 一次**。折过的副本里 ratio 已经清 0，
+     * 再 resolve 一遍是幂等的 —— 但拿原始 box 和副本混用就会双重计入。
+     */
+    fun resolvedFor(width: Float): EpubBox {
+        if (marginRatio.isZero && paddingRatio.isZero) return this
+        val w = width.coerceAtLeast(0f)
+        val m = marginRatio.pxAt(w)
+        val p = paddingRatio.pxAt(w)
+        return copy(
+            margin = EpubEdgeValue(
+                leftPx = margin.leftPx + m.leftPx,
+                topPx = margin.topPx + m.topPx,
+                rightPx = margin.rightPx + m.rightPx,
+                bottomPx = margin.bottomPx + m.bottomPx
+            ),
+            padding = EpubEdgeValue(
+                leftPx = padding.leftPx + p.leftPx,
+                topPx = padding.topPx + p.topPx,
+                rightPx = padding.rightPx + p.rightPx,
+                bottomPx = padding.bottomPx + p.bottomPx
+            ),
+            marginRatio = EpubEdgeRatio.Zero,
+            paddingRatio = EpubEdgeRatio.Zero
+        )
+    }
 
     /**
      * 水平方向总共吃掉多少可用宽度（margin + padding + 左右边框）。
@@ -286,6 +333,10 @@ data class EpubBox(
                  * 的 padding 是按缩放后的字号算的，builder 传进来的 scale 就是它。 */
                 padding = style.padding.scaled(scale),
                 margin = style.margin.scaled(scale),
+                /* P4-20：百分比部分不随 `sizeScale` 缩放 —— 它相对的是版心宽，
+                 * 与字号无关。 */
+                marginRatio = style.marginRatio,
+                paddingRatio = style.paddingRatio,
                 opacity = style.opacity.coerceIn(0f, 1f),
                 /* P4-15：盒子阴影。从 `rawDeclarations` 取而不是新加计算字段 ——
                  * 它和 `duokan-bleed` 一样是「只留原值、下游消费」的那一类。 */

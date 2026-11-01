@@ -36,6 +36,7 @@ import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.BoxAlpha
 import io.legado.app.ui.book.read.page.provider.BoxSeam
+import io.legado.app.ui.book.read.page.provider.EpubNightTint
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.canvasrecorder.recordIfNeededThenDraw
@@ -118,6 +119,23 @@ data class TextLine(
      * 造出来之后才知道自己是盒子的第几行。
      */
     var boxFrame: EpubBoxFrame? = null
+
+    /**
+     * 书里为这段显式声明的文字色（ARGB，P4-21）。0 = 书里没写，跟随阅读主题色。
+     *
+     * 存的是**白天原色**：夜间要按「每通道 255 - 原值」反色（用户实测的多看行为），
+     * 而夜间开关是运行时状态 —— 若在排版期就把反色结果写进来，切回白天要整章重排。
+     */
+    var bookColor: Int = 0
+
+    /**
+     * 本行实际该用的「书籍文字色」（已按当前日夜状态反色）。0 = 用主题色。
+     *
+     * 与 [bookColor] 分开的理由与 [cardTextColor] 那版相同：绘制是逐字的
+     * （一个行几十列，每列都会问一次颜色），反色虽便宜也没必要每字算一遍。
+     * 每次 [draw] 开头重算一次。
+     */
+    var lineTextColor: Int = 0
 
     /**
      * 本行要用的内嵌字体文件路径（P4-7b）。
@@ -252,6 +270,13 @@ data class TextLine(
     }
 
     private fun drawTextLine(view: ContentTextView, canvas: Canvas) {
+        /* P4-21：书里写的文字色在夜间按通道取反。必须在画字**之前**算好 ——
+         * 逐列绘制时 [TextColumn.draw] 直接读这个字段。 */
+        lineTextColor = if (bookColor == 0) {
+            0
+        } else {
+            EpubNightTint.apply(bookColor, AppConfig.isNightTheme)
+        }
         /* P4-2：先画底再画字。盒子背景必须压在文字下面，
          * 且要在 `canvasRecorder` 录制范围内 —— 放在 `draw()` 外面会让滚动时
          * 盒子参与每帧重绘（背景图还要重新算 shader）。 */
@@ -297,10 +322,12 @@ data class TextLine(
         } else {
             ChapterProvider.contentPaint
         }
-        val textColor = if (isReadAloud) {
-            ReadBookConfig.textAccentColor
-        } else {
-            ReadBookConfig.textColor
+        val textColor = when {
+            isReadAloud -> ReadBookConfig.textAccentColor
+            /* P4-21：书里写了颜色的行按书色（夜间已反色）——
+             * 快绘制一条 drawText 画完整行，到不了 [TextColumn.draw]，这里必须补。 */
+            lineTextColor != 0 -> lineTextColor
+            else -> ReadBookConfig.textColor
         }
         if (textPaint.color != textColor) {
             textPaint.color = textColor
@@ -421,6 +448,9 @@ data class TextLine(
         }
         paint.color = if (isReadAloud) {
             ReadBookConfig.textAccentColor
+        } else if (lineTextColor != 0) {
+            /* P4-21：首字下沉与正文同色（书里若显式声明了颜色）。 */
+            lineTextColor
         } else {
             ReadBookConfig.textColor
         }
@@ -529,6 +559,9 @@ data class TextLine(
     private fun drawParagraphBox(canvas: Canvas) {
         val frame = boxFrame ?: return
         val box = frame.box
+        /* P4-21：夜间把书里写死的颜色按通道取反（实测的多看行为）。
+         * 每一行都重读 —— 切夜间不需要重排版，下一次绘制就换过来。 */
+        val night = AppConfig.isNightTheme
         /* P4-15：只有阴影、没有背景也没有边框的盒子也要进绘制分支（影子得画出来）。
          * [EpubBox.isVisible] 故意不把 shadow 算进去 —— 它被 `TextPage.adjacentGap`
          * 用作「有没有底色可外扩」的判据，一个纯阴影盒子不该触发背景外扩。 */
@@ -621,8 +654,9 @@ data class TextLine(
                     canvas.drawPath(path, paint)
                     paint.shader = null
                 } else if (hasColor) {
-                    paint.color = box.backgroundColor!!
-                    paint.alpha = BoxAlpha.of(box.backgroundColor!!, box.opacity)
+                    val bg = EpubNightTint.apply(box.backgroundColor, night)
+                    paint.color = bg
+                    paint.alpha = BoxAlpha.of(bg, box.opacity)
                     canvas.drawPath(path, paint)
                 }
             } else {
@@ -633,8 +667,9 @@ data class TextLine(
                     canvas.drawRect(rect, paint)
                     paint.shader = null
                 } else if (hasColor) {
-                    paint.color = box.backgroundColor!!
-                    paint.alpha = BoxAlpha.of(box.backgroundColor!!, box.opacity)
+                    val bg = EpubNightTint.apply(box.backgroundColor, night)
+                    paint.color = bg
+                    paint.alpha = BoxAlpha.of(bg, box.opacity)
                     canvas.drawRect(rect, paint)
                 }
             }
@@ -648,12 +683,14 @@ data class TextLine(
         val border = box.border
         if (border.hasAnySide) {
             paint.style = Paint.Style.STROKE
-            val baseColor = border.color ?: 0xFF000000.toInt()
+            val baseColor = EpubNightTint.apply(border.color ?: 0xFF000000.toInt(), night)
             /**
              * 画一条边。`@param x1/y1/x2/y2` 已含半线宽的居中修正。
              */
             fun side(widthPx: Float, color: Int?) {
-                val sideColor = color ?: baseColor
+                /* P4-21：夜间按通道反色 —— 诡秘 `.box{border:2px solid #20F2f0}`
+                 * 在夜间是 `#DF0D0F`（青 → 红），与多看实测一致。 */
+                val sideColor = color?.let { EpubNightTint.apply(it, night) } ?: baseColor
                 paint.strokeWidth = widthPx
                 paint.color = sideColor
                 /* 边框色也可能是 rgba（诡秘 `.box` 的 `#20F2f0` 不透明，但
@@ -773,11 +810,14 @@ data class TextLine(
         val alpha = (box.opacity.coerceIn(0f, 1f) * Color.alpha(shadow.color)).toInt()
             .coerceIn(0, 255)
         if (alpha == 0) return
+        /* P4-21：影子颜色也跟书色一起反色（`box-shadow:4px 4px 5px #a49d9d`
+         * 在夜间应是浅底上的深影，不反就成了「黑底上的黑影」= 没有影子）。 */
+        val tinted = EpubNightTint.apply(shadow.color, AppConfig.isNightTheme)
         val shadowColor = Color.argb(
             alpha,
-            Color.red(shadow.color),
-            Color.green(shadow.color),
-            Color.blue(shadow.color)
+            Color.red(tinted),
+            Color.green(tinted),
+            Color.blue(tinted)
         )
 
         val hole = RectF(left, top, right, bottom)

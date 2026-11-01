@@ -97,13 +97,33 @@ object EpubFootnote {
     /**
      * 本章是不是**纯脚注章**（D-08）。
      *
-     * 判据：带 id 的脚注条目文字量 ≥ 全章文字的 **75%**。
+     * ## 三层判据（2026-11-01 加了第三层）
      *
-     * 为什么不是「有没有 `duokan-footnote-content`」：正常章节的章尾也有这个容器，
-     * 按容器判会把每一章的注释都留在正文里（P4-10 用户反馈的正是这个）。
-     * 为什么是 75% 而不是 100%：注解文件通常还有「注释」标题、页码、`<hr>` 这些边角文字，
-     * 要求 100% 会把它们判成普通章节。真实章节里注释占正文比例远低于这个阈值
-     * （挪几十条注释也压不过几千字正文）。
+     * 1. 全章文字 ≥ 40 字（更短的页面谈不上「一整章注释」）；
+     * 2. 带 id 的脚注条目文字量 ≥ 全章文字的 **75%**
+     *    —— 为什么不是「有没有 `duokan-footnote-content`」：正常章节的章尾也有这个容器，
+     *    按容器判会把每一章的注释都留在正文里（P4-10 用户反馈的正是这个）。
+     *    为什么是 75% 而不是 100%：注解文件通常还有「注释」标题、页码、`<hr>` 这些
+     *    边角文字，要求 100% 会把它们判成普通章节。
+     * 3. **确认这页自己没有内容**：标题命中注释词表，**或**除脚注外的文字 < [OWN_TEXT_MIN]。
+     *
+     * ## 第 3 层是哪来的（真书取证）
+     *
+     * 《诡秘之主》插图版 `OEBPS/Text/copyright.xhtml`（制作说明/版权页）：
+     * 全章 179 字，其中 `ol.duokan-footnote-content` 里的制作说明占 157 字 = **88%**。
+     * 只按前两层判，这一页被当成「纯脚注章」⇒ 不摘 ⇒ 书里那段
+     * 「网文现象级作品…PS：本书文本来源于知轩藏书…」直接印在版权页上
+     * （用户 2026-11-01 报的「duokan-footnote-content 正文仍渲染在页面上」）。
+     *
+     * 但这一页明明有自己的内容（书名、作者、制作、官网链接），只是**太短**，
+     * 被一段长注释压过了 75% 的线。所以真正的判据是「这一页是不是专门放注释的」：
+     * - 标题写着「注释 / 注解 / Notes」⇒ 是；
+     * - 标题不是，但除注释外一句话都没有（< [OWN_TEXT_MIN] 字）⇒ 也是；
+     * - 其余情况都当普通章节 —— 短版权页属于这一类，注释照 P4-10 摘掉。
+     *
+     * 🔴 [OWN_TEXT_MIN] 取值不能大：注释放进目录的「注释」页有时只有 2~3 条、
+     * 加一行前言，除注释外的文字也就十几字。20 是「两三个短句」，再大就会
+     * 把带前言的真注释页判成普通章节（那一页翻过去就只剩前言）。
      */
     fun isPureFootnoteFile(root: Element): Boolean {
         val total = root.text().trim().length
@@ -115,7 +135,34 @@ object EpubFootnote {
             if (element.id().isEmpty()) continue
             footnote += contentText(element).length
         }
-        return footnote * 4 >= total * 3
+        if (footnote * 4 < total * 3) return false
+        if (titleLooksLikeNotes(root)) return true
+        return total - footnote < OWN_TEXT_MIN
+    }
+
+    /** 除注释外至少这么多字，就算「这页有自己的内容」，不是纯注释页 */
+    private const val OWN_TEXT_MIN = 20
+
+    /** 注释页标题常见写法（中英日） */
+    private val NOTE_TITLE_HINTS = arrayOf(
+        "注释", "注解", "注记", "脚注", "尾注", "注釈", "注释页",
+        "note", "notes", "footnote", "endnote"
+    )
+
+    /**
+     * 本章标题（`<title>` 与开头几个 `h1..h6`）是否在注释词表里。
+     *
+     * 只看**开头三个**标题元素：正文中段的 `h3` 写成「注释」是章节小节名，
+     * 不代表整页是注释页。
+     */
+    private fun titleLooksLikeNotes(root: Element): Boolean {
+        val candidates = ArrayList<String>(4)
+        root.ownerDocument()?.selectFirst("title")?.text()?.let { candidates.add(it) }
+        root.select("h1, h2, h3, h4, h5, h6").take(3).forEach { candidates.add(it.text()) }
+        return candidates.any { text ->
+            val t = text.trim().lowercase()
+            t.isNotEmpty() && NOTE_TITLE_HINTS.any { t.contains(it) }
+        }
     }
 
     /**

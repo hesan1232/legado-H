@@ -88,10 +88,16 @@ class StructuredChapter(
  *   （不升版的后果最典型：老缓存里图集被拆成 23 个图片段，新代码看到的是
  *   「23 张图各占一页」，**不会**去猜「它们本来是一个画廊」—— 而且能 decode 成功，
  *    于是永远不重算。）
+ * P4-18 脚注摘除判据放宽（短版权页不再被当成纯脚注章）⇒ `#EPUBP12` → `#EPUBP13`。
+ *   （格式一个字节都没变，但**解析结果变了**：老缓存里版权页那段制作说明已经被
+ *    当成正文编进段落了，不升版就永远留着 —— 这是「格式没变也必须升版」的典型。）
+ * P4-20 百分比 margin/padding 改存**比例**（`B|`/`K|` 尾部 8 格）⇒ `#EPUBP13` → `#EPUBP14`。
+ *   （老缓存里百分比已经被按字号折成 px 落盘，25% 存成 5.5px 这种数 —— 新代码看到
+ *    `marginRatio` 全是 0，不会去猜「这个 5.5 本来是 25%」，必须重解析。）
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP12"
+    const val HEADER = "#EPUBP14"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -417,6 +423,17 @@ object EpubStructuredContent {
         // P4-15：盒子阴影。追加在尾部 —— 老字段下标一个都不动，
         // 老缓存取不到这一格就当「没写阴影」（见 [parseBox] 的 getOrNull）。
         .append('|').append(box.shadow?.encode().orEmpty())
+        // P4-20：百分比 margin/padding（比例，0.5 = 50%）。同样追加在尾部。
+        // 🔴 不落盘就会被「解析一次、排版多次」的流程吃掉：排版层每次都要
+        // 按当前版心宽重算，而版心宽会随字号/边距/横竖屏变化。
+        .append('|').append(box.marginRatio.left.num())
+        .append('|').append(box.marginRatio.top.num())
+        .append('|').append(box.marginRatio.right.num())
+        .append('|').append(box.marginRatio.bottom.num())
+        .append('|').append(box.paddingRatio.left.num())
+        .append('|').append(box.paddingRatio.top.num())
+        .append('|').append(box.paddingRatio.right.num())
+        .append('|').append(box.paddingRatio.bottom.num())
         .toString()
 
     /**
@@ -749,7 +766,21 @@ object EpubStructuredContent {
                  * 同样是宽容读 —— 老缓存没有这一格 ⇒ null。
                  * 🔴 下标错了会读到 `bottom.border.color`（一个 Int 串），
                  * `EpubBoxShadow.decode` 会因为 split 不出 5 段返回 null ⇒ 静默失效。 */
-                shadow = EpubBoxShadow.decode(f.getOrNull(34 + offset))
+                shadow = EpubBoxShadow.decode(f.getOrNull(34 + offset)),
+                /* P4-20：百分比 margin/padding（第 35~42 格）。宽容读 ——
+                 * 老缓存没有这几格 ⇒ 全是 0，行为与 P4-20 之前一致。 */
+                marginRatio = EpubEdgeRatio(
+                    left = f.getOrNull(35 + offset)?.toFloatOrNull() ?: 0f,
+                    top = f.getOrNull(36 + offset)?.toFloatOrNull() ?: 0f,
+                    right = f.getOrNull(37 + offset)?.toFloatOrNull() ?: 0f,
+                    bottom = f.getOrNull(38 + offset)?.toFloatOrNull() ?: 0f
+                ),
+                paddingRatio = EpubEdgeRatio(
+                    left = f.getOrNull(39 + offset)?.toFloatOrNull() ?: 0f,
+                    top = f.getOrNull(40 + offset)?.toFloatOrNull() ?: 0f,
+                    right = f.getOrNull(41 + offset)?.toFloatOrNull() ?: 0f,
+                    bottom = f.getOrNull(42 + offset)?.toFloatOrNull() ?: 0f
+                )
             )
         }.getOrNull()
     }

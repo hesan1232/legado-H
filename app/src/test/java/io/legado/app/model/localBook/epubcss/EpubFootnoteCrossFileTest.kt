@@ -153,6 +153,73 @@ class EpubFootnoteCrossFileTest {
         assertTrue(text.contains("第二条"))
     }
 
+    /* ---------------- 3b. 短「版权页」不能被误判成纯脚注章 ---------------- */
+
+    /**
+     * 真书形态：《诡秘之主》插图版 `OEBPS/Text/copyright.xhtml`。
+     *
+     * 全章 179 字，其中制作说明（长注释）157 字 = 88% ⇒ 只按 75% 判据会当成
+     * 「纯脚注章」不摘，那段注释正文就印在版权页上（用户 2026-11-01 报的正是这个）。
+     * 这一页有自己的内容（书名/作者/制作/链接），只是太短，所以必须判成普通章节。
+     */
+    @Test
+    fun copyrightPageWithLongNote_isNotPureFootnoteFile() {
+        val html = """
+            <html><head><title></title></head><body>
+              <h1 class="book-title">诡秘之主</h1>
+              <p class="book-author"><span>爱潜水的乌贼</span> 著</p>
+              <hr class="book-line"/>
+              <p class="book-creator">制作丨阿明<sup>
+                <a class="duokan-footnote" href="#ref_footnotebookmark_end_1">♪</a>
+              </sup></p>
+              <p class="book-link"><a href="https://m.qidian.com/book/1010868264">官方在线阅读</a></p>
+              <ol class="duokan-footnote-content">
+                <li class="duokan-footnote-item" id="ref_footnotebookmark_end_1">
+                  <p>网文现象级作品，优书网屠版文，待看~</p>
+                  <p>PS：本书文本来源于知轩藏书，番外文本来源于乌贼公众号，视频来自于b站，</p>
+                  <p>22全途径魔药徽章图来自于站酷，封面图来自于公众号涅槃茶馆，其他图片搜集自网络，</p>
+                  <p>css样式参考诸位大佬，七哥和赤霓的排版教程也让我学到了很多，在此对他们表示真诚的感谢，鞠躬。</p>
+                </li>
+              </ol>
+            </body></html>
+        """.trimIndent()
+        val doc = Jsoup.parse(html, "", Parser.xmlParser())
+        assertFalse(
+            "版权页有自己的内容，注释占比再高也不是纯脚注章",
+            EpubFootnote.isPureFootnoteFile(doc)
+        )
+        EpubFootnote.stripContent(doc)
+        assertFalse("版权页上的制作说明必须摘掉", doc.text().contains("网文现象级作品"))
+    }
+
+    /**
+     * 真正的注释页带一行前言（除注释外 20 字以上）也不能被误判。
+     *
+     * 判据靠标题「注释」兜住 —— 这是 [EpubFootnote.isPureFootnoteFile] 第三层
+     * 的另一半：没有标题可用时才看「除注释外还剩几个字」。
+     */
+    @Test
+    fun notesPageWithPreface_stillPureFootnoteFile() {
+        val html = """
+            <html><head><title>注释</title></head><body>
+              <h2>注释</h2>
+              <p>本页按章节顺序排列全书注释，点击正文中的小喇叭可回到对应条目。</p>
+              <ol class="duokan-footnote-content">
+                <li class="duokan-footnote-item" id="n1">第一条：占卜家的仪式需要银质匕首与纯净的火焰。</li>
+                <li class="duokan-footnote-item" id="n2">第二条：序列九的魔药配方见《占卜家手册》第三卷。</li>
+                <li class="duokan-footnote-item" id="n3">第三条：灰雾之上的聚会固定在每周一下午三点。</li>
+                <li class="duokan-footnote-item" id="n4">第四条：封印物编号规则由教会内部统一制定并维护。</li>
+                <li class="duokan-footnote-item" id="n5">第五条：灵界信使的契约一旦签订便不可单方面解除。</li>
+                <li id="ref_x_end_3">第六条：成对命名形态（锚点在正文里叫 _start_）。</li>
+              </ol>
+            </body></html>
+        """.trimIndent()
+        val doc = Jsoup.parse(html, "", Parser.xmlParser())
+        assertTrue(EpubFootnote.isPureFootnoteFile(doc))
+        EpubFootnote.stripContent(doc)
+        assertTrue(doc.text().contains("银质匕首"))
+    }
+
     @Test
     fun stripContent_removesChapterEndNotesInNormalChapter() {
         val passage = StringBuilder()
