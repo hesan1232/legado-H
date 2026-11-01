@@ -1979,6 +1979,25 @@ export JAVA_HOME="C:\\Program Files\\Java\\jdk-17"                # 默认指 jd
 `isEmpty()` 守卫、`looksLikeTitle` 有 `isEmpty()` 守卫、`upRenderHeight` 有空页守卫、
 `addCharsToLineFirst` 的 `removeFirst()` 已守卫）。
 
+### 出包校验（`3.26.110123` / versionCode 10058）
+
+| 项 | 结果 |
+|---|---|
+| 产物 | `app/build/outputs/apk/app/release/legado_app_3.26.110123.apk`（20,448,386 B ≈ 19.5 MiB） |
+| 签名 | `apksigner verify` 通过，`CN=legado local build`，SHA-256 `0e80dd0c8c5647bb…` —— 与上包同钥匙，可覆盖安装 |
+| 版本 | `versionCode=10058`、`versionName=3.26.110123`、`minSdk 21` / `targetSdk 36` |
+| 缓存标记 | dex 断言 **`#EPUBP14` = 0** / **`#EPUBP15` = 2** ✓ |
+| 新符号 | `GallerySwipe -> rn.d`，`usage.txt` 保留 `INSTANCE`（**不是**整类移除）✓ |
+| 单测 | 双变体 **588 / 0 / 0** |
+
+🔴 **dex 里搜不到 `GallerySwipe` 是正常的**：dex 存的是**混淆名**，字符串常量
+（`#EPUBP15`）才不受混淆影响。判据顺序：先查 `mapping.txt` 的 `-> <混淆名>`，
+再查 `usage.txt` 有没有「只有类名、没有成员」的记录（那才是整类被移除）。
+
+**下一个包的 map-id**：`df5d5a188e04636955e4f3cae0c34bb007faed679c6ab82bd8c8a7ec51a6e48b`
+（反查崩溃栈时先比对它 —— 不一致说明 mapping 不是这个包的，栈不可信）。
+⚠️ 上一个包是 `bff3a85f…`，**不要混用**。
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批
