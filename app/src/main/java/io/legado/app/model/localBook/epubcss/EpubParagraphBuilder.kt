@@ -1013,7 +1013,35 @@ class EpubParagraphBuilder(
         inlineImages += src
         /* 🔴 无条件 push（无动作时是空串）：两个列表必须等长，下标才对得上。 */
         inlineImageClicks += footnote?.let { EpubFootnote.clickOf(it) }.orEmpty()
-        appendText(EpubParagraph.INLINE_IMAGE_PLACEHOLDER, style, link)
+        appendText(EpubParagraph.INLINE_IMAGE_PLACEHOLDER, markerStyleOf(style, footnote), link)
+    }
+
+    /**
+     * 脚注标记（`.duokan-footnote img`）的字号补偿（P4-23b）。
+     *
+     * ## 为什么只给「有脚注动作的图」补
+     *
+     * 真书里脚注标记一律写成 `<sup><a class="duokan-footnote"><img src="note.png"/></a></sup>`，
+     * `note.png` 是一枚 200×200 的圆形徽标（深底白「注」）。[EpubStyleComputer] 给
+     * `<sup>` 的 UA 默认是 `font-size:.75em` + `vertical-align:super` —— 对文字是对的，
+     * 因为徽标的**边长等于占位符的字宽**，缩成 0.75em 后直径只剩正文的 3/4，
+     * 真机上是一枚「比句号大不了多少」的小点（多看约 0.9em，对比截图差一倍）。
+     *
+     * 补齐口径：**吃回所在块的字号**，让徽标直径 ≈ 一个汉字高。
+     * - 只吃回、不放大：块的 `fontSizePx` 比自身小（例如缩到 0.5em 的图注）时原样返回；
+     * - `verticalAlign` 保留 —— 基线上移（上标）是 `<sup>` 的本意，补偿的是尺寸不是位置；
+     * - 普通行内图（`footnote == null`）不动：`<p>正文<img>正文</p>` 里那张图的大小
+     *   该由作者 CSS 说了算，抵掉 `<sup>` 的缩放反而会破坏作者意图。
+     */
+    private fun markerStyleOf(
+        style: EpubComputedStyle,
+        footnote: String?
+    ): EpubComputedStyle {
+        if (footnote == null) return style
+        val blockSize = stack.lastOrNull()?.style?.fontSizePx ?: baseTextSizePx
+        val ownSize = style.fontSizePx ?: blockSize
+        if (blockSize <= 0f || ownSize <= 0f || blockSize <= ownSize + 0.5f) return style
+        return style.copy(fontSizePx = blockSize)
     }
 
     private fun addImage(
@@ -1057,14 +1085,14 @@ class EpubParagraphBuilder(
             /* P4-9：宽度按「祖先链累乘」—— 图片只写 `width:100%` 时真正的收口在父容器上。
              * 0 仍然保留「作者没指定」的语义（交给排版层按图片样式定），
              * 只有祖先真的收窄过才用祖先的比例。 */
-            widthPercent = imageWidthPercent(style),
+            widthPercent = imageWidthPercent(style, element),
             className = element.className().ifBlank { null },
             /* P4-1：图片容器也可能有底色（`.duokan-image-gallery{background:#f5f5f5}`），
              * 图集和整页底图就靠它。盒子画在这个图片段的整行范围上。
              * P4-10：图片的容器若有底色，盒子宽度跟着图片的祖先累乘比例走。 */
             box = EpubBox.of(
                 style,
-                widthPercent = imageWidthPercent(style) / 100f,
+                widthPercent = imageWidthPercent(style, element) / 100f,
                 baseTextSizePx = baseTextSizePx
             ),
             /* P4-6：`<p><a href="#fn"><img note.png></a></p>` 这种孤立图标走的是
@@ -1079,19 +1107,41 @@ class EpubParagraphBuilder(
      * CSS 的百分比宽度是**相对父块**的：`div.intor{width:35%}` 里的 `img{width:100%}`
      * 实际占版心 35%。只看图片自身会把缩略图撑满版心。
      *
+     * 🔴 P4-23：**HTML 属性 `width="85%"` 与 CSS 同权**。
+     *
+     * 老派制书工具（多看/掌上书苑的转换链）习惯把宽度写在属性上而不是样式里：
+     * 《龙族Ⅰ》作者简介页就是
+     * `<img src="../images/writer.png" width="85%"/>` +
+     * `<img src="../images/sign_01.png" width="25%"/>`。
+     * 只读 CSS 的后果真机可见：85% 的照片被撑满整个版心、25% 的书法签名被撑成
+     * 满宽的巨型字，把下面的正文全挤出页外 —— 用户反馈的「龙族正文的图片样式
+     * 有点问题」就是这个。
+     *
+     * 只认带 `%` 的属性值：`<image width="1000">`（SVG 里的像素宽）是坐标，
+     * 不是版心比例，误当比例会让封面缩成一个点。
+     *
      * @return 0 = 作者没指定任何宽度（仍交排版层按图片样式决定）
      */
-    private fun imageWidthPercent(style: EpubComputedStyle): Float {
+    private fun imageWidthPercent(style: EpubComputedStyle, element: Element? = null): Float {
         var chain = 1f
         for (ctx in stack) {
             if (ctx.widthPercent > 0f) chain *= ctx.widthPercent / 100f
         }
-        val own = EpubDuokanCompat.widthPercentOf(style)
+        val ownCss = EpubDuokanCompat.widthPercentOf(style)
+        val ownAttr = element?.let { attrWidthPercent(it) } ?: 0f
+        val own = maxOf(ownCss, ownAttr)
         return when {
             own > 0f -> (own * chain).coerceIn(1f, 100f)
             chain < 1f -> (chain * 100f).coerceIn(1f, 100f)
             else -> 0f
         }
+    }
+
+    /** `<img width="85%">` → 85f；不是百分比（或没有属性）→ 0f。 */
+    private fun attrWidthPercent(element: Element): Float {
+        val raw = element.attr("width").trim()
+        if (!raw.endsWith("%")) return 0f
+        return raw.dropLast(1).trim().toFloatOrNull()?.coerceIn(1f, 100f) ?: 0f
     }
 
     /**

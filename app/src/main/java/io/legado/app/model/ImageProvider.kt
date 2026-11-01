@@ -93,6 +93,21 @@ object ImageProvider {
         return bitmapLruCache.remove(key)
     }
 
+    /**
+     * 🔴 P4-24：**只在 LRU 已命中时返回**，绝不触发解码。
+     *
+     * [getImage] 是同步解码：文件不在 LRU 里时，它会在**调用线程**跑
+     * `BitmapFactory.decodeFile`（一张 1000×1600 的插图 30~80ms）。
+     * 绘制层（`GalleryPage.draw`）是在 UI 线程被调用的，每帧调一次 ⇒ 直接掉帧。
+     * 图集滑动时「当前帧必画、邻帧锦上添花」，邻帧就该走这条路：
+     * 命中就画，没命中宁可这一帧先空着，让后台预热线程去解。
+     */
+    fun getCached(book: Book, src: String): Bitmap? {
+        val vFile = BookHelp.getImage(book, src)
+        if (!vFile.exists()) return null
+        return getNotRecycled(vFile.absolutePath)
+    }
+
     private fun getNotRecycled(key: String): Bitmap? {
         val bitmap = bitmapLruCache[key] ?: return null
         if (bitmap.isRecycled) {

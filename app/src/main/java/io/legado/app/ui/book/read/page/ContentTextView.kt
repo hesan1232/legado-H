@@ -1,7 +1,9 @@
 package io.legado.app.ui.book.read.page
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
+import android.view.animation.DecelerateInterpolator
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Matrix
@@ -11,6 +13,7 @@ import android.graphics.Shader
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.animation.doOnEnd
 import io.legado.app.R
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.isOnLineTxt
@@ -24,6 +27,7 @@ import io.legado.app.model.localBook.epubcss.EpubSizeValue
 import io.legado.app.model.localBook.epubcss.scaleOf
 import io.legado.app.ui.association.OpenUrlConfirmActivity
 import io.legado.app.ui.book.read.page.delegate.PageDelegate
+import io.legado.app.ui.book.read.page.entities.GalleryPage
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
 import io.legado.app.ui.book.read.page.entities.TextPos
@@ -81,6 +85,8 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     private val renderRunnable by lazy { Runnable { preRenderPage() } }
     private var lastClickTime = 0L
     private var doubleClick = false
+    /** P4-24：图集吸附动画。换页/有点抬都要 cancel，否则动画回调会给已经换掉的旧页写位移。 */
+    private var galleryAnimator: ValueAnimator? = null
 
     //绘制图片的paint
     val imagePaint by lazy {
@@ -97,7 +103,14 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
      * 设置内容
      */
     fun setContent(textPage: TextPage) {
+        /* P4-24：动画是绑定在**上一个** GalleryPage 上的，这里 textPage 已经换人，
+         * 不停掉就会继续向旧页写位移（看不见但白跑；更糟的是它可能延后 warmUp）。 */
+        galleryAnimator?.cancel()
+        galleryAnimator = null
         this.textPage = textPage
+        /* P4-24：新页第一帧往往一张图都没解码（邻居们尤其如此）—— 趁用户还没开始
+         * 滑，先把当前帧 ±1 解到 LRU 里，真正的 decode 就不在主线程了。 */
+        textPage.gallery?.warmUp()
         // 非滑动翻页动画需要同步重绘，不然翻页可能会出现闪烁
         if (isScroll) {
             postInvalidate()
@@ -539,20 +552,48 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     /** 图集拖动中：只改位移并重绘（不碰录制器，图集页本来就直画） */
     fun galleryDrag(dx: Float) {
         val gallery = textPage.gallery ?: return
+        /* 手势起手时预热一次即可：邻帧解码越早开始，drag 过程中露出的那一侧越不会空白。
+         * 不能每个 move 都预热 —— decode 是按 60fps 排队的，重复入队等于给自己加负载。 */
+        if (gallery.dragOffset == 0f && dx != 0f) {
+            gallery.warmUp()
+        }
         gallery.dragBy(dx)
         invalidate()
     }
 
     /**
-     * 图集松手：过阈值换帧，否则回弹。
+     * 图集松手：过阈值换帧，否则回弹 —— **并且要把这段回弹补间出来**（P4-24）。
      *
-     * 🔴 必须 `invalidate()` 而不是 `postInvalidate()`：拖动发生在 UI 线程的
-     * `onTouchEvent` 里，`post` 会让松手那一帧仍然画着旧位移（看起来像「粘手」）。
+     * 旧实现把 `dragOffset` 直接归零、帧号跳一格：拖到一半松手会看到画面「啪」
+     * 地跳一下，这就是用户说的「不流畅」。现在交给 [GalleryPage.beginSettle]
+     * 算出「新帧 + 残留位移」，再用一条 180ms 的减速动画把残留位移推到 0。
+     *
+     * 🔴 必须 `invalidate()` 而不是 `postInvalidate()`：触摸事件在 UI 线程，
+     * `post` 会让「动画第一帧」之前的那幅旧位移画面多留一帧（粘手感）。
      */
     fun gallerySettle() {
         val gallery = textPage.gallery ?: return
-        gallery.settle()
+        galleryAnimator?.cancel()
+        galleryAnimator = null
+        if (!gallery.beginSettle()) {
+            invalidate()
+            gallery.warmUp()
+            return
+        }
         invalidate()
+        galleryAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = GalleryPage.SETTLE_DURATION_MS
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener {
+                gallery.applySettle(it.animatedValue as Float)
+                invalidate()
+            }
+            doOnEnd {
+                galleryAnimator = null
+                gallery.warmUp()
+            }
+            start()
+        }
     }
 
     /**

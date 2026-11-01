@@ -144,7 +144,11 @@ class EpubStyleComputer(
         parent.rawDeclarations
             .filterKeys { it in inheritableProperties }
             .forEach { (name, value) ->
-                merged[name] = value.copy(sourceRank = -1, specificity = 0, ruleOrder = -1, declarationOrder = -1)
+                merged[name] = if (name == "font-size") {
+                    inheritFontSize(value, parent)
+                } else {
+                    value.copy(sourceRank = -1, specificity = 0, ruleOrder = -1, declarationOrder = -1)
+                }
             }
         // ② 标签默认样式（b 加粗、h1 放大、li 列表项……）
         element.tagDefaultDeclarations().forEach { declaration ->
@@ -168,6 +172,32 @@ class EpubStyleComputer(
             }
         }
         return resolved.toComputedStyle(parent)
+    }
+
+    /**
+     * 继承 `font-size` 时把**相对值折成父级已解析的 px**（P4-23b）。
+     *
+     * 🔴 为什么必须折：`rawDeclarations` 里存的是**原始文本**（`2em` / `120%`），
+     * [toComputedStyle] 解析 `em` 时又要乘一次 `parent.fontSizePx`。若把父级的
+     * `font-size:1.2em` 原样继承下来，子元素就是 `1.2 × 父级已放大的字号` ——
+     * **指数级放大**。真机取证（《诡秘之主》制作说明页）：
+     * - `<p class="book-author"><span style="font-size:1.2em">爱潜水的乌贼</span> 著</p>`
+     *   作者名排成 `1.44em`，比多看大一整圈；
+     * - `<sup><a><img note.png></a></sup>` 的脚注徽标成了 `0.75² = 0.5625em`，
+     *   直径只剩半个字，看起来像一个小黑点；
+     * - 任何 `div{font-size:1.4em}` 里再套一层带 em 字号的元素，字号都会翻倍。
+     *
+     * 继承的语义本来就是「父亲算完的那一个值」，所以只在这里写 px；
+     * 子元素自己声明了 `font-size` 时，②③④ 会覆盖掉这条（优先级更高），
+     * 那一次相对解析对着的仍是父级已解析的字号，只乘一次。
+     */
+    private fun inheritFontSize(value: EpubStyleValue, parent: EpubComputedStyle): EpubStyleValue {
+        val parentSize = parent.fontSizePx
+        val inherited = value.copy(
+            sourceRank = -1, specificity = 0, ruleOrder = -1, declarationOrder = -1
+        )
+        if (parentSize == null || parentSize <= 0f) return inherited
+        return inherited.copy(value = "${parentSize}px")
     }
 
     private fun putDeclaration(

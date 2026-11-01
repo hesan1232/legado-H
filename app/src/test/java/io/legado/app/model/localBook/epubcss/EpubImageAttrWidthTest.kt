@@ -1,0 +1,75 @@
+package io.legado.app.model.localBook.epubcss
+
+import org.jsoup.Jsoup
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * P4-23：图片宽度也认 **HTML 属性** `width="85%"`。
+ *
+ * 现场：《龙族Ⅰ》作者简介页 `OEBPS/Text/writer.xhtml`
+ * ```html
+ * <div class="imgw duokan-image-static" style="margin-top: 16%">
+ *   <img src="../Images/writer.png" width="85%"/>
+ *   <p class="duokan-image-maintitle"><img src="../Images/sign_01.png" width="25%"/></p>
+ * </div>
+ * ```
+ * 只读 CSS 的 `width` ⇒ 两张图都按 100% 版心宽画：85% 的照片撑满版心、
+ * 25% 的书法签名撑成满宽巨型字，正文被挤到页外。
+ */
+class EpubImageAttrWidthTest {
+
+    private val baseSize = 20f
+
+    private fun build(html: String, css: String = ""): List<EpubParagraph> {
+        val doc = Jsoup.parse(
+            if (css.isBlank()) html else "<html><head><style>$css</style></head><body>$html</body></html>"
+        )
+        val computer = EpubStyleComputer(
+            baseTextSizePx = baseSize,
+            baseTextColor = 0xFF000000.toInt(),
+            loadCss = { _, _ -> "" }
+        )
+        return EpubParagraphBuilder(
+            baseTextSizePx = baseSize,
+            defaultIndentEm = 2f,
+            defaultAlign = EpubParaAlign.JUSTIFY
+        ).build(doc.body(), computer, "")
+    }
+
+    @Test
+    fun imgWidthAttributePercent_isUsedAsWidthPercent() {
+        val paras = build("<p><img src='a.png' width='85%'/></p>")
+        val img = paras.single { it.type == EpubParaType.IMAGE }
+        assertEquals(85f, img.widthPercent, 0.01f)
+    }
+
+    @Test
+    fun nestedSmallImages_keepTheirOwnPercent() {
+        val paras = build(
+            "<div><img src='writer.png' width='85%'/>" +
+                "<p><img src='sign.png' width='25%'/></p></div>"
+        )
+        val widths = paras.filter { it.type == EpubParaType.IMAGE }.map { it.widthPercent }
+        assertEquals(listOf(85f, 25f), widths)
+    }
+
+    /** 像素属性（SVG 里的 `<image width="1000">`）是坐标，不是版心比例。 */
+    @Test
+    fun imgWidthAttributePx_isIgnored() {
+        val paras = build("<p><img src='a.png' width='600'/></p>")
+        val img = paras.single { it.type == EpubParaType.IMAGE }
+        assertEquals("像素宽度不能被当成百分比", 0f, img.widthPercent, 0.01f)
+    }
+
+    /** CSS 与属性同时存在时取较大者（属性写得比样式宽，就按属性来）。 */
+    @Test
+    fun cssAndAttribute_takesTheLarger() {
+        val paras = build(
+            "<p><img src='a.png' width='90%'/></p>",
+            "img{width:40%}"
+        )
+        val img = paras.single { it.type == EpubParaType.IMAGE }
+        assertEquals(90f, img.widthPercent, 0.01f)
+    }
+}

@@ -15,6 +15,7 @@ import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextChapter.Companion.emptyTextChapter
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
+import io.legado.app.ui.book.read.page.provider.BoxSeam
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.canvasrecorder.recordIfNeeded
@@ -423,14 +424,20 @@ data class TextPage(
      * 段间距也可能很大，无限制外扩会让卡片盖住页边距。上限取本行自身高度。
      */
     private fun adjacentGap(neighbor: TextLine?, line: TextLine): Float {
-        neighbor ?: return 0f
-        val a = line.boxFrame?.box ?: return 0f
-        val b = neighbor.boxFrame?.box ?: return 0f
-        if (!a.isVisible || !b.isVisible) return 0f
-        if (a.backgroundColor != b.backgroundColor) return 0f
-        if (a.opacity != b.opacity) return 0f
-        if (a.background.imageHref != b.background.imageHref) return 0f
-        if (a.backgroundColor == null && a.background.imageHref.isNullOrEmpty()) return 0f
+        /* 🔴 P4-22b：所有「没有同背景邻居」的分支一律返回 [BoxSeam.NO_NEIGHBOR]，
+         * **不能返回 0** —— 0 是真实行距（行紧挨着），而 `BoxSeam.extendPx`
+         * 只在负数时才不吃叠缝。用 0 兼表两种语义，会让「行紧挨着」这一最该
+         * 叠缝的场景反而拿不到 seam ⇒ 每行交界一条抗锯齿亮线。 */
+        neighbor ?: return BoxSeam.NO_NEIGHBOR
+        val a = line.boxFrame?.box ?: return BoxSeam.NO_NEIGHBOR
+        val b = neighbor.boxFrame?.box ?: return BoxSeam.NO_NEIGHBOR
+        if (!a.isVisible || !b.isVisible) return BoxSeam.NO_NEIGHBOR
+        if (a.backgroundColor != b.backgroundColor) return BoxSeam.NO_NEIGHBOR
+        if (a.opacity != b.opacity) return BoxSeam.NO_NEIGHBOR
+        if (a.background.imageHref != b.background.imageHref) return BoxSeam.NO_NEIGHBOR
+        if (a.backgroundColor == null && a.background.imageHref.isNullOrEmpty()) {
+            return BoxSeam.NO_NEIGHBOR
+        }
         val delta = if (neighbor.lineTop > line.lineTop) {
             /* 邻居在下面：从本行落脚到下一行抬头的距离 */
             neighbor.lineTop - line.lineBottom
@@ -438,6 +445,8 @@ data class TextPage(
             /* 邻居在上面：它的落脚到本行抬头的距离 */
             line.lineTop - neighbor.lineBottom
         }
+        /* 🔴 这里是「有邻居、且紧挨着」—— 返回 0 而不是 NO_NEIGHBOR：
+         * 两块矩形精确相接正是抗锯齿缝最扎眼的场景，必须让它吃到 seam。 */
         if (delta <= 0f) return 0f
         return delta.coerceAtMost(line.height)
     }

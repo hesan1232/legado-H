@@ -38,11 +38,41 @@ object BoxSeam {
      *        （可能只有背景图），按不透明处理 —— 背景图一般是实心图，
      *        发丝缝比叠印更碍眼。
      * @param opacity 盒子整体不透明度（`opacity` 属性，0..1）。
+     * @param hasBorder 盒子有没有**边框**（任一边宽度 > 0）。
+     *
+     * 🔴 `hasBorder` 这一条是 P4-22 补的，也是「愚者途径那种卡片每行之间一道亮线」
+     * 的真凶之一：半透明底色此前**一律不加叠缝**（怕叠印出深带），于是相邻两行
+     * 的矩形在抗锯齿下留下一条 1px 的缝 —— 底色只有 0.8 的卡片，缝里透出的是
+     * 页面背景图（深色背景上的亮斑），肉眼看就是一道亮线，比深带更扎眼。
+     *
+     * 有边框的卡片必须看起来是**一整块**（边框本身就是「一个整体」的视觉承诺），
+     * 所以这种盒子仍然吃 `OVERLAP_PX`：重叠区只有 1px、alpha 从 0.8 叠到 0.96，
+     * 在 1px 高度上几乎看不出来；而缝是每行一条、横向贯穿，非常明显。
+     * 纯底色盒子（`div.zzsm` 这种没有边框的）保持不加 —— 那里叠印更容易被看出来。
      */
-    fun overlapPx(backgroundColorAlpha: Int?, opacity: Float): Float {
+    fun overlapPx(backgroundColorAlpha: Int?, opacity: Float, hasBorder: Boolean = false): Float {
         val opaqueColor = (backgroundColorAlpha ?: 0xFF) >= 0xFF
-        return if (opaqueColor && opacity >= 1f) OVERLAP_PX else 0f
+        if (opaqueColor && opacity >= 1f) return OVERLAP_PX
+        return if (hasBorder) OVERLAP_PX else 0f
     }
+
+    /**
+     * 🔴 **「没有邻居」用负数，不要用 0。**
+     *
+     * 0 是一个真实、且很常见的行距：行紧挨着（`next.lineTop == line.lineBottom`）。
+     * 而 `0` 同时被拿去表示「那一侧根本没有同背景的邻居」——两种语义撞车，
+     * 于是 `gap <= 0f` 这个分支**把 [seam] 整个丢掉**：
+     *
+     * > 偏偏「行紧挨着」是抗锯齿发丝缝最明显的场景：两个矩形精确相接，
+     * > 各自的边缘在抗锯齿下都是半透明，叠出来就是一条贯穿整行的亮线
+     * > —— 这正是「愚者途径那一页每一行之间还有白线」的真凶。
+     * >
+     * > P4-22 只修好了 `overlapPx`（让半透明+有边框的卡片也能拿到 seam），
+     * > 但 seam 在这里被丢掉了 ⇒ 真机上依然每行一道线。
+     *
+     * 见 [io.legado.app.ui.book.read.page.entities.TextPage.adjacentGap]。
+     */
+    const val NO_NEIGHBOR = -1f
 
     /**
      * 本行向一侧延伸多少。
@@ -54,12 +84,14 @@ object BoxSeam {
      * `maxOf` 的语义是「够长即可」：谁覆盖得多用谁。
      *
      * @param extend 排版层给的固定延伸（padding 折算，px）
-     * @param gap 与相邻行的净空（px）；**0 表示那一侧没有同背景的邻居**，
-     *        此时只能用 [extend]。
+     * @param gap 与相邻行的净空（px）；**≥ 0 表示那一侧有同背景的邻居**
+     *        （0 = 紧挨着），[NO_NEIGHBOR] 表示没有邻居 —— 只有后者不吃 [seam]。
      * @param seam [overlapPx] 的结果
      */
     fun extendPx(extend: Float, gap: Float, seam: Float): Float {
-        if (gap <= 0f) return extend.coerceAtLeast(0f)
+        /* 只有「真没有邻居」才退回 extend：那一侧是盒子的真实边界，
+         * 往外多吃 0.5px 会让上下边框/圆角整体偏出去。 */
+        if (gap < 0f) return extend.coerceAtLeast(0f)
         return maxOf(extend, gap * 0.5f + seam)
     }
 }

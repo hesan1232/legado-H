@@ -190,6 +190,36 @@ class EpubInlineImageTest {
         assertNull("不该凭空多出图片段", result.firstOrNull { it.type == EpubParaType.IMAGE })
     }
 
+    /* ---------------- ③.6 脚注标记不吃 `<sup>` 的缩字号（P4-23b） ---------------- */
+
+    @Test
+    fun `脚注标记图片按正文字号排而不是 sup 的 0_75`() {
+        val result = build(
+            """
+            <p class="book-creator">制作丨阿明<sup><a class="duokan-footnote" href="#n1"><img src="note.png"/></a></sup></p>
+            <ol class="duokan-footnote-content"><li id="n1">注释文字</li></ol>
+            """.trimIndent()
+        )
+        val p = result[0]
+        assertEquals("仍然是一段", 1, result.size)
+        assertEquals(listOf("note.png"), p.imageSrcs)
+        val index = p.text.indexOf(PH)
+        assertTrue("必须有占位符", index >= 0)
+        val run = p.runs.first { index >= it.start && index < it.end }
+        assertEquals("徽标直径要等于一个汉字高", 1f, run.sizeScale, 0.001f)
+        assertEquals("上标语义保留", EpubRun.SCRIPT_SUPER, run.script)
+    }
+
+    @Test
+    fun `普通行内图仍按 sup 的字号排`() {
+        val result = build("<p>正文<sup><img src=\"x.png\"/></sup>结尾</p>")
+        val p = result[0]
+        val index = p.text.indexOf(PH)
+        assertTrue("必须有占位符", index >= 0)
+        val run = p.runs.firstOrNull { index >= it.start && index < it.end }
+        assertEquals("没有脚注动作就不补偿 text=${p.text} runs=${p.runs}", 0.75f, run?.sizeScale ?: 1f, 0.001f)
+    }
+
     /* ---------------- helpers ---------------- */
 
     private fun build(html: String): List<EpubParagraph> =

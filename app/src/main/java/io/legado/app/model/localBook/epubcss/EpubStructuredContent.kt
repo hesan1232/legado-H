@@ -94,10 +94,19 @@ class StructuredChapter(
  * P4-20 百分比 margin/padding 改存**比例**（`B|`/`K|` 尾部 8 格）⇒ `#EPUBP13` → `#EPUBP14`。
  *   （老缓存里百分比已经被按字号折成 px 落盘，25% 存成 5.5px 这种数 —— 新代码看到
  *    `marginRatio` 全是 0，不会去猜「这个 5.5 本来是 25%」，必须重解析。）
+ * P4-23 图片宽度读取**多了一条来源**：HTML 属性 `width="85%"`（原先只读 CSS）
+ *   ⇒ `#EPUBP14` → `#EPUBP15`。
+ *   （格式仍未变 —— `P|` 里的 `widthPct` 还在，但**值会变**：老缓存里《龙族》作者简介
+ *    那张 85% 的照片存的是 0（作者没写 CSS 宽度），新代码看到 0 只会按默认撑满版心，
+ *    不会去猜「这个 0 本来是 85%」，必须重解析。）
+ * P4-23b `R|` 行的 `sizeScale` 语义变更（脚注徽标补偿回正文字号）+ 继承字号
+ *   改为**先折成 px**（`EpubStyleComputer.inheritFontSize`）⇒ 同上，必须重解析。
+ *   （老缓存里作者名是 1.44em、脚注徽标是 0.5625em，这些错值已经被固化成
+ *    sizeScale 落盘了 —— 新代码只会把它当既成事实画出来。）
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP14"
+    const val HEADER = "#EPUBP15"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"

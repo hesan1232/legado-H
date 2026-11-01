@@ -588,7 +588,9 @@ data class TextLine(
          */
         val seam = BoxSeam.overlapPx(
             backgroundColorAlpha = box.backgroundColor?.let { BoxAlpha.of(it, 1f) },
-            opacity = box.opacity
+            opacity = box.opacity,
+            /* P4-22：有边框的半透明卡片也要叠缝 —— 详情见 [BoxSeam.overlapPx] */
+            hasBorder = box.border.hasAnySide
         )
         val top = -BoxSeam.extendPx(frame.extendTop, boxGapBefore, seam)
         val bottom = h + BoxSeam.extendPx(frame.extendBottom, boxGapAfter, seam)

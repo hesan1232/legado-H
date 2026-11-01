@@ -231,8 +231,18 @@ class EpubStructuredContentTest {
 
     @Test
     fun headerIsVersioned() {
-        // 改段落语义必须升版本，否则老缓存会被新代码按新语义解读
-        assertEquals("#EPUBP14", EpubStructuredContent.HEADER)
+        /* 改段落语义必须升版本，否则老缓存会被新代码按新语义解读。
+         *
+         * P4-23/23b 两个都改了**出参的值**（不是格式）：
+         * - 图片宽度多了一条来源（HTML 属性 `width="85%"`），
+         *   老缓存里《龙族》作者简介那张图存的是 0；
+         * - `R|` 行的 `sizeScale` 语义变更（脚注徽标补偿回正文字号），
+         *   老缓存里是没补偿的 0.56 这种数。
+         * 两者都不会被新代码反推出来 ⇒ `#EPUBP14` → `#EPUBP15`。
+         *
+         * 🔴 这条断言是刻意的「升版闸门」：改了段落出参就必须回来改这里，
+         * 顺带逼自己确认一次「老缓存要不要失效」。 */
+        assertEquals("#EPUBP15", EpubStructuredContent.HEADER)
     }
 
     @Test
@@ -258,8 +268,9 @@ class EpubStructuredContentTest {
     @Test
     fun headerBumpedToP2_oldCacheIsIgnored() {
         // 🔴 段落语义变了（新增图片块语义/出血/角色），老缓存必须读不出来 ——
-        // 否则「改了代码但真机没变」，最容易被误判成没编译进去
-        assertEquals("#EPUBP14", EpubStructuredContent.HEADER)
+        // 否则「改了代码但真机没变」，最容易被误判成没编译进去。
+        // （版本号本身由 `headerIsVersioned` 那条钉，这里只管「老版本不被误读」，
+        //  于是升版不必连改两处。）
         val legacy = """
             #EPUBP1
             #base=20.0
@@ -294,9 +305,11 @@ class EpubStructuredContentTest {
 
     @Test
     fun oldParagraphLineWithoutNewFields_stillDecodes() {
-        // 9 段/17 段的旧行：pageBreak 缺字段 ⇒ 0（不控制分页），段落不能丢
+        // 9 段/17 段的旧行：pageBreak 缺字段 ⇒ 0（不控制分页），段落不能丢。
+        // 这里的「旧」是**行字段少**，不是版本号旧 —— 所以用当前 HEADER 构造，
+        // 免得每次升版都要跟着改一遍（版本号由 `headerIsVersioned` 那条钉住）。
         val raw = buildString {
-            append("#EPUBP14\n#base=20.0\n")
+            append("${EpubStructuredContent.HEADER}\n#base=20.0\n")
             append("P|BODY|0|2.0|J|0.0|0.5|1.0|0|0|||PLAIN|0|0.0|BODY_TEXT\n")
             append("旧行正文\n")
             append("R|0|1|1|0|1.0||0|\n")
@@ -312,7 +325,7 @@ class EpubStructuredContentTest {
     fun badImageKind_degradesToPlainButKeepsParagraph() {
         // 枚举改名后老缓存不该整章少一张图：kind/role 无效就退化，只有 type 严格
         val raw = buildString {
-            append("#EPUBP14\n#base=20.0\n")
+            append("${EpubStructuredContent.HEADER}\n#base=20.0\n")
             append("P|IMAGE|0|0.0|C|0.3|0.3|1.0|0|0||a.jpg|NOT_A_KIND|0|0.0|NOT_A_ROLE\n")
             append("\n")
         }

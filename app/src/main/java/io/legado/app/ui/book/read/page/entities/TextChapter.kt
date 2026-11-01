@@ -212,6 +212,12 @@ data class TextChapter(
     ): Int {
         val paragraphs = getParagraphs(pageSplit)
         paragraphs.forEach { paragraph ->
+            /* 🔴 P4-25：空段落必须跳过。`chapterIndices` 是
+             * `firstLine.chapterPosition..lastLine.chapterPosition + …`，而
+             * `firstLine/lastLine` 就是 `textLines.first()/last()` —— 空列表会抛
+             * `NoSuchElementException`。真机「翻到制作说明报错」：`TextPage.paragraphsInternal`
+             * 会先 `add(TextParagraph(0))` 占位，极短章节（版权页）有可能留下没接到行的段落。 */
+            if (paragraph.textLines.isEmpty()) return@forEach
             if (position in paragraph.chapterIndices) {
                 return paragraph.num
             }
@@ -228,7 +234,11 @@ data class TextChapter(
     }
 
     fun getLastParagraphPosition(): Int {
-        return pageParagraphs.last().chapterPosition
+        /* 🔴 P4-25：同理 `getParagraphNum` —— 空页/空段落时 `last()` 会抛
+         * `NoSuchElementException`，而 `chapterPosition` 又是 `firstLine.chapterPosition`。
+         * 朗读服务拿到 0 只会从头读，比整章崩掉好。 */
+        val last = pageParagraphs.lastOrNull { it.textLines.isNotEmpty() } ?: return 0
+        return last.chapterPosition
     }
 
     /**

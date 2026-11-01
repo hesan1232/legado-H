@@ -528,7 +528,12 @@ class TextChapterLayout(
                     emptyContent = contents.isEmpty(),
                     isVolumeTitle = bookChapter.isVolume
                 )
-                pendingTextPage.lines.last().isParagraphEnd = true
+                /* 🔴 P4-22：`last()` 换 `lastOrNull()`。
+                 * `displayTitle.splitNotBlank("\n")` 在标题**全空**时返回空表，
+                 * forEach 一轮都不跑 ⇒ 到这里 `pendingTextPage.lines` 还是空的，
+                 * `last()` 直接抛 `java.util.NoSuchElementException`，
+                 * 整章排版 job 一起挂掉（真机表现为「翻到这一章白屏 + toast」）。 */
+                pendingTextPage.lines.lastOrNull()?.isParagraphEnd = true
                 stringBuilder.append("\n")
             }
             durY += titleBottomSpacing
@@ -552,7 +557,25 @@ class TextChapterLayout(
          *     另外两态（ZH/STATIC）本就是 A/B 对照用的旧引擎，不该被结构化污染。
          */
         if (effectiveParagraphs != null && layoutMode == LayoutMode.PRECISE) {
-            wordCount = setTypeStructured(book, effectiveParagraphs, imageStyle)
+            /* P4-22：结构化排版**单章兜底**。
+             *
+             * 之前这里没有任何捕获：结构化路径里任何一处抛异常（真机出现过
+             * `java.util.NoSuchElementException`，翻到《诡秘之主》版权页必现）
+             * 都会把整章的排版 job 打挂 —— `ReadBook` 那边只弹一个 toast，
+             * 页面上什么都没排出来，等于这一章读不了。
+             *
+             * 现在：异常记完整栈（`AppLog.put` 带 throwable，设置里的「日志」能看全），
+             * 并**保留已经排出来的行**（半页可读远好过整章白屏）。
+             * 注意 `CancellationException` 必须原样抛 —— 它表示用户在翻页时取消了
+             * 这次排版，不是错误。 */
+            wordCount = try {
+                setTypeStructured(book, effectiveParagraphs, imageStyle)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLog.put("结构化排版失败：${bookChapter.title}", e)
+                pendingTextPage.lines.size
+            }
         } else {
         // ↓ 以下为压平路径，逐行保持原样（刻意不重排缩进，减少 diff 噪音）
         contents.forEach { content ->
@@ -718,7 +741,13 @@ class TextChapterLayout(
                     )
                 }
             }
-            pendingTextPage.lines.last().isParagraphEnd = true
+            /* 🔴 P4-22：同一类崩溃的第二个入口。
+             * `contents` 里的空段 / 纯空白段（`<hr>`、`<div>&#160;</div>` 在
+             * `ContentProcessor` 里都会留下一条空串）不会产生任何行；
+             * 若是本章**第一个**内容块就是这种，`lines` 仍为空 ⇒ `last()` 抛
+             * `NoSuchElementException`。上一句的 `isBlank()` 已经跳过排版，
+             * 这里也必须跳过「标记段末」。 */
+            pendingTextPage.lines.lastOrNull()?.isParagraphEnd = true
             stringBuilder.append("\n")
         }
         } // end else：压平路径
@@ -1650,9 +1679,21 @@ class TextChapterLayout(
         val boxLeft = absStartX + marginLeftPx + boxOffset
         val boxRight = boxLeft + borderLeftPx + padLeftPx + contentWidth + padRightPx + borderRightPx
         val contentStartX = (boxLeft + borderLeftPx + padLeftPx + extraInsetLeftPx).roundToInt()
-        /* 断行宽度只到内容宽为止；下限两个字宽（盒子再窄也不能把行宽喂成负数） */
-        val lineWidth = (contentWidth - extraInsetLeftPx - extraInsetRightPx).toFloat()
-            .coerceAtLeast(textPaint.textSize * 2f)
+        /* 断行宽度只到内容宽为止。
+         *
+         * 🔴 下限**只能给到「一个字的一小半」**，绝不能给「两个字」。
+         * 这里原先写着 `coerceAtLeast(textPaint.textSize * 2f)`，后果真机可见：
+         * 《诡秘之主》卷首 `h1.volume-title{width:35px}` 的字号是 40px+，
+         * 35px 被抬到 80px（两个字宽）⇒「小丑」「序列途径」两个/四个字**横排挤在
+         * 一条窄边框里溢出**，而多看是一个字一行竖着排。
+         *
+         * 窄盒是作者的显式版式意图（竖排书名、题签），行宽就该跟着盒子走；
+         * `LineBreaker` 每行至少收 1 个字，不会因为行宽 < 字宽而死循环，
+         * 溢出 1~2px 远比「竖排变横排」好。
+         * 留 `0.6 字宽` 只是为了不让行宽变成 0 或负数（那会让断行器的
+         * 「这一行能放什么」判据退化）。 */
+        val lineWidth = (contentWidth - extraInsetLeftPx - extraInsetRightPx)
+            .coerceAtLeast(textPaint.textSize * 0.6f)
 
         /* P4-3：绕排几何。行高口径必须与下方 `durY += lineBox`
          * 完全一致，否则「障碍占 2 行」会算成 3 行或 1 行，文字要么压图要么留空。 */
@@ -2266,13 +2307,23 @@ class TextChapterLayout(
             width *= maxHeight / height
             height = maxHeight
         }
-        /* P4-8：`duokan-page-fullscreen`（含 SVG 封面）是 **cover** 语义 ——
+        /* P4-8/P4-22：`duokan-page-fullscreen`（含 SVG 封面）是 **cover** 语义 ——
          * 铺满整页，比例差的部分越界裁掉（视图层裁剪兜着）。
-         * 之前按 contain 处理：3:4 的封面图在 9:19.5 的屏上上下留出大条主题底色，
-         * 真机反馈就是「封面页面没全屏」。仅对 FULLSCREEN 收紧；SINGLE/GALLERY_CELL
-         * 仍按「完整看到这张图」处理。 */
+         *
+         * 🔴 基准必须是**物理屏幕**，不是版心。
+         * 旧写法用 `contentWidth`（版心宽，已扣掉左右页边距）算缩放，
+         * 而高度侧用的是含页眉页脚补偿的 `maxHeight`。两者口径不一致的后果真机可见：
+         * 《诡秘之主》的 SVG 封面（1000×1333）在 9:19.5 的屏上，宽度只铺到版心
+         * 那 78%，上下各留一条黑边 —— 看上去就是「封面还是没全屏」。
+         * 正确的 cover 是两个方向分别算比例取大者，基准都换成屏幕尺寸。 */
         if (kind == EpubImageKind.FULLSCREEN) {
-            val coverScale = maxOf(contentWidth / naturalW, maxHeight / naturalH)
+            val screenW = contentWidth + paddingLeft.toFloat() + paddingRight.toFloat()
+            val screenH = maxHeight
+            val coverScale = if (screenW > 0f && screenH > 0f && naturalW > 0f && naturalH > 0f) {
+                maxOf(screenW / naturalW, screenH / naturalH)
+            } else {
+                1f
+            }
             width = naturalW * coverScale
             height = naturalH * coverScale
         }
