@@ -1831,8 +1831,25 @@ CSS 规定百分比 `margin`/`padding` 相对**包含块宽度**，四个方向�
 **顺带删掉的东西**：上一版按「方案 A：卡片内文字一律用主题色」写的 `CardTextColor`
 （含对比度兜底）整块删除 —— 反色方案下它会**再覆盖一次**反色结果，等于把多看的观感抹掉。
 
-**单测**：`EpubNightTintTest` 10 条，直接对着上表七行实测数据断言
-（含 alpha 保持、白天零改动、反两次回原色）。
+**单测**：`EpubNightTintTest` 11 条，直接对着上表七行实测数据断言
+（含 alpha 保持、白天零改动、反两次回原色），外加一条
+`paragraphColor_reachesParagraphModel` 钉住「段落 color 确实进了语法树」。
+
+**出包校验（`3.26.110117` / versionCode 10055，包 19.5 MB）**
+
+- `apksigner verify --print-certs`：通过（`CN=legado local build`，
+  SHA-256 `0e80dd0c8c5647bb…`，与上一包同一把钥匙 ⇒ 可直接覆盖安装）
+- 🔴 **`EpubNightTint` 在 `classes*.dex` 与 `mapping.txt` 里都搜不到，这是正常的**：
+  它只有两个 3 行纯函数，R8 把 `apply` / `invert` **全量内联进绘制方法后连类一起删了**
+  （`usage.txt` 里 `io.legado...provider.EpubNightTint` 单独一行 = 类被移除，与
+  `BoxAlpha`/`BoxSeam` 同一形态）。**判据不是「符号在不在」，而是「类被内联消除」**——
+  上一包 `BoxAlpha` 同样查不到，真机上底色渲染是对的。
+- 真正该盯的**版本标记**在包里：`#EPUBP14` 命中 2 次、`#EPUBP13` 命中 **0** 次
+  （旧版本号彻底消失 ⇒ 老缓存一定会重解析，脚注判据与百分比 margin 都会生效）。
+- 顺带确认：`EpubEdgeRatio` 有 1 处类名留在 dex（`Box` 里的比例字段活下来了），
+  被 `usage.txt` 移除的只有数据类的 `component7/8/13/14`、`copy` 等未使用生成方法。
+- `ChapterAligner` / `ParagraphMatcher` 被**整体移除**——预期：R1-A 是纯算法层，
+  B/C/D 期还没接线，当下就是死代码，R8 删掉是对的（接线后自动回来）。
 
 ## 构建与签名
 
