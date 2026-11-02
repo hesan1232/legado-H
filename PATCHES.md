@@ -2165,6 +2165,23 @@ viewBox 坐标不下字段 —— `kindOverride != null` 即跳过）→ `M|` �
 单测：双变体 **619 / 0 / 0**（+12：`ContentImgOptionsTest` 覆盖内嵌引号拆分、单引号 `src`、
 URL 里 `?b={c}` 不误拆、未知键丢弃、两图同段、`/image` 代理改写、data URI 不动）。
 
+### 57. `P4-27 封面 meet` — 全屏图从 cover 改回「不裁剪、完整显示」
+
+用户口径（2026-11-02）：「不裁剪，宽度优先或高度优先，保证封面完整展示」。
+书里 `cover.xhtml` 的 SVG 本来写的就是 `preserveAspectRatio="xMidYMid meet"` ——
+P4-22 为「铺满」改成 cover，代价是把封面左右的金框裁掉，且与书意背离。
+
+- `TextChapterLayout.setTypeStructuredImage`：`coverScale = max(w比,h比)` → `fitScale = min(...)`；
+  基准仍是**物理屏幕**（`screenW = 版心 + 左右页边距`、`screenH = maxHeight`），
+  不是版心 —— 这一条 P4-22 的结论保留。
+- `lineTop`：FULLSCREEN 不再无条件钉 `-contentTopInset`，改成
+  `-contentTopInset + (maxHeight - height)/2`，即屏幕盒内**竖直居中**（meet 之后高度会小于屏幕）。
+  上出血（`bleedTop`）语义不变，仍是顶到屏幕物理顶端。
+- 横向居中沿用原 `start = slotLeft + (slotWidth - width)/2`（`paddingLeft==paddingRight` 时
+  正好落在屏幕中线）。
+
+单测：release 变体 **619 / 0 / 0**（绘制层改动无单测覆盖，#39 的老问题）。
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批

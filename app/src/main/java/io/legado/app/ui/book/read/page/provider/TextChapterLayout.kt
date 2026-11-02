@@ -2358,25 +2358,30 @@ class TextChapterLayout(
             width *= maxHeight / height
             height = maxHeight
         }
-        /* P4-8/P4-22：`duokan-page-fullscreen`（含 SVG 封面）是 **cover** 语义 ——
-         * 铺满整页，比例差的部分越界裁掉（视图层裁剪兜着）。
+        /* P4-8/P4-22：全屏图（`duokan-page-fullscreen` / SVG 封面）铺满整页。
          *
          * 🔴 基准必须是**物理屏幕**，不是版心。
          * 旧写法用 `contentWidth`（版心宽，已扣掉左右页边距）算缩放，
          * 而高度侧用的是含页眉页脚补偿的 `maxHeight`。两者口径不一致的后果真机可见：
          * 《诡秘之主》的 SVG 封面（1000×1333）在 9:19.5 的屏上，宽度只铺到版心
          * 那 78%，上下各留一条黑边 —— 看上去就是「封面还是没全屏」。
-         * 正确的 cover 是两个方向分别算比例取大者，基准都换成屏幕尺寸。 */
+         *
+         * P4-27：**语义从 cover 改回 meet（不裁剪）**。用户明确要求「封面完整显示、
+         * 不裁剪，宽度优先或高度优先都行」；这也是书里自己写的
+         * `preserveAspectRatio="xMidYMid meet"` —— cover 会把封面左右的金框裁掉。
+         * 于是两个方向各算一个比例取**小**者：整张图一定落在屏幕内，
+         * 比例差出来的部分用背景色在上下/左右留白（居中，见下方 lineTop / start）。
+         */
         if (kind == EpubImageKind.FULLSCREEN) {
             val screenW = contentWidth + paddingLeft.toFloat() + paddingRight.toFloat()
             val screenH = maxHeight
-            val coverScale = if (screenW > 0f && screenH > 0f && naturalW > 0f && naturalH > 0f) {
-                maxOf(screenW / naturalW, screenH / naturalH)
+            val fitScale = if (screenW > 0f && screenH > 0f && naturalW > 0f && naturalH > 0f) {
+                minOf(screenW / naturalW, screenH / naturalH)
             } else {
                 1f
             }
-            width = naturalW * coverScale
-            height = naturalH * coverScale
+            width = naturalW * fitScale
+            height = naturalH * fitScale
         }
 
         // ---- 分页 ----
@@ -2410,10 +2415,15 @@ class TextChapterLayout(
          * 所以「顶到屏幕」在本坐标系里就是负值。改造前这里写 0f，等于顶到页眉下方，
          * 状态栏那一条永远是背景色（用户看到的「空白」）。
          * 左右同理：`slotLeft` 的下限是 0（内容视图左边缘 = 屏幕左边缘）。 */
-        val lineTop = if (bleedTop || kind == EpubImageKind.FULLSCREEN) {
-            /* P4-8：全屏页与上出血一样，顶到屏幕物理顶端（含状态栏），
-             * 否则封面页上面永远留着一条页眉底色。 */
+        val lineTop = if (bleedTop) {
+            /* P4-8：上出血顶到屏幕物理顶端（含状态栏）。 */
             -ChapterProvider.contentTopInset.toFloat()
+        } else if (kind == EpubImageKind.FULLSCREEN) {
+            /* P4-27：全屏图现在是 meet（不裁剪）⇒ 高度可能小于屏幕，要**竖直居中**，
+             * 否则封面贴着状态栏、下面空一大块。基准同样是屏幕盒：
+             * 屏幕顶端是 `-contentTopInset`，可用高度是 `maxHeight`。 */
+            -ChapterProvider.contentTopInset.toFloat() +
+                    ((maxHeight - height) / 2f).coerceAtLeast(0f)
         } else {
             durY + paddingTopF
         }

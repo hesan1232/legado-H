@@ -81,7 +81,9 @@ class GuimiDiagnostic {
             "borderSides=[L ${b.border.leftWidthPx} T ${b.border.topWidthPx} " +
             "R ${b.border.rightWidthPx} B ${b.border.bottomWidthPx}] " +
             "w=${b.widthPx} wPct=${b.widthPercent} radius=${b.borderRadius} " +
-            "pad=${b.padding} margin=${b.margin} op=${b.opacity} visible=${b.isVisible} geom=${b.hasGeometry}"
+            "pad=${b.padding} margin=${b.margin} op=${b.opacity} visible=${b.isVisible} geom=${b.hasGeometry}\n" +
+            "      ratio: margin=${b.marginRatio} padding=${b.paddingRatio} " +
+            "insetH=${b.horizontalInsetPx}"
 
     @Test
     fun dump() {
