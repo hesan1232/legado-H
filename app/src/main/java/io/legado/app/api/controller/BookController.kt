@@ -12,7 +12,9 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.CacheManager
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.ContentImgOptions
 import io.legado.app.help.book.ContentProcessor
+import io.legado.app.help.book.WebTapJs
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.ImageLoader
@@ -24,8 +26,10 @@ import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.GSON
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.fromJsonObject
+import io.legado.app.utils.isJsonObject
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.stackTraceStr
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import splitties.init.appCtx
@@ -39,6 +43,10 @@ object BookController {
     private var bookSource: BookSource? = null
     private var bookUrl: String = ""
     private val defaultCoverCache by lazy { WeakHashMap<Drawable, Bitmap>() }
+
+    /** 单条函数调用：`fqTap(java,cache,…,&quot;a&quot;)`。不允许点号——挡住直接调引擎桥 */
+    private val tapCallRegex = Regex("^[A-Za-z_$][A-Za-z0-9_$]*\\s*\\(.*\\)$")
+
 
     /**
      * 书架所有书籍
@@ -203,7 +211,7 @@ object BookController {
                 contentProcessor.getContent(book, chapter, content, includeTitle = false)
                     .toString()
             }
-            return returnData.setData(content)
+            return returnData.setData(ContentImgOptions.normalize(content))
         }
         val bookSource = appDb.bookSourceDao.getBookSource(book.origin)
             ?: return returnData.setErrorMsg("未找到书源")
@@ -215,11 +223,100 @@ object BookController {
                         .toString()
                 }
             }
-            returnData.setData(content)
+            // 🔴 只在这里搬 img 的选项串：缓存里必须留原样，App 的段评点击还要靠它
+            returnData.setData(ContentImgOptions.normalize(content))
         } catch (e: Exception) {
             returnData.setErrorMsg(e.stackTraceStr)
         }
         return returnData
+    }
+
+    /**
+     * 正文里 `<img data-img-click>` 的点击落地。
+     *
+     * Web 端没有 Rhino，书源生成的 `fqTap(java, cache, source, book, chapter, …)`
+     * 只能在服务端跑。`tap` 是**单条函数调用表达式**，只做白名单校验
+     * （不允许 `;` / `</` / 点号，函数名必须出现在书源 jsLib 里）——
+     * Web 页面是任意浏览器，不能给它一个可以执行任意语句的入口。
+     *
+     * @return JSON `{"url":…, "title":…, "html":…, "toast":…}`
+     */
+    fun getTap(parameters: Map<String, List<String>>): ReturnData {
+        val returnData = ReturnData()
+        val bookUrl = parameters["url"]?.firstOrNull()
+        val index = parameters["index"]?.firstOrNull()?.toIntOrNull()
+        val tap = parameters["tap"]?.firstOrNull()
+        if (bookUrl.isNullOrEmpty()) {
+            return returnData.setErrorMsg("参数url不能为空，请指定书籍地址")
+        }
+        if (index == null) {
+            return returnData.setErrorMsg("参数index不能为空, 请指定目录序号")
+        }
+        if (tap.isNullOrBlank()) {
+            return returnData.setErrorMsg("参数tap不能为空")
+        }
+        val checkMsg = checkTap(tap)
+        if (checkMsg != null) {
+            return returnData.setErrorMsg(checkMsg)
+        }
+        val book = appDb.bookDao.getBook(bookUrl)
+            ?: return returnData.setErrorMsg("未在数据库找到对应书籍")
+        val chapter = appDb.bookChapterDao.getChapter(bookUrl, index)
+            ?: return returnData.setErrorMsg("未找到章节")
+        val bookSource = appDb.bookSourceDao.getBookSource(book.origin)
+            ?: return returnData.setErrorMsg("未找到书源")
+        val libMsg = checkTapInLib(tap, bookSource)
+        if (libMsg != null) {
+            return returnData.setErrorMsg(libMsg)
+        }
+        val js = WebTapJs(bookSource)
+        try {
+            runBlocking(Dispatchers.IO) {
+                bookSource.evalJS(tap) {
+                    this["java"] = js
+                    this["book"] = book
+                    this["chapter"] = chapter
+                }
+            }
+        } catch (e: Exception) {
+            return returnData.setErrorMsg("执行点击失败：${e.localizedMessage}")
+        }
+        if (js.html.isNullOrEmpty() && js.url.isNullOrEmpty()) {
+            return returnData.setErrorMsg(js.toastMsg ?: "书源没有返回可展示的内容")
+        }
+        return returnData.setData(
+            GSON.toJson(
+                mapOf(
+                    "url" to js.url,
+                    "title" to js.title,
+                    "html" to js.html?.let { ContentImgOptions.proxyImages(it, bookUrl) },
+                    "toast" to js.toastMsg
+                )
+            )
+        )
+    }
+
+    /** tap 必须是一条 `func(args)` 调用；返回 null 表示通过 */
+    private fun checkTap(tap: String): String? {
+        if (tap.length > 8192) return "tap 过长"
+        if (tap.contains(';') || tap.contains("</") || tap.contains('\n') || tap.contains('\r')) {
+            return "tap 含非法字符"
+        }
+        if (!tapCallRegex.matches(tap)) return "tap 不是单条函数调用"
+        return null
+    }
+
+    /**
+     * 函数名必须真的定义在该书源 jsLib 里（jsLib 是远端 JSON 时无从校验，放行）。
+     * 目的是挡住「随便调一个引擎桥函数」的写法，而不是做沙箱。
+     */
+    private fun checkTapInLib(tap: String, bookSource: BookSource): String? {
+        val jsLib = bookSource.jsLib
+        if (jsLib.isNullOrBlank() || jsLib.isJsonObject()) return null
+        val name = tap.substringBefore('(').trim()
+        val defined = Regex("""function\s+${Regex.escape(name)}\s*\(""").containsMatchIn(jsLib) ||
+                Regex("""(?:var|let|const)\s+${Regex.escape(name)}\s*=""").containsMatchIn(jsLib)
+        return if (defined) null else "书源里没有 $name 这个函数"
     }
 
     /**

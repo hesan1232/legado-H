@@ -2103,6 +2103,68 @@ viewBox 坐标不下字段 —— `kindOverride != null` 即跳过）→ `M|` �
 
 单测：双变体 **607 / 0 / 0**（+8：`EpubIllustrationPageTest` 5、`EpubImageAttrWidthTest` +3）。
 
+### 56. `P0-P2 Web 端正文图与段评` — 选项串出参归一化 + `/getTap` + 前端重写渲染
+
+现场：番茄书源正文里的段评角标在 App 正常，Web 端**整条 `<img>` 变成一段 base64 明文**
+（用户贴出来的 `data:image/svg+xml;base64,PHN2Zy…PC9zdmc+` 就是它），行内插图也被压成 1 字高。
+
+**根因是三层，逐层拆掉：**
+
+1. **前端把标签替换成了 URL**（`ChapterContent.vue` 老 `replaceImage`）：
+   ```js
+   const z = k.match(/data:image[^;]+;base64,[^,]{39,}/)
+   if (z) return z[0]        // ← k 是 src，A 才是整条 <img>；这里返回裸 URI
+   ```
+   `replace` 回调返回什么就替换什么 ⇒ 标签没了，`innerHTML` 把 base64 当文字铺出来。
+2. **`src` 里带 `,{'click':…,'style':…}`**：`data:` URI 的 URL 解析在第一个逗号就停，
+   而 `fqTap(…,"para","7600123")` 用的是**裸双引号**，不是合法属性值 —— 只删尾巴会变成「图裂」。
+3. **样式把行内图钉死**：`p img{height:1em}` ⇒ 正文夹在字里的图全部 1 字高。
+
+**改法（P0/P1 服务端）**
+
+- 新增 `help/book/ContentImgOptions.kt`：`normalize()` 在 **API 出参**处把
+  `src="url,{click,style,width}"` 拆成**干净 `src` + `data-img-click/style/width`**
+  （属性值走 `&quot;` 转义，浏览器 `getAttribute` 会还原）。
+  🔴 **只搬出参，不动缓存** —— 缓存里必须留原样，否则 App 的段评点击就没了
+  （App 侧靠 `AppPattern.imgPattern` + `paramPattern` 自己拆，见 `TextChapterLayout:626-640`）。
+  正则与 `AppPattern.imgPattern` 同构（多容忍 `src =` 空白），另补单引号 `src` 一条。
+- 新增 `help/book/WebTapJs.kt`：`JsExtensions` 的 `java` 绑定壳，把
+  `startBrowser(url,title,html)` 三个参数**截下来**（App 上是弹内置浏览器，Web 端没有 Activity）。
+  混淆有 `-keep class * extends io.legado.app.help.JsExtensions{*;}` 兜着，成员名不会被 R8 改。
+
+**改法（P2 服务端）**
+
+- `BookController.getTap` + `/getTap` 路由：`tap` 参数是书源生成的一条调用表达式
+  （`fqTap(java,cache,source,book,chapter,"para",…)`），用
+  `bookSource.evalJS(tap) { this["java"] = shim }` 在**书源作用域**里跑
+  （jsLib 里的函数由 `BaseSource.getShareScope` 提供，`book`/`chapter` 由这里补绑）。
+  返回 `{url,title,html,toast}` JSON。
+  🔴 白名单：只收单条 `func(args)`（不许 `;`/`</`/换行/点号），且函数名必须在书源 jsLib 里
+  有 `function 名(` 定义 —— Web 页面是任意浏览器，不能给它「执行任意语句」的入口。
+  `jsLib` 是远端 JSON 时无从静态校验，放行（只可能是官方远程库）。
+- 段评 HTML 是**完整文档**（自带 `<style>` + 暗色适配 + 展开/图片放大脚本），
+  所以前端用 `iframe[srcdoc][sandbox=allow-scripts]` 渲染（opaque origin：脚本能跑，
+  碰不到父页面和 `/deleteBook` 这类接口）。里面头像/评论图是番茄 CDN 绝对地址，
+  直连 403 ⇒ `ContentImgOptions.proxyImages()` 出参前改写成 `/image?path=&url=&width=`。
+  ⚠️ 已知降级：`.more`「加载更多」要在浏览器里跨域请求 fq 接口，CORS 挡死，
+  弹层底部写明了「需在 App 内操作」；展开/收起、回复折叠、图片放大都是本地逻辑，正常。
+
+**改法（前端 `modules/web/src`）**
+
+- `ChapterContent.vue`：渲染改成一次遍历的 `blocks` computed（原来
+  `getImageSrc`/`replaceImage` 各跑一遍正则），按 `data-img-style` 分三档：
+  `FULL` → `img.full`（整块满宽）、有 `click` → `img.chip`（1.05em 行内角标）、其余
+  `img.inline`（`max-width:100%;height:auto`，废掉 `height:1em`）。
+  点击走 `[data-tap]` 事件委托 → `API.getTap` → 弹层；`stopPropagation` 避免顺带翻转工具栏。
+- 图片一律走 `/image` 代理（`data:`/`blob:` 除外）：行内用 `fontSize*2`、整块用 `readWidth`，
+  与 App 的 `lineImgWidth` 对齐。原来只有「相对路径或带 `,{`」才代理，`http(s)` 直连番茄图床
+  被防盗链挡成裂图。
+- 🔴 单独成段的图要先 `trim()` 再判断：`ContentProcessor` 给每段补的是**全角空格**（U+3000），
+  JS 正则的 `\s` 不认它，`String.trim()` 认 —— 老代码的 `.full` 分支对书源书其实是死代码。
+
+单测：双变体 **619 / 0 / 0**（+12：`ContentImgOptionsTest` 覆盖内嵌引号拆分、单引号 `src`、
+URL 里 `?b={c}` 不误拆、未知键丢弃、两图同段、`/image` 代理改写、data URI 不动）。
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批

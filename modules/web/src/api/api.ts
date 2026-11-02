@@ -87,6 +87,25 @@ const getBookContent = (
       chapterIndex,
   )
 
+/**
+ * 正文 `<img data-img-click>` 的点击落地。
+ * 书源的 click 是一段 JS 表达式（要 Rhino 才能跑），浏览器里只能交给服务端执行，
+ * 返回 `{url,title,html,toast}` 的 JSON 字符串。
+ */
+const getTap = (
+  /** @type {string} */ bookUrl: string,
+  /** @type {number} */ chapterIndex: number,
+  /** @type {string} */ tap: string,
+) =>
+  ajax.get<LeagdoApiResponse<string>>(
+    'getTap?url=' +
+      encodeURIComponent(bookUrl) +
+      '&index=' +
+      chapterIndex +
+      '&tap=' +
+      encodeURIComponent(tap),
+  )
+
 // webSocket
 const search = (
   searchKey: string,
@@ -211,6 +230,7 @@ export default {
   getBookShelf,
   getChapterList,
   getBookContent,
+  getTap,
   search,
   saveBook,
   deleteBook,
