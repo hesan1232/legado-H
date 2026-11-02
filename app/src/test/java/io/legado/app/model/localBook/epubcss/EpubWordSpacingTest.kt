@@ -56,9 +56,10 @@ class EpubWordSpacingTest {
     }
 
     @Test
-    fun pxValue_isKeptAsIs() {
+    fun pxValue_isScaledWithFontSize() {
+        // P4-28：CSS px 按 baseTextSizePx/16 缩放（base=20 ⇒ ×1.25），不再原样照搬
         val paras = build("<p>hello world</p>", "p{word-spacing:3px}")
-        assertEquals(3f, paras[0].wordSpacingPx, 0.01f)
+        assertEquals(3.75f, paras[0].wordSpacingPx, 0.01f)
     }
 
     @Test
@@ -81,8 +82,9 @@ class EpubWordSpacingTest {
             "<p>hello world</p>",
             "p{letter-spacing:1px;word-spacing:5px}"
         )
-        assertEquals(1f, paras[0].letterSpacingPx, 0.01f)
-        assertEquals(5f, paras[0].wordSpacingPx, 0.01f)
+        // P4-28：px 按 base/16 缩放 ⇒ 1px→1.25、5px→6.25
+        assertEquals(1.25f, paras[0].letterSpacingPx, 0.01f)
+        assertEquals(6.25f, paras[0].wordSpacingPx, 0.01f)
     }
 
     @Test

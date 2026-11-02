@@ -194,7 +194,8 @@ class EpubParagraphBuilderTest {
     @Test
     fun indentInPx_convertedToEm() {
         val paras = build("<p>正文</p>", css = "p{text-indent:40px}")
-        assertEquals(2f, paras[0].indentEm, 0.001f) // 40px / 20px
+        // P4-28：`40px` 先按 base/16 缩放成 50px，再折算成 em ⇒ 50 / 20
+        assertEquals(2.5f, paras[0].indentEm, 0.001f) // 40px → 50px / 20px
     }
 
     @Test

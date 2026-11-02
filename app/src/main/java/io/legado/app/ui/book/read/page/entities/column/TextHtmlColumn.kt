@@ -29,7 +29,17 @@ data class TextHtmlColumn(
      * 三个标志都由 [TextChapterLayout.setTypeHtml] 逐字判定（整行无 span 时零开销）。 */
     val bold: Boolean = false,
     val italic: Boolean = false,
-    val underline: Boolean = false
+    val underline: Boolean = false,
+    /* P4-28：结构化 `<hr>` 自己的样子。
+     *
+     * 旧实现固定画 `drawRect(start, 0, end, 3f, textPaint)` —— 线宽 3px 写死、颜色跟着
+     * 正文文字色走。制作说明页 `.box-line{border: dotted #A2906A; border-width:1px 0 0 0}`
+     * 于是被画成一根 3px 的近黑实线（夜间还会反成白色）。
+     *
+     * 现在由排版层把 `<hr>` **自己的盒子**上的 `border-top` 宽度与颜色传进来；
+     * 压平路径（`setTypeHtml`）不传，保持旧行为。 */
+    val hrWidthPx: Float = 3f,
+    val hrColor: Int? = null
 ) : TextBaseColumn {
 
     override var textLine: TextLine = emptyTextLine
@@ -91,7 +101,10 @@ data class TextHtmlColumn(
 
     private fun drawText(view: ContentTextView, canvas: Canvas, y: Float, textPaint: TextPaint) {
         if (charData == HR_PLACE_STR) {
-            canvas.drawRect(start, 0f, end, 3f, textPaint)
+            /* P4-28：分隔线用 `<hr>` 自己盒子上的 `border-top`（宽度 + 颜色）。
+             * 书里没写就退回旧的「3px + 文字色」。 */
+            textPaint.color = hrColor ?: textPaint.color
+            canvas.drawRect(start, 0f, end, hrWidthPx.coerceAtLeast(1f), textPaint)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             val letterSpacing = textPaint.letterSpacing * textPaint.textSize
             val letterSpacingHalf = letterSpacing * 0.5f

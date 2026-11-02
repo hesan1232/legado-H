@@ -112,6 +112,17 @@ object EpubCss {
     fun normalizeFontFamily(name: String): String =
         name.trim().trim('\'', '"').replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
 
+    /**
+     * CSS 绝对长度（`px`/`pt`）折算到本引擎排版 px 的比例（P4-28）。
+     *
+     * 🔴 这是**全链路唯一的一份**：`EpubStyleComputer`（样式表声明）与
+     * `EpubParagraphBuilder`（`::first-line` / `::first-letter` 自己解析的那两条）
+     * 必须用同一个系数，否则同一本书里 `letter-spacing:2px` 会在正文段按 1.25 放大、
+     * 在 `::first-line` 里原样 2px —— 首行与其余行字距不一致，且没人会想到去查两处。
+     */
+    fun cssPxScale(baseTextSizePx: Float): Float =
+        if (baseTextSizePx > 0f) baseTextSizePx / 16f else 1f
+
     private val CSS_URL = Regex("""url\(\s*['"]?([^'")]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
     private val CSS_LOCAL = Regex("""local\(\s*['"]?([^'")]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
 

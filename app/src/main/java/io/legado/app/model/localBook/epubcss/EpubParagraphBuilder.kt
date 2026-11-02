@@ -617,6 +617,19 @@ class EpubParagraphBuilder(
         }
         if (rendered.isEmpty()) return
         val columns = rendered.maxOf { it.size }
+        /* 🔴 P4-29：`table{margin:… auto}` 的表格是 **shrink-to-fit + 水平居中** 的
+         * （`table.role{margin:0.5em auto}` 就是《诡秘之主》序列页那张表）。
+         *
+         * 表格行的 `align` 此前硬写 START，于是「序列9：占卜家」这种八格宽的小表
+         * 整块贴着版心左边画，右边空出一大片 —— 真机反馈的「愚者途径 文字没有居中」
+         * 就是它。`auto` 在 [EpubStyleComputer.edgeValue] 里被折成 0（没法进 px），
+         * 所以这里直接读原始声明判断，把居中意图转成段落对齐；真正的居中量由排版层
+         * 按「版心宽 - 表格总宽」现算（解析期没有版心宽）。 */
+        val autoLeft = tableStyle.rawDeclarations["margin-left"]?.value
+            ?.trim()?.lowercase(Locale.ROOT) == "auto"
+        val autoRight = tableStyle.rawDeclarations["margin-right"]?.value
+            ?.trim()?.lowercase(Locale.ROOT) == "auto"
+        val tableAlign = if (autoLeft && autoRight) EpubParaAlign.CENTER else EpubParaAlign.START
 
         /* 列宽：每列 = max(作者指定宽, 各格估宽) + 列间距。
          * 估宽没有 Paint（解析层不碰画布），按 CJK=1em / 西文≈0.55em 折算，
@@ -650,7 +663,7 @@ class EpubParagraphBuilder(
                 type = EpubParaType.BODY,
                 text = sb.toString(),
                 runs = allRuns,
-                align = EpubParaAlign.START,
+                align = tableAlign,
                 /* 表格行的行距：CSS 里 `td{padding:0 0 5px 0}` 那种行下距，
                  * 这里统一给一个很小的值 —— 表格本来就该挤在一起，间距大了就不像表。 */
                 spaceBeforeEm = 0f,
@@ -692,15 +705,28 @@ class EpubParagraphBuilder(
             if (result[i].containerBox != null) return
         }
         // 规则 2（P4-9：只有自己真的画了东西才让位给段落盒）
+        var claimed = 0
         for (i in start until end) {
             val para = result[i]
             if (para.box?.isVisible == true) continue
+            claimed++
             result[i] = para.copy(
                 containerBox = box,
                 containerFirst = i == start,
                 containerLast = i == end - 1
             )
         }
+        /* 🔴 P4-29：**一段都没认领就整块放弃**，包括规则 3 的段距。
+         *
+         * 「自己是块级 + 自己有可见盒子」在 [walk] 里是同一个条件 —— 于是
+         * `h1.volume-title{background:…;border:…;padding:10px}` 这种**元素自己就是盒子**
+         * 的写法也会走进本函数，区间恰好是它自己那一段。规则 2 因为「自己画了东西」
+         * 跳过认领，规则 3 却照旧把**它自己的 padding** 再加一遍段距 ⇒
+         * 段前距 = 2 × padding-top。真机取证（《诡秘之主》卷首「序列途径」）：
+         * 盒子顶边到第一个字之间空出 1.6 个字高，白条整体上移、像被裁掉一截。
+         *
+         * 语义上也该放弃：容器没被任何段落认领，就等于它不存在，凭什么还占地方。 */
+        if (claimed == 0) return
         // 规则 3：垂直 padding/margin 折算成首末段的段距
         val fontPx = baseTextSizePx * result[start].sizeScale.coerceAtLeast(0.01f)
         if (fontPx <= 0f) return
@@ -844,7 +870,8 @@ class EpubParagraphBuilder(
             v.endsWith("rem") -> number("rem")?.times(baseTextSizePx) ?: 0f
             v.endsWith("em") -> number("em")?.times(paraFontPx) ?: 0f
             v.endsWith("%") -> number("%")?.let { paraFontPx * it / 100f } ?: 0f
-            v.endsWith("px") -> number("px") ?: 0f
+            /* P4-28：绝对 px 与样式表同一个系数（见 [EpubCss.cssPxScale]） */
+            v.endsWith("px") -> number("px")?.times(EpubCss.cssPxScale(baseTextSizePx)) ?: 0f
             else -> 0f
         }
     }
@@ -948,12 +975,14 @@ class EpubParagraphBuilder(
     /** 长度单位换算（px / em / rem / pt），给 `letter-spacing` 用 */
     private fun String.lengthOrSpacingPx(fontPx: Float): Float {
         val v = trim().lowercase(Locale.ROOT)
+        val px = EpubCss.cssPxScale(baseTextSizePx)
         return when {
-            v.endsWith("px") -> v.dropLast(2).toFloatOrNull()
+            /* P4-28：与样式表同一个系数 —— 否则首行字距与其余行不一致 */
+            v.endsWith("px") -> v.dropLast(2).toFloatOrNull()?.times(px)
             v.endsWith("rem") -> v.dropLast(3).toFloatOrNull()?.let { it * baseTextSizePx }
             v.endsWith("em") -> v.dropLast(2).toFloatOrNull()?.let { it * fontPx }
-            v.endsWith("pt") -> v.dropLast(2).toFloatOrNull()?.let { it * 4f / 3f }
-            else -> v.toFloatOrNull()
+            v.endsWith("pt") -> v.dropLast(2).toFloatOrNull()?.let { it * 4f / 3f * px }
+            else -> v.toFloatOrNull()?.times(px)
         } ?: 0f
     }
 

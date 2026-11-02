@@ -138,8 +138,9 @@ class EpubPageBackgroundTest {
             val box = para.containerBox
             assertNotNull("每一段都要带上容器盒子（否则只有首段有底色）", box)
             assertEquals(0xFFF7FAF9.toInt(), box!!.backgroundColor)
-            assertEquals(1f, box.border.widthPx, 0.01f)
-            assertEquals(28f, box.borderRadius.topLeftPx, 0.01f)
+            // P4-28：CSS px 按 baseTextSizePx/16 缩放（base=20 ⇒ ×1.25）
+            assertEquals(1.25f, box.border.widthPx, 0.01f)
+            assertEquals(35f, box.borderRadius.topLeftPx, 0.01f)
         }
         assertTrue("首段画上边框", result[0].containerFirst)
         assertFalse("中间段不画上下边框", result[1].containerFirst || result[1].containerLast)

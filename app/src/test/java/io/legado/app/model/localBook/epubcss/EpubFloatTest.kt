@@ -74,7 +74,8 @@ class EpubFloatTest {
         val float = para.floats[0]
         assertEquals(EpubFloatSide.Left, float.side)
         assertEquals("pic.png", float.imageSrc)
-        assertEquals(100f, float.widthPx, 0.01f)
+        // P4-28：CSS px 按 baseTextSizePx/16 缩放（base=20 ⇒ ×1.25）
+        assertEquals(125f, float.widthPx, 0.01f)
         // 图片不进正文 ⇒ 守恒靠 fullText，而 fullText 此时等于 text
         assertEquals(para.text, para.fullText)
     }

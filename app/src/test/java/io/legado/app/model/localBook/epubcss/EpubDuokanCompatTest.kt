@@ -186,8 +186,9 @@ class EpubDuokanCompatTest {
         val root = computer.compute(body, EpubComputedStyle(fontSizePx = 20f), emptyList(), "")
         val el = body.selectFirst("p.duokan-image-subtitle")!!
         val caption = computer.compute(el, root, matched[el] ?: emptyList(), "")
-        assertEquals(10f, caption.fontSizePx ?: 0f, 0.01f)
-        assertEquals(10f, caption.textIndentPx, 0.01f)
+        // P4-28：CSS px 按 baseTextSizePx/16 缩放（base=20 ⇒ ×1.25）
+        assertEquals(12.5f, caption.fontSizePx ?: 0f, 0.01f)
+        assertEquals(12.5f, caption.textIndentPx, 0.01f)
     }
 
     @Test

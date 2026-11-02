@@ -240,7 +240,7 @@ class EpubStructuredContentTest {
          *
          * 🔴 这条断言是刻意的「升版闸门」：改了段落出参就必须回来改这里，
          * 顺带逼自己确认一次「老缓存要不要失效」。 */
-        assertEquals("#EPUBP16", EpubStructuredContent.HEADER)
+        assertEquals("#EPUBP17", EpubStructuredContent.HEADER)
     }
 
     @Test

@@ -126,7 +126,10 @@ class EpubStyleComputerTest {
             html = "<body><p>x</p></body>",
             css = "body { font-size: 24px }"
         )
-        assertEquals(24f, doc.style("p").fontSizePx ?: 0f, 0.001f)
+        /* P4-28：CSS 绝对 px 折算到排版 px（base=20 ⇒ ×20/16 = 1.25）。
+         * 语义依据：浏览器里作者写 `24px` 指的是「24/16 = 1.5 个正文」，
+         * 读者调大字号时它跟着放大；我们此前当成「24 个排版 px」原样用。 */
+        assertEquals(30f, doc.style("p").fontSizePx ?: 0f, 0.001f)
     }
 
     @Test
@@ -135,7 +138,8 @@ class EpubStyleComputerTest {
             html = "<body><p>x</p></body>",
             css = "body { font-size: 24px } p { font-size: 1.5em }"
         )
-        assertEquals(36f, doc.style("p").fontSizePx ?: 0f, 0.001f)
+        // P4-28：30 × 1.5 = 45（只乘一次，见 inheritFontSize）
+        assertEquals(45f, doc.style("p").fontSizePx ?: 0f, 0.001f)
     }
 
     @Test
@@ -156,13 +160,14 @@ class EpubStyleComputerTest {
             css = "p { margin-top: 12pt; margin-left: 50%; margin-right: 1rem; margin-bottom: 3px }"
         )
         val style = doc.style("p")
-        assertEquals(16f, style.margin.topPx, 0.001f)      // 12pt = 16px
+        // P4-28：绝对长度按 base/16 缩放（12pt = 16px ⇒ 20）
+        assertEquals(20f, style.margin.topPx, 0.001f)
         /* P4-20：百分比**不在这里折**（CSS 里它相对包含块宽度，解析层不知道版心多宽）。
          * 比例原样带出，由 `EpubBox.resolvedFor(width)` 在排版层折成像素。 */
         assertEquals(0f, style.margin.leftPx, 0.001f)
         assertEquals(0.5f, style.marginRatio.left, 0.001f)
         assertEquals(20f, style.margin.rightPx, 0.001f)    // 1rem = base 20px
-        assertEquals(3f, style.margin.bottomPx, 0.001f)
+        assertEquals(3.75f, style.margin.bottomPx, 0.001f) // 3px ⇒ 3.75
     }
 
     @Test

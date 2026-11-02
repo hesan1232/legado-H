@@ -172,6 +172,37 @@ class GuimiDiagnostic {
                 dumpPara(sb, p)
             }
         }
+        /* ---- 落盘往返（B|/K| 行 → decode）：真机排版读的是这一份 ---- */
+        sb.appendLine()
+        sb.appendLine("########## 落盘往返 ##########")
+        listOf(
+            "OEBPS/Text/volume1.xhtml" to "卷1",
+            "OEBPS/Text/illustration.xhtml" to "制作说明"
+        ).forEach { (n, tag) ->
+            val ch = buildPage(n) ?: return@forEach
+            val encoded = EpubStructuredContent.encodeChapter(ch, baseSize)
+            val back = EpubStructuredContent.decode(encoded)
+            sb.appendLine("== $tag : 原 ${ch.paragraphs.size} 段 / 回读 ${back.paragraphs.size} 段")
+            ch.paragraphs.forEachIndexed { i, p ->
+                val q = back.paragraphs.getOrNull(i) ?: return@forEachIndexed
+                fun eq(a: EpubBox?, b: EpubBox?) =
+                    "w=${a?.widthPx}/${b?.widthPx} wPct=${a?.widthPercent}/${b?.widthPercent} " +
+                        "padL=${a?.padding?.leftPx}/${b?.padding?.leftPx} " +
+                        "padR=${a?.padding?.rightPx}/${b?.padding?.rightPx} " +
+                        "bL=${a?.border?.leftWidthPx}/${b?.border?.leftWidthPx} " +
+                        "bR=${a?.border?.rightWidthPx}/${b?.border?.rightWidthPx} " +
+                        "bg=${a?.backgroundColor}/${b?.backgroundColor}"
+                sb.appendLine(" #$i box: " + eq(p.box, q.box))
+                sb.appendLine(" #$i cbox: " + eq(p.containerBox, q.containerBox))
+                if (p.containerFirst != q.containerFirst || p.containerLast != q.containerLast) {
+                    sb.appendLine(
+                        " #$i cFlag 变化: ${p.containerFirst}/${p.containerLast}" +
+                            " -> ${q.containerFirst}/${q.containerLast}"
+                    )
+                }
+            }
+        }
+
         val out = File("build/tmp/guimi_probe.txt")
         out.parentFile?.mkdirs()
         out.writeText(sb.toString())

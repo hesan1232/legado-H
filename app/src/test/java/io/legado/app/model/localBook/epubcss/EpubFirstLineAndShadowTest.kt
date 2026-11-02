@@ -85,7 +85,8 @@ class EpubFirstLineAndShadowTest {
     @Test
     fun firstLine_letterSpacing_recorded() {
         val paras = build("""<p>正文</p>""", """p::first-line{letter-spacing:2px}""")
-        assertEquals(2f, paras.single().firstLineStyle?.letterSpacingPx ?: 0f, 0.001f)
+        // P4-28：px 按 base/16 缩放（base=20 ⇒ ×1.25）
+        assertEquals(2.5f, paras.single().firstLineStyle?.letterSpacingPx ?: 0f, 0.001f)
     }
 
     @Test
@@ -106,8 +107,8 @@ class EpubFirstLineAndShadowTest {
         val paras = build("""<p class="t">标题</p>""", """.t{text-shadow:1px 1px 0 #ffffff}""")
         val shadow = paras.single().textShadow
         assertNotNull(shadow)
-        assertEquals(1f, shadow!!.dxPx, 0.001f)
-        assertEquals(1f, shadow.dyPx, 0.001f)
+        assertEquals(1.25f, shadow!!.dxPx, 0.001f)
+        assertEquals(1.25f, shadow.dyPx, 0.001f)
         assertEquals(0f, shadow.blurPx, 0.001f)
     }
 
@@ -116,8 +117,8 @@ class EpubFirstLineAndShadowTest {
         val paras = build("""<p class="t">标题</p>""", """.t{text-shadow:#000000 0 2px 3px}""")
         val shadow = paras.single().textShadow
         assertNotNull("颜色写在最前也要认", shadow)
-        assertEquals(2f, shadow!!.dyPx, 0.001f)
-        assertEquals(3f, shadow.blurPx, 0.001f)
+        assertEquals(2.5f, shadow!!.dyPx, 0.001f)
+        assertEquals(3.75f, shadow.blurPx, 0.001f)
     }
 
     @Test
@@ -140,7 +141,8 @@ class EpubFirstLineAndShadowTest {
     @Test
     fun letterSpacing_paragraphLevelRecorded() {
         val paras = build("""<p class="wide">拉宽</p>""", """.wide{letter-spacing:3px}""")
-        assertEquals(3f, paras.single().letterSpacingPx, 0.001f)
+        // P4-28：px 按 base/16 缩放（base=20 ⇒ ×1.25）
+        assertEquals(3.75f, paras.single().letterSpacingPx, 0.001f)
         val plain = build("""<p>普通</p>""")
         assertEquals("没写必须是 0（0 与「没写」同义，交给阅读器设置）", 0f, plain.single().letterSpacingPx)
     }
@@ -150,6 +152,6 @@ class EpubFirstLineAndShadowTest {
         val paras = build("""<p class="wide">拉宽</p>""", """.wide{letter-spacing:3px}""")
         val text = EpubStructuredContent.encode(paras, baseSize)
         val back = EpubStructuredContent.decode(text)
-        assertEquals(3f, back!!.paragraphs.single().letterSpacingPx, 0.001f)
+        assertEquals(3.75f, back!!.paragraphs.single().letterSpacingPx, 0.001f)
     }
 }

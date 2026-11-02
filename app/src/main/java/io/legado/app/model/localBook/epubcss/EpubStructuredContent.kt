@@ -103,10 +103,15 @@ class StructuredChapter(
  *   改为**先折成 px**（`EpubStyleComputer.inheritFontSize`）⇒ 同上，必须重解析。
  *   （老缓存里作者名是 1.44em、脚注徽标是 0.5625em，这些错值已经被固化成
  *    sizeScale 落盘了 —— 新代码只会把它当既成事实画出来。）
+ * P4-28 CSS 绝对长度（`px`/`pt`/`thin`…）开始按 `baseTextSizePx / 16` 缩放
+ *   ⇒ `#EPUBP16` → `#EPUBP17`。
+ *   （格式没变，但**所有 px 值都变了**：`.box{padding:3px}` 从 3 变 13、
+ *   `h1.volume-title{width:35px}` 从 35 变 156。老缓存里存的是没缩放的小值，
+ *   读出来只会当既成事实画 —— 真机症状「卷首白条只有发丝宽、字全溢出」不会自愈。）
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP16"
+    const val HEADER = "#EPUBP17"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"

@@ -197,7 +197,15 @@ class EpubStyleComputer(
             sourceRank = -1, specificity = 0, ruleOrder = -1, declarationOrder = -1
         )
         if (parentSize == null || parentSize <= 0f) return inherited
-        return inherited.copy(value = "${parentSize}px")
+        /* 🔴 P4-28：**不能**写回 `"${parentSize}px"` —— `px` 现在要按 `baseTextSizePx / 16`
+         * 缩放，写回再解析会被放缩两次（`body{font-size:24px}` 在 base=20 时
+         * 24 → 30 → 37.5）。`rem` 的系数就是 `baseTextSizePx`，用它等于「原样传递
+         * 已解析的 px」，且天然不参与 px 缩放。 */
+        return if (baseTextSizePx > 0f) {
+            inherited.copy(value = "${parentSize / baseTextSizePx}rem")
+        } else {
+            inherited.copy(value = "${parentSize}px")
+        }
     }
 
     private fun putDeclaration(
@@ -714,18 +722,42 @@ class EpubStyleComputer(
      * 最终所有 `rem` 长度静默变成 0（`margin`/`padding`/`font-size` 全中）。这是移植时
      * 被单测抓出来的原版 bug，不是我们引入的。
      */
+    /**
+     * CSS 绝对长度（`px`/`pt`/`thin`…）折算到本引擎排版用的 px 的比例。
+     *
+     * ## 为什么必须缩放
+     *
+     * CSS 的 `px` 是**绝对**单位，而它的锚点是浏览器默认的 16px 正文 ——
+     * 读者调大字号时，浏览器里 `font-size` 变的是根字号，`width:35px` 跟着一起变大。
+     * 我们的读者字号同理（[baseTextSizePx] 是当前 1em 的排版 px），
+     * 但此前 `px` 被原样当成排版 px 用，于是：
+     *
+     * - 《诡秘之主》卷首 `h1.volume-title{font-size:1.3em; width:35px}` ——
+     *   作者的意图是「35/20.8 ≈ 1.7 个字宽」，我们排出来只有 35px 内容宽，
+     *   连半个字都放不下 ⇒ 真机上是「一条细白条 + 字全部溢到盒外」；
+     * - `.box{border:2px}` 在 1320px 宽的屏上只有 2 个像素，等于一根发丝；
+     *   `.box-note{padding:1.5px 10px}` 的 10px 也同样看不见。
+     *
+     * 除以 16 而不是除以「读者默认字号」，是为了让 `1px` 恒等于 `1/16 em`
+     * —— 与作者写书时的坐标系一致（他写 `font-size:14px` 指的是 14/16 em）。
+     * 传进来的 [baseTextSizePx] 本身已经是「当前 1em 的排版 px」，所以这个比例
+     * 天然随读者字号变化，不需要额外的开关。
+     */
+    private val cssPxScale: Float
+        get() = EpubCss.cssPxScale(baseTextSizePx)
+
     private fun String?.toLengthPx(fontSizePx: Float, relativeTo: Float): Float? {
         val clean = this?.trim()?.lowercase(Locale.ROOT) ?: return null
         return when {
-            clean.endsWith("px") -> clean.dropLast(2).toFloatOrNull()
+            clean.endsWith("px") -> clean.dropLast(2).toFloatOrNull()?.let { it * cssPxScale }
             clean.endsWith("rem") -> clean.dropLast(3).toFloatOrNull()?.let { it * baseTextSizePx }
             clean.endsWith("em") -> clean.dropLast(2).toFloatOrNull()?.let { it * fontSizePx }
-            clean.endsWith("pt") -> clean.dropLast(2).toFloatOrNull()?.let { it * 4f / 3f }
+            clean.endsWith("pt") -> clean.dropLast(2).toFloatOrNull()?.let { it * 4f / 3f * cssPxScale }
             clean.endsWith("%") -> clean.dropLast(1).toFloatOrNull()?.let { relativeTo * it / 100f }
-            clean == "thin" -> 1f
-            clean == "medium" -> 2f
-            clean == "thick" -> 4f
-            else -> clean.toFloatOrNull()
+            clean == "thin" -> 1f * cssPxScale
+            clean == "medium" -> 2f * cssPxScale
+            clean == "thick" -> 4f * cssPxScale
+            else -> clean.toFloatOrNull()?.let { it * cssPxScale }
         }
     }
 

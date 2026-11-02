@@ -1662,8 +1662,12 @@ class TextChapterLayout(
         val padLeftPx = box?.padding?.leftPx ?: 0f
         val padRightPx = box?.padding?.rightPx ?: 0f
         val availOuter = visibleWidth - marginLeftPx - marginRightPx
-        val innerInset = borderLeftPx + borderRightPx + padLeftPx + padRightPx +
-            extraInsetLeftPx + extraInsetRightPx
+        /* 🔴 `extraInset*` **不进** `innerInset`。
+         * 它是「容器盒子接管绘制之后，段落自己那点 padding 仍要吃掉行宽」的量：
+         * 属于盒子**内部**，不撑大盒子。此前把它并进 `innerInset`，又在下面
+         * `lineWidth` 里减了一次 ⇒ 有 `div.box > p.box-note{padding:0 10px}` 这种结构的书
+         * （《诡秘之主》制作说明页三段都中）行宽被扣了两遍 20px。 */
+        val innerInset = borderLeftPx + borderRightPx + padLeftPx + padRightPx
         val wantedContent = when {
             boxWidthPercent > 0f -> (availOuter - innerInset) * boxWidthPercent.coerceIn(0.05f, 1f)
             boxWidthPx > 0f -> boxWidthPx
@@ -2624,16 +2628,23 @@ class TextChapterLayout(
             bookColor = para.color,
             // P4-8：书籍行距（em）与盒子背景的段距延伸。
             bookLineHeight = para.lineHeightEm,
+            /* 🔴 P4-28：容器盒子覆盖的段落，它的 margin 在容器**里面**
+             * （`div.box > p.box-note` 的段距就是容器内的一块空白），背景必须涂过去；
+             * 只有「盒子就属于这一段自己」时 margin 才在盒子外面、不该涂。
+             * 此前一律扣掉 margin，真机表现是制作说明页「注」与「视频」之间横着
+             * 一道白缝 —— 容器被切成两块。 */
             boxExtendTopPx = boxExtendPx(
                 spaceEm = para.spaceBeforeEm,
                 textHeight = textHeight,
-                marginPx = boxForExtend?.margin?.topPx ?: 0f,
+                marginPx = if (para.containerBox != null) 0f
+                else (boxForExtend?.margin?.topPx ?: 0f),
                 fontPx = paint.textSize
             ),
             boxExtendBottomPx = boxExtendPx(
                 spaceEm = para.spaceAfterEm,
                 textHeight = textHeight,
-                marginPx = boxForExtend?.margin?.bottomPx ?: 0f,
+                marginPx = if (para.containerBox != null) 0f
+                else (boxForExtend?.margin?.bottomPx ?: 0f),
                 fontPx = paint.textSize
             ),
             // P4-9：容器接管绘制后，段落自己的 padding 仍要吃掉行宽
@@ -2716,17 +2727,38 @@ class TextChapterLayout(
                 right = absStartX + visibleWidth - box.margin.rightPx,
                 firstLine = para.containerFirst,
                 lastLine = para.containerLast,
+                // P4-28：HR 的段距在容器**内部**，背景要涂满（同正文段，见 setTypeStyledText）
                 extendTop = boxExtendPx(
-                    para.spaceBeforeEm, textHeight, box.margin.topPx, contentPaint.textSize
+                    para.spaceBeforeEm, textHeight, 0f, contentPaint.textSize
                 ),
                 extendBottom = boxExtendPx(
-                    para.spaceAfterEm, textHeight, box.margin.bottomPx, contentPaint.textSize
+                    para.spaceAfterEm, textHeight, 0f, contentPaint.textSize
                 )
             )
         } else {
             start = absStartX.toFloat()
             end = start + visibleWidth.toFloat()
         }
+        /* P4-28：分隔线自己的样子（`hr.box-line{border-bottom:1px dotted #ff0000}`）
+         * 由 `<hr>` **自己的**盒子给出，不是「3px 文字色实线」。
+         *
+         * 旧实现固定画 `drawRect(start, 0, end, 3f, textPaint)` —— 真机上制作说明页
+         * 那条本该是 1px 虚线的分隔线，被画成一根 3px 的近黑实线，
+         * 而且颜色跟着正文文字色走（夜间反色后还会变白）。
+         *
+         * 🔴 P4-29：**四条边都要看，不能只认 `border-top`**。书里两种写法都有：
+         * `border-width:1px 0 0 0`（上边）和 `border-width:0 0 1px 0`（下边，
+         * 《诡秘之主》`.book-line` 就是它）。只认上边 ⇒ 下边那条线退回
+         * 「3px 文字色」，等于没修。 */
+        val ruleBox = para.box
+        val ruleSide = sequenceOf(
+            ruleBox?.border?.top, ruleBox?.border?.bottom,
+            ruleBox?.border?.left, ruleBox?.border?.right
+        ).filterNotNull().firstOrNull { it.widthPx > 0f }
+        val ruleWidth = ruleSide?.widthPx?.takeIf { it > 0f }
+            ?: ruleBox?.border?.widthPx?.takeIf { it > 0f }
+            ?: 3f
+        val ruleColor = ruleSide?.color ?: ruleBox?.border?.color
         textLine.text = HR_PLACE_CHAR
         textLine.addColumn(
             TextHtmlColumn(
@@ -2735,7 +2767,9 @@ class TextChapterLayout(
                 charData = HR_PLACE_STR,
                 mTextSize = contentPaint.textSize,
                 mTextColor = contentPaint.color,
-                linkUrl = null
+                linkUrl = null,
+                hrWidthPx = ruleWidth,
+                hrColor = ruleColor
             )
         )
         calcTextLinePosition(textPages, textLine, stringBuilder.length)
@@ -2778,7 +2812,7 @@ class TextChapterLayout(
         /* 可用区间：容器盒子（`div.intro-box` 卡片）与其它段同一个口径 ——
          * 否则表格会画到卡片边框外面，看着像「表格不归容器管」。 */
         val box = para.containerBox
-        val start = if (box != null) {
+        val baseStart = if (box != null) {
             absStartX + box.margin.leftPx + box.padding.leftPx + box.border.leftWidthPx
         } else {
             absStartX.toFloat()
@@ -2788,13 +2822,24 @@ class TextChapterLayout(
                 (box.margin.rightPx + box.padding.rightPx + box.border.rightWidthPx)
         } else {
             absStartX + visibleWidth.toFloat()
-        } - start).coerceAtLeast(contentPaint.textSize * 2f)
+        } - baseStart).coerceAtLeast(contentPaint.textSize * 2f)
         val totalWidth = cells.sumOf { (it.widthPx + it.padEndPx).toDouble() }.toFloat()
         val scale = if (totalWidth > availWidth && totalWidth > 0f) {
             availWidth / totalWidth
         } else {
             1f
         }
+        /* P4-29：`table{margin:… auto}` 的表按 CSS 是 shrink-to-fit 后**水平居中**。
+         * 表格总宽 = 各列宽之和（不含被 `scale` 缩掉的部分），居中量按版心现算。
+         * 解析层把「居中」这个意图记在 `para.align` 上（见 `walkTable`）——
+         * 解析期没有版心宽，算不出 px。 */
+        val rowWidth = totalWidth * scale
+        val rowOffset = if (para.align == EpubParaAlign.CENTER) {
+            ((availWidth - rowWidth) / 2f).coerceAtLeast(0f)
+        } else {
+            0f
+        }
+        val start = baseStart + rowOffset
         val rowScale = cells.maxOf { it.sizeScale }.coerceIn(0.5f, 4f)
         val textHeight = contentPaintTextHeight * rowScale
         val lineBox = if (para.lineHeightEm > 0.01f) {
