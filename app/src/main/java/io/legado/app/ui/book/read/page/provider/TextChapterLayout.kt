@@ -351,16 +351,30 @@ class TextChapterLayout(
     private fun dropDuplicatedTitle(
         paragraphs: List<EpubParagraph>,
         displayTitle: String
-    ): List<EpubParagraph> {
-        if (paragraphs.isEmpty()) return paragraphs
+    ): List<EpubParagraph> = dropDuplicatedTitleWithIndex(paragraphs, displayTitle).first
+
+    /**
+     * [dropDuplicatedTitle] 的带下标版本（P4-30）。
+     *
+     * @return `first` = 删后的段落；`second` = 被删段落的下标（-1 = 没删）。
+     *   需要这个下标来平移 [StructuredChapter.backgrounds] 的区间起点 ——
+     *   删一段之后，后面所有区间的起始段号都要前移一位。
+     */
+    private fun dropDuplicatedTitleWithIndex(
+        paragraphs: List<EpubParagraph>,
+        displayTitle: String
+    ): Pair<List<EpubParagraph>, Int> {
+        if (paragraphs.isEmpty()) return paragraphs to -1
         val index = paragraphs.indexOfFirst {
             it.type != EpubParaType.IMAGE && it.type != EpubParaType.HR
         }
-        if (index < 0) return paragraphs
+        if (index < 0) return paragraphs to -1
         val first = paragraphs[index]
-        if (first.type != EpubParaType.HEADING && first.type != EpubParaType.BODY) return paragraphs
-        if (!isSameTitle(first.text, displayTitle)) return paragraphs
-        return ArrayList(paragraphs).apply { removeAt(index) }
+        if (first.type != EpubParaType.HEADING && first.type != EpubParaType.BODY) {
+            return paragraphs to -1
+        }
+        if (!isSameTitle(first.text, displayTitle)) return paragraphs to -1
+        return ArrayList(paragraphs).apply { removeAt(index) } to index
     }
 
     /** 去空白后比较，并允许其一是一方的「前缀 + 纯标点后缀」 */
@@ -428,11 +442,37 @@ class TextChapterLayout(
             bookOwnsTitle -> structuredParagraphs
             /* 🔴 删标题只能删段落，**不能把章节级页面背景一起丢了** ——
              * 背景来自 `<body>`，与标题无关。 */
-            else -> StructuredChapter(
-                dropDuplicatedTitle(structuredParagraphs, displayTitle),
-                structuredParagraphs.pageBackground
-            )
+            else -> {
+                val (dropped, removedAt) =
+                    dropDuplicatedTitleWithIndex(structuredParagraphs, displayTitle)
+                StructuredChapter(
+                    dropped,
+                    structuredParagraphs.pageBackground,
+                    /* P4-30：删掉一段 ⇒ 它**之后**的区间起点前移一位。
+                     * 恰好落在被删位置上的区间（该文件只有这一段）不前移：
+                     * 那个位置现在站的是原来的下一段。 */
+                    if (removedAt < 0) {
+                        structuredParagraphs.backgrounds
+                    } else {
+                        structuredParagraphs.backgrounds.map { seg ->
+                            if (seg.startParagraph > removedAt) {
+                                seg.copy(startParagraph = seg.startParagraph - 1)
+                            } else {
+                                seg
+                            }
+                        }
+                    }
+                )
+            }
         }
+        /* P4-30：一章多文件时每个文件各自的背景（《诡秘之主》「制作说明」章的
+         * `introduction.xhtml` 土黄底就靠这个，否则被前一文件的 `.box-bg` 白底盖掉）。
+         *
+         * 🔴 必须取 `effectiveParagraphs` 而不是 `structuredParagraphs` ——
+         * 上面的 `when` 可能已经删掉一个重复标题段，区间起点全都被平移过；
+         * 拿原始列表会让每个区间都错开一位。
+         */
+        textChapter.chapterBackgrounds = effectiveParagraphs?.backgrounds.orEmpty()
 
         /* P4-2：`!bookOwnsTitle` —— 书里自带标题时不再画阅读器标题。
          * 卷标题（`isVolume`）与空章节（`contents.isEmpty()`）书里没有正文，
@@ -2030,6 +2070,12 @@ class TextChapterLayout(
                 ?.background?.imageHref
                 ?.takeIf { it.isNotBlank() }
                 ?.let { yield(it) }
+            /* P4-30：分区间的背景图也要预热 —— 翻到第二个文件那几页时
+             * 才去解压底图，用户就会先看到一页占位图。 */
+            yieldAll(
+                chapter.backgrounds.asSequence()
+                    .mapNotNull { it.background.background.imageHref?.takeIf { h -> h.isNotBlank() } }
+            )
             yieldAll(
                 paragraphs.asSequence()
                     .mapNotNull { it.box?.background?.imageHref?.takeIf { h -> h.isNotBlank() } }

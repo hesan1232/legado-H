@@ -37,7 +37,6 @@ data class EpubPageBackground(
     /** `background-image` 及 repeat/size/position */
     val background: EpubBackground = EpubBackground.None
 ) {
-
     val hasImage: Boolean get() = !background.imageHref.isNullOrEmpty()
 
     /** 有没有可见效果（没有就整层不画，省掉每页一次 drawRect） */
@@ -83,6 +82,63 @@ data class EpubPageBackground(
             }
             val result = EpubPageBackground(color = color, background = bg)
             return if (result.isVisible) result else null
+        }
+    }
+}
+
+/**
+ * P4-30：一章内的**一段**页面背景，从第 [startParagraph] 段（0-based）开始生效，
+ * 直到下一个区间的起点为止。
+ *
+ * 出现的场景：一章由多个 xhtml 拼成（目录只标了部分文件，中间那些被并进来），
+ * 各文件 `<body>` 的背景不同 —— 《诡秘之主》「制作说明」章就是
+ * `illustration.xhtml`（`.box-bg` 白底）+ `introduction.xhtml`（`bgcolor` 土黄底）。
+ *
+ * 🔴 为什么不是「每段记背景」：`<body>` 背景在一章里只随**文件**变化，
+ * 几百个段落各存一份既浪费落盘空间，也让「同页不切换」的语义无处表达。
+ */
+data class EpubChapterBackground(
+    /** 本区间的起始段落下标（0-based） */
+    val startParagraph: Int,
+    val background: EpubPageBackground
+) {
+    companion object {
+        /**
+         * 按「页首段号」选这一页该用的背景（P4-30）。
+         *
+         * @param paragraphNum 页首行的段号，**1-based**（`TextLine.paragraphNum` 的口径）；
+         *   0 或负数（章节标题行 / 空页）时退回 [fallback]。
+         * @param fallback 章节默认背景（= 第一个文件的背景），区间表为空时就是它。
+         *
+         * 取「最后一个起点不超过该段号」的区间 —— 区间按起点升序排列，
+         * 所以顺序扫描即可，遇到第一个越界的就停。
+         *
+         * 🔴 在**页**这一级选而不是在段落级：同页内不换背景。浏览器里这些文件
+         * 本来就是各自独立的页，跨文件的分界必然发生在页边界上（排版层遇到新文件
+         * 不会从半页接着排 —— 这一点由段号单调保证，不依赖排版细节）。
+         */
+        fun pick(
+            backgrounds: List<EpubChapterBackground>,
+            fallback: EpubPageBackground?,
+            paragraphNum: Int
+        ): EpubPageBackground? {
+            /* 没有区间表 = 整章一个版面，`fallback` 就是全部答案（绝大多数正文章）。 */
+            if (backgrounds.isEmpty()) return fallback
+            if (paragraphNum <= 0) return fallback
+            /* 🔴 一个区间都没命中时返回 **null**，不是 fallback：
+             * 第一个文件可能压根没有背景（`<body>` 干净），第二个才有 ——
+             * 此时 `fallback` 存的是「第一个**有**背景的文件」的背景（非空），
+             * 拿它兜底会把第二个文件的土黄涂到第一个文件的页上。
+             * 段号落在第一个区间之前 = 第一页确实没有背景。 */
+            var picked: EpubPageBackground? = null
+            for (seg in backgrounds) {
+                if (seg.startParagraph + 1 <= paragraphNum) {
+                    picked = seg.background
+                } else {
+                    break
+                }
+            }
+            return picked
         }
     }
 }

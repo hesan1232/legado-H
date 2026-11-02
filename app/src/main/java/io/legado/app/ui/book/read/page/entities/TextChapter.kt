@@ -44,6 +44,34 @@ data class TextChapter(
      */
     var pageBackground: io.legado.app.model.localBook.epubcss.EpubPageBackground? = null
 
+    /**
+     * 一章多文件时**每个文件各自的**页面背景（P4-30），按起始段落下标升序。
+     *
+     * 只留 [pageBackground] 一个值时，《诡秘之主》「制作说明」章
+     * （`illustration.xhtml` 白底 + `introduction.xhtml` 土黄底）会被白底占住，
+     * 简介页的 `bgcolor` 永远画不出来 —— 用户看到的是「整页纯白」。
+     *
+     * 绘制时按**当前页首段的段号**选（见 `ContentTextView.drawPageBackground`），页内不切换。
+     * 空列表 = 没有分区间的背景，退回 [pageBackground]。
+     */
+    var chapterBackgrounds: List<io.legado.app.model.localBook.epubcss.EpubChapterBackground> =
+        emptyList()
+
+    /**
+     * 某一页该用哪个页面背景（P4-30）。
+     *
+     * 按**页首行的段号**在 [chapterBackgrounds] 里找最后一个起点不超过它的区间 ——
+     * 与浏览器一致：不同 xhtml 是不同页，页内不换背景。
+     *
+     * 页首行段号为 0（章节标题行 / 空页）或区间表为空时退回 [pageBackground]。
+     */
+    fun pageBackgroundOf(page: TextPage): io.legado.app.model.localBook.epubcss.EpubPageBackground? {
+        val paragraphNum = page.lines.firstOrNull { it.paragraphNum > 0 }?.paragraphNum ?: 0
+        return io.legado.app.model.localBook.epubcss.EpubChapterBackground.pick(
+            chapterBackgrounds, pageBackground, paragraphNum
+        )
+    }
+
     private var layout: TextChapterLayout? = null
 
     val layoutChannel get() = layout!!.channel

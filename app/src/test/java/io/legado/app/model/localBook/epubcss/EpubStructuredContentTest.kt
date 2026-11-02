@@ -238,9 +238,13 @@ class EpubStructuredContentTest {
          *   老缓存里《龙族》序幕 logo 那张图存的是 0；
          * 不会被新代码反推出来 ⇒ `#EPUBP15` → `#EPUBP16`。
          *
+         * P4-30 新增 `PG2|` 行（一章内按段落区间的页面背景）⇒ `#EPUBP17` → `#EPUBP18`。
+         * 不升版的后果：老缓存里只有第一个文件的背景，《诡秘之主》「制作说明」章中
+         * `introduction.xhtml` 的 `bgcolor` 土黄永远不会出现，而 decode 会成功 ⇒ 永不重算。
+         *
          * 🔴 这条断言是刻意的「升版闸门」：改了段落出参就必须回来改这里，
          * 顺带逼自己确认一次「老缓存要不要失效」。 */
-        assertEquals("#EPUBP17", EpubStructuredContent.HEADER)
+        assertEquals("#EPUBP18", EpubStructuredContent.HEADER)
     }
 
     @Test

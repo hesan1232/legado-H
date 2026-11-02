@@ -12,6 +12,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.localBook.epubcss.EpubConservation
+import io.legado.app.model.localBook.epubcss.EpubChapterBackground
 import io.legado.app.model.localBook.epubcss.EpubCss
 import io.legado.app.model.localBook.epubcss.EpubFootnote
 import io.legado.app.model.localBook.epubcss.EpubGalleryParser
@@ -388,10 +389,20 @@ class EpubFile(var book: Book) {
         val includeNextChapterResource = !endFragmentId.isNullOrBlank()
 
         val result = ArrayList<EpubParagraph>()
-        /* 章节级页面背景取**第一个 resource** 的 `<body>` 计算样式。
-         * 一章跨多个 xhtml 时（长章被切分），只有首个文件的 `<body>` 代表「这一章的
-         * 版面」；后面的文件背景各不相同，取哪一个都会让翻页时背景乱跳。 */
+        /* 章节级页面背景取**第一个 resource** 的 `<body>` 计算样式，作为「默认背景」。
+         *
+         * P4-30：但这个默认值**不能代表整章**。目录项只标了部分文件时，中间那些
+         * 不在目录里的文件会被并进前一章，各自带着完全不同的 `<body>` 背景 ——
+         * 《诡秘之主》「制作说明」章 = `illustration.xhtml`（`.box-bg` 白底）+
+         * `introduction.xhtml`（`bgcolor="#CC9966"` 土黄底，「蒸汽与机械的浪潮中」）。
+         * 只留第一个 ⇒ 白底占位 ⇒ 简介页土黄丢失，真机整页纯白。
+         *
+         * 所以额外把「每个文件的起始段落下标 + 它自己的背景」记进 [backgrounds]，
+         * 绘制时按当前页首段的段号取。 */
         var pageBackground: EpubPageBackground? = null
+        val backgrounds = ArrayList<EpubChapterBackground>()
+        /** 上一个文件的背景，用于判断「背景真的变了」才分页（P4-30） */
+        var lastBackground: EpubPageBackground? = null
         var findChapterFirstSource = false
         var stop = false
         for (res in contents) {
@@ -445,13 +456,31 @@ class EpubFile(var book: Book) {
             )
             if (flatHtml != null) verifyConservation(chapter, flatHtml, paragraphs.paragraphs, res.href)
             if (pageBackground == null) pageBackground = paragraphs.pageBackground
+            /* P4-30：背景**变了**才记区间并强制分页。
+             * - 变了（`.box-bg` 白底 → `bgcolor` 土黄）= 两个不同的版面。EPUB 里它们是
+             *   两个独立文档，源生阅读器一定另起一页；不在这里断开，土黄会从**半页**
+             *   开始 —— 上半页白底、下半页土黄，比没有背景更难看。
+             * - 没变（长章被切分成多个文件）= 同一版面续排，**不能**分页，
+             *   否则凭空多出几页空白。
+             * 区间起点取加入之前的 `result.size`，就是这个文件的首段下标。 */
+            val fileBg = paragraphs.pageBackground
+            val bgChanged = fileBg != null && fileBg != lastBackground
+            if (bgChanged) backgrounds += EpubChapterBackground(result.size, fileBg!!)
+            lastBackground = fileBg
+            val startIndex = result.size
             result += paragraphs.paragraphs
+            if (bgChanged && startIndex > 0 && startIndex < result.size) {
+                val first = result[startIndex]
+                result[startIndex] = first.copy(
+                    pageBreak = first.pageBreak or EpubParagraph.BREAK_BEFORE
+                )
+            }
         }
         hintVerticalWritingOnce()
         /* 🔴 不能 `ifEmpty { null }`：空章 + 有底图是合法章节（道诡异仙「第壹卷」整页
          * 就一张底图，正文是 `display:none` 的隐藏标题）。返回 null 会让上层降级走
          * 压平路径 —— 背景丢了，还会插一行阅读器标题压在底图上。 */
-        return StructuredChapter(result, pageBackground)
+        return StructuredChapter(result, pageBackground, backgrounds)
     }
 
     /**

@@ -191,7 +191,11 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
      * 页面背景（见那里的注释），所以正常路径下这里能拿到真图。
      */
     private fun drawPageBackground(canvas: Canvas) {
-        val bg = textPage.textChapter.pageBackground ?: return
+        /* P4-30：按当前页首段的段号取 —— 一章跨多个 xhtml 时各文件背景不同，
+         * 只认第一个会把后面的页涂成前一页的底色
+         * （《诡秘之主》「制作说明」章里 `introduction.xhtml` 的 `bgcolor` 土黄
+         * 就被 `illustration.xhtml` 的 `.box-bg` 白底盖掉，整页纯白）。 */
+        val bg = textPage.textChapter.pageBackgroundOf(textPage) ?: return
         if (!bg.isVisible) return
         val w = width.toFloat()
         val h = height.toFloat()

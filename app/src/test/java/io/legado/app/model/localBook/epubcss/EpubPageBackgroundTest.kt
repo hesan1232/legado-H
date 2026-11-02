@@ -121,6 +121,36 @@ class EpubPageBackgroundTest {
         assertNull(result.pageBackground)
     }
 
+    @Test
+    fun `body 的 bgcolor 属性兜底成页面底色`() {
+        /* 🔴 P4-8：`<body bgcolor="#CC9966">` 是 HTML **表现属性**，不进 CSS 计算样式。
+         * 只读 style 会整个漏掉 —— 《诡秘之主》简介页（`introduction.xhtml`，
+         * 也就是「蒸汽与机械的浪潮中」那一页）的唯一背景就是这个属性，
+         * 漏了之后整页纯白，连同页的 `intro-pic.jpg` 都像贴在白纸上。
+         *
+         * 🔴 这里必须用 [Jsoup.parse] 而不是 `parseBodyFragment`：后者在 body 上下文里
+         * 解析，遇到 `<body>` 开始标签会**丢掉属性**（属性只保留在真正的 body 元素上），
+         * 于是测试永远绿/永远红都与真实路径无关。真实路径见 `EpubFile.getBody`，
+         * 用的正是 `Jsoup.parse(...).body()`。 */
+        val result = buildDocument(
+            """<html><body bgcolor="#CC9966"><p class="intro-txt">蒸汽与机械的浪潮中</p></body></html>"""
+        )
+        val bg = result.pageBackground
+        assertNotNull("bgcolor 属性必须被当成页面底色", bg)
+        assertEquals(0xFFCC9966.toInt(), bg!!.color)
+    }
+
+    @Test
+    fun `CSS 底色优先于 bgcolor 属性`() {
+        /* 属性只作兜底：两处都写时以 CSS 为准（作者改样式表时属性往往是忘了删的残渣） */
+        val result = buildDocument(
+            """
+            <html><body bgcolor="#CC9966"><style>body{background-color:#112233}</style><p>正文</p></body></html>
+            """.trimIndent()
+        )
+        assertEquals(0xFF112233.toInt(), result.pageBackground!!.color)
+    }
+
     /* ---------------- ② 容器盒子 ---------------- */
 
     @Test
@@ -312,6 +342,79 @@ class EpubPageBackgroundTest {
 
     /* ---------------- 工具 ---------------- */
 
+    @Test
+    fun `一章多文件的背景能落盘往返`() {
+        /* P4-30：《诡秘之主》「制作说明」章 = illustration.xhtml（`.box-bg` 白底）+
+         * introduction.xhtml（`bgcolor="#CC9966"` 土黄底）。两段背景都要能落盘，
+         * 否则缓存一命中就只剩第一个 ⇒ 简介页回到纯白。 */
+        val chapter = StructuredChapter(
+            listOf(
+                EpubParagraph(EpubParaType.BODY, "制作说明"),
+                EpubParagraph(EpubParaType.BODY, "蒸汽与机械的浪潮中")
+            ),
+            pageBackground = EpubPageBackground(color = 0xFFFFFFFF.toInt()),
+            backgrounds = listOf(
+                EpubChapterBackground(0, EpubPageBackground(color = 0xFFFFFFFF.toInt())),
+                EpubChapterBackground(1, EpubPageBackground(color = 0xFFCC9966.toInt()))
+            )
+        )
+        val raw = EpubStructuredContent.encodeChapter(chapter, 20f)
+        assertTrue("分区间背景要有自己的行", raw.contains("\nPG2|1|"))
+        val back = EpubStructuredContent.decode(raw)
+        assertEquals(2, back.size)
+        assertEquals(2, back.backgrounds.size)
+        assertEquals(0, back.backgrounds[0].startParagraph)
+        assertEquals(0xFFFFFFFF.toInt(), back.backgrounds[0].background.color)
+        assertEquals(1, back.backgrounds[1].startParagraph)
+        assertEquals(
+            "简介页的土黄必须原样回来",
+            0xFFCC9966.toInt(), back.backgrounds[1].background.color
+        )
+    }
+
+    @Test
+    fun `没有分区间背景的章回退成单个背景`() {
+        /* 绝大多数正文章只有一个背景 —— `PG2|` 一行都不该写，解回来 backgrounds 为空，
+         * 绘制层退回 `pageBackground`。 */
+        val chapter = StructuredChapter(
+            listOf(EpubParagraph(EpubParaType.BODY, "正文")),
+            pageBackground = EpubPageBackground(color = 0xFF030706.toInt())
+        )
+        val raw = EpubStructuredContent.encodeChapter(chapter, 20f)
+        assertFalse(raw.contains("\nPG2|"))
+        val back = EpubStructuredContent.decode(raw)
+        assertTrue(back.backgrounds.isEmpty())
+        assertEquals(0xFF030706.toInt(), back.pageBackground!!.color)
+    }
+
+    @Test
+    fun `按页首段号选中对应的分区间背景`() {
+        /* P4-30 的绘制判据。章 = 白底（0~1 段）+ 土黄底（从第 2 段起，0-based 起点 1）。 */
+        val white = EpubPageBackground(color = 0xFFFFFFFF.toInt())
+        val tan = EpubPageBackground(color = 0xFFCC9966.toInt())
+        val segs = listOf(EpubChapterBackground(0, white), EpubChapterBackground(1, tan))
+        // 页首段号 1-based：第 1 段 → 白，第 2 段起 → 土黄
+        assertEquals(white, EpubChapterBackground.pick(segs, white, 1))
+        assertEquals(tan, EpubChapterBackground.pick(segs, white, 2))
+        assertEquals(tan, EpubChapterBackground.pick(segs, white, 7))
+        // 段号 0（章标题行 / 空页）退回默认背景，不能因为「0 < 起点」就画出空背景
+        assertEquals(white, EpubChapterBackground.pick(segs, white, 0))
+        // 没有区间表就是单背景
+        assertEquals(white, EpubChapterBackground.pick(emptyList(), white, 9))
+        assertNull(EpubChapterBackground.pick(emptyList(), null, 9))
+    }
+
+    @Test
+    fun `第一个文件没有背景时不能借用后面文件的背景`() {
+        /* 章 = A（`<body>` 干净，无背景）+ B（土黄，从第 4 段起）。
+         * `fallback`（= 第一个**有**背景的文件）此时是土黄，前缀页不能拿它兜底，
+         * 否则 A 那几页会被涂成土黄。 */
+        val tan = EpubPageBackground(color = 0xFFCC9966.toInt())
+        val segs = listOf(EpubChapterBackground(3, tan))
+        assertNull("区间起点之前的页没有任何页面背景", EpubChapterBackground.pick(segs, tan, 1))
+        assertEquals(tan, EpubChapterBackground.pick(segs, tan, 4))
+    }
+
     private fun build(
         html: String,
         fontFaces: Map<String, String> = emptyMap(),
@@ -326,6 +429,26 @@ class EpubPageBackgroundTest {
         )
         val paragraphs = builder.build(
             Jsoup.parseBodyFragment(html).body(),
+            EpubStyleComputer(20f, 0xFF000000.toInt(), { _, _ -> "" }),
+            ""
+        )
+        return StructuredChapter(paragraphs, builder.pageBackground)
+    }
+
+    /**
+     * 与 [build] 相同，但走**完整文档**解析 —— 给需要读 `<body>` **属性**的用例用。
+     *
+     * `parseBodyFragment` 在 body 上下文里解析片段，`<body …>` 开始标签的属性和
+     * 已有 body 合并的行为不保证，实测直接丢；真实路径（`EpubFile.getBody`）是
+     * `Jsoup.parse(全文).body()`，属性完整。测试必须复刻真实形态，否则测的不是同一条路。
+     */
+    private fun buildDocument(html: String): StructuredChapter {
+        val builder = EpubParagraphBuilder(
+            baseTextSizePx = 20f,
+            fontLoader = { "/cache/${it.substringAfterLast('/')}" }
+        )
+        val paragraphs = builder.build(
+            Jsoup.parse(html).body(),
             EpubStyleComputer(20f, 0xFF000000.toInt(), { _, _ -> "" }),
             ""
         )

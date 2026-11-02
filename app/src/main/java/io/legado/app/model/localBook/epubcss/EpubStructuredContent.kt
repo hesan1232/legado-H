@@ -26,7 +26,21 @@ import java.net.URLEncoder
  */
 class StructuredChapter(
     val paragraphs: List<EpubParagraph>,
-    val pageBackground: EpubPageBackground? = null
+    val pageBackground: EpubPageBackground? = null,
+    /**
+     * P4-30：一章跨多个 xhtml 时**每个文件各自的**页面背景。
+     *
+     * 原先只留第一个文件的 `<body>` 背景（[pageBackground]），理由是「后面的文件背景
+     * 各不相同，取哪一个都会让翻页时背景乱跳」。但真实书里最常见的情况恰恰相反：
+     * 目录项只标了部分文件，中间那些**不在目录里**的文件被并进前一章 ——
+     * 《诡秘之主》的「制作说明」（`illustration.xhtml`，`body.box-bg` 白底）后面紧跟着
+     * `introduction.xhtml`（`<body bgcolor="#CC9966">` 土黄底，「蒸汽与机械的浪潮中」），
+     * 两页并成一章 ⇒ 白底先占位 ⇒ 简介页的土黄被整个丢掉，用户看到的是纯白。
+     *
+     * 所以按「段落区间」分段记：每个文件一个起点（0-based 段落下标）+ 它自己的背景。
+     * 绘制时按**当前页首段的段号**选，页内不切换（浏览器里它们本来就是两页）。
+     */
+    val backgrounds: List<EpubChapterBackground> = emptyList()
 ) : List<EpubParagraph> by paragraphs {
 
     override fun equals(other: Any?): Boolean = paragraphs == other
@@ -108,10 +122,14 @@ class StructuredChapter(
  *   （格式没变，但**所有 px 值都变了**：`.box{padding:3px}` 从 3 变 13、
  *   `h1.volume-title{width:35px}` 从 35 变 156。老缓存里存的是没缩放的小值，
  *   读出来只会当既成事实画 —— 真机症状「卷首白条只有发丝宽、字全溢出」不会自愈。）
+ * P4-30 新增可选的 `PG2|` 行（一章内按段落区间分的页面背景，可多行）
+ *   ⇒ `#EPUBP17` → `#EPUBP18`。
+ *   （不升版 = 老缓存只有第一段起的那一个背景，《诡秘之主》「制作说明」章里
+ *    `introduction.xhtml` 的 `bgcolor` 土黄永远不会出现，且 decode 成功不会重算。）
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP17"
+    const val HEADER = "#EPUBP18"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -187,6 +205,19 @@ object EpubStructuredContent {
      */
     private const val KIND_PAGE_BG = "PGB"
 
+    /**
+     * 分区间页面背景（P4-30），**一章可多行**，紧跟 `PGB|` 之后、第一个 `P|` 之前。
+     *
+     * 字段：`PG2|startParagraph|color|img|repeat|sizeType|sizeW|sizeH|posX|posY`
+     * （与 `PGB|` 只差第 2 格的起始段落下标。）
+     *
+     * 🔴 为什么另起一个行名而**不改** `PGB|`：`PGB|` 是解码时的**固定第 3 行**，
+     * 一旦允许它出现多行，这个「固定位置」假设就破了，得改成扫头部；
+     * 更重要的是老缓存里 `PGB|` 只有 8 格，新代码无法把它和 9 格的新格式区分开
+     * （虽然能按格数判断，但两套语义混在一行里，将来谁都不敢动）。
+     */
+    private const val KIND_PAGE_BG_SEG = "PG2"
+
     /** 单元格式（P4-10），紧跟 `I|`/`C|` 行之后，**一段最多一行**：
      * `TB|start0|end0|widthPx|padEndPx|align|sizeScale|…下一格…`（一格 6 个字段） */
     private const val KIND_TABLE = "TB"
@@ -234,6 +265,25 @@ object EpubStructuredContent {
     fun encode(paragraphs: List<EpubParagraph>, baseTextSizePx: Float): String =
         encodeChapter(StructuredChapter(paragraphs), baseTextSizePx)
 
+    /** `PGB|` / `PG2|` 两种页面背景行的公共编码（区别只在有没有起始段落下标一格）。 */
+    private fun encodePageBg(
+        kind: String,
+        startParagraph: Int?,
+        bg: EpubPageBackground
+    ): String = StringBuilder(96).apply {
+        append(kind).append('|')
+        if (startParagraph != null) append(startParagraph).append('|')
+        append(bg.color?.toString().orEmpty()).append('|')
+        append(bg.background.imageHref.enc()).append('|')
+        append(bg.background.repeat.name).append('|')
+        append(bg.background.size.encType()).append('|')
+        append(bg.background.size.widthOrAuto().encSize()).append('|')
+        append(bg.background.size.heightOrAuto().encSize()).append('|')
+        append(bg.background.position.xPercent.num()).append('|')
+        append(bg.background.position.yPercent.num())
+        append('\n')
+    }.toString()
+
     fun encodeChapter(chapter: StructuredChapter, baseTextSizePx: Float): String {
         val paragraphs = chapter.paragraphs
         val sb = StringBuilder(paragraphs.size * 48)
@@ -241,17 +291,11 @@ object EpubStructuredContent {
         sb.append(BASE_PREFIX).append(baseTextSizePx).append('\n')
         /* P4-7b：页面背景写在章节头部（理由见 [KIND_PAGE_BG]）。
          * 即便 `paragraphs` 为空也要写 —— 空章正是最需要背景的那种章节。 */
-        chapter.pageBackground?.let { bg ->
-            sb.append(KIND_PAGE_BG).append('|')
-                .append(bg.color?.toString().orEmpty()).append('|')
-                .append(bg.background.imageHref.enc()).append('|')
-                .append(bg.background.repeat.name).append('|')
-                .append(bg.background.size.encType()).append('|')
-                .append(bg.background.size.widthOrAuto().encSize()).append('|')
-                .append(bg.background.size.heightOrAuto().encSize()).append('|')
-                .append(bg.background.position.xPercent.num()).append('|')
-                .append(bg.background.position.yPercent.num())
-                .append('\n')
+        chapter.pageBackground?.let { bg -> sb.append(encodePageBg(KIND_PAGE_BG, null, bg)) }
+        /* P4-30：一章多文件时每个文件自己的背景。**紧跟在 `PGB` 之后**、第一个 `P|` 之前，
+         * 解码时按「头部连续行」扫描（见 [decodeChapter]）。 */
+        chapter.backgrounds.forEach { bg ->
+            sb.append(encodePageBg(KIND_PAGE_BG_SEG, bg.startParagraph, bg.background))
         }
         paragraphs.forEach { paragraph ->
             sb.append(KIND_META).append('|')
@@ -474,6 +518,15 @@ object EpubStructuredContent {
             pageBackground = parsePageBackground(lines[i])
             i++
         }
+        /* P4-30：分区间背景，紧跟在 `PGB|` 之后、第一个 `P|` 之前，可 0~N 行。 */
+        val backgrounds = ArrayList<EpubChapterBackground>()
+        while (i < lines.size && lines[i].startsWith("$KIND_PAGE_BG_SEG|")) {
+            val f = lines[i].split('|')
+            val start = f.getOrNull(1)?.toIntOrNull()
+            val bg = parsePageBackground(lines[i], offset = 1)
+            if (start != null && bg != null) backgrounds += EpubChapterBackground(start, bg)
+            i++
+        }
         while (i < lines.size) {
             val line = lines[i]
             if (!line.startsWith("$KIND_META|")) {
@@ -578,7 +631,7 @@ object EpubStructuredContent {
                 gallery, media
             )?.let { result += it }
         }
-        return StructuredChapter(result, pageBackground)
+        return StructuredChapter(result, pageBackground, backgrounds)
     }
 
     private fun parseParagraph(
@@ -873,20 +926,21 @@ object EpubStructuredContent {
      *
      * 容错口径同 [parseBox]：坏数据返回 null（= 没有页面背景），不丢段落。
      */
-    private fun parsePageBackground(line: String): EpubPageBackground? {
+    private fun parsePageBackground(line: String, offset: Int = 0): EpubPageBackground? {
         val f = line.split('|')
-        if (f.size < 9) return null
+        if (f.size < 9 + offset) return null
+        fun at(i: Int): String = f.getOrNull(i + offset).orEmpty()
         return runCatching {
             EpubPageBackground(
-                color = f[1].toIntOrNull(),
+                color = at(1).toIntOrNull(),
                 background = EpubBackground(
-                    imageHref = f[2].dec(),
-                    repeat = runCatching { EpubBackgroundRepeat.valueOf(f[3]) }
+                    imageHref = at(2).dec(),
+                    repeat = runCatching { EpubBackgroundRepeat.valueOf(at(3)) }
                         .getOrDefault(EpubBackgroundRepeat.Repeat),
-                    size = decBgSize(f[4], f[5], f[6]),
+                    size = decBgSize(at(4), at(5), at(6)),
                     position = EpubBackgroundPosition(
-                        xPercent = f[7].toFloatOrNull() ?: 0.5f,
-                        yPercent = f[8].toFloatOrNull() ?: 0.5f
+                        xPercent = at(7).toFloatOrNull() ?: 0.5f,
+                        yPercent = at(8).toFloatOrNull() ?: 0.5f
                     )
                 )
             )
