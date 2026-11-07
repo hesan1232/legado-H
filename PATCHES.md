@@ -2182,6 +2182,77 @@ P4-22 为「铺满」改成 cover，代价是把封面左右的金框裁掉，�
 
 单测：release 变体 **619 / 0 / 0**（绘制层改动无单测覆盖，#39 的老问题）。
 
+### 58. `P4-28/29` 真机截图取证三修
+
+- **🔴 CSS 绝对 `px` 必须按 `base/16` 缩放**：书里写的是 96dpi 基准的 px，而排版基准字号
+  `baseTextSizePx` 通常 18~24px。不缩放 ⇒ 2px 边框画成 2px、`font-size:12px` 直接压死正文。
+  系数唯一来源 `EpubCss.cssPxScale`，样式表 / `::first-line` / `::first-letter` 三处同源。
+  落盘版本 `#EPUBP16` → `#EPUBP17`。
+- **🔴 `applyContainerBox` 规则 3 必须看 `claimed`**：否则元素自己的盒子（已画过）又被当成
+  父容器的 padding 来源，段距变成 2×padding。
+- **表格行 `align` 由 `margin-left/right == auto` 决定**，居中量在排版层现算（不能只靠样式层）。
+- `<hr>` 四条边都要看（不是只读 `border-top`）。
+
+### 59. `P4-30` 合并章只取第一个背景 ⇒ 简介页土黄底色丢失
+
+症状：诡秘「制作说明」章里 `introduction.xhtml` 的 `bgcolor="#CC9966"` 土黄不出，整章纯白。
+
+根因链（四步，每步单独看都对）：
+1. spine = `illustration(2) → introduction(3) → volume1(4)`，但目录「制作说明」只指向
+   `illustration.xhtml`；`introduction.xhtml` 不归属任何目录项 ⇒ 被**合并**进该章。
+2. 两个文件各有一个 `<body>`：`illustration` 是 `body.box-bg{background:#fff}`，
+   `introduction` 是 `<body bgcolor="#CC9966">`。
+3. `EpubFile.getChapter` 写死「章节级背景取**第一个** resource」（长章被切多文件时的正确做法）。
+4. 白底占位，土黄被整个丢弃。`bgcolor` 解析（P4-8 就有）与落盘一直正常，只是被第 3 步覆盖。
+
+改法：
+- `StructuredChapter.backgrounds`（起点段落下标 + 该文件自己的背景）。每处理完一个文件比对：
+  背景**变了** ⇒ 记区间并给该文件首段打 `page-break-before`（否则土黄从**半页**开始）；
+  背景**没变**（长章续排）⇒ 不分页，免得凭空多页空白。
+- 绘制按**页首行段号**选区间，页内不切换；**一个区间都没命中时返回 null 而不是兜底**，
+  否则首个文件没背景时会把第二个文件的土黄涂到第一页。
+- 删重复标题那步顺带区间起点前移一位。
+- 落盘新增 `PG2|` 行，`#EPUBP17` → `#EPUBP18`。
+
+### 60. `P4-31 / P4-31b / P4-31c` 封面不全屏 → 感叹号 → 正文图感叹号（三段连环）
+
+**P4-31（封面兜底顶替真实 SVG）**：`EpubFile.getBody` 里老兜底
+`if (res.href.contains("titlepage.xhtml") || res.href.contains("cover")) return Jsoup.parseBodyFragment("<img src=\"cover.jpeg\"/>")`
+把整个封面正文换成一张**无尺寸声明**的 `<img>`，真实 `<svg preserveAspectRatio>` 从没进过解析，
+`imageKind` 只能是 `PLAIN` ⇒ 「封面还是不全屏」。删掉兜底后 `<svg>` 才真的被解析成 `FULLSCREEN`。
+`#EPUBP18` → `#EPUBP19`。
+
+**P4-31b（一修就变感叹号）**：`<svg>` 里 `<image xlink:href="../Images/cover.jpg">` 被解析出来了，
+但 `imageSrc` 存的是**相对路径**，加载时 `getByHref("../Images/cover.jpg")` 对 zip 条目
+（`OEBPS/Images/cover.jpg`）精确匹配不到 ⇒ 感叹号。于是给 `addImage` / `floatOfImage` /
+`addInlineImage` / `EpubGalleryParser.frameOf` 四处**无条件**加 `EpubPath.resolve`，`#EPUBP19` → `#EPUBP20`。
+（当时误判 `EpubGalleryParser` 里「src 已被 getBody 绝对化过」那句注释是错的，实际那句是对的。）
+
+**P4-31c（正文图全变感叹号 = 上一轮改错）**：`getBody` 是压平/结构化**共用**的，末尾对所有
+`<img src>` 做了 `URI(res.href).resolve(src)`。所以结构化路径 `attr("src")` **本来就是**
+`OEBPS/Images/x.jpg`；再 `EpubPath.resolve(baseHref, ...)` ⇒ `OEBPS/Text/OEBPS/Images/x.jpg`
+**双前缀** ⇒ 全部匹配不到。只有封面例外——`svgImageHref` 读原始 `xlink:href`（仍是相对的），
+恰好需要那次解析，所以出现「封面好了、正文全坏」。
+
+修法：`EpubPath.resolveIfRelative`（幂等：仅当路径含 `.`/`..` 段才解析，已是绝对路径原样返回），
+四处调用同步替换；`#EPUBP20` → `#EPUBP21`。
+
+🔴 **教训**：诊断单测直接调 `EpubParagraphBuilder.build()` 会**绕过 `getBody`**，
+于是「解析侧产出已是绝对路径」这个事实在单测里根本复现不出来 —— 探针必须走真实入口。
+另：`EpubPath.resolve` 对已是绝对的 href **不是幂等**的（会拼双前缀），因为 `epub` 内的
+`<img src>` 按规范只写相对路径；谁要在别处再用它，先确认输入形态。
+
+单测：618 → **629 × 2** 全绿（新增 `resolveIfRelative` 幂等两条 + 已绝对化 src 不得二次拼前缀一条，
+以及 `bgcolor` 属性生效 / CSS 优先于属性 / 区间落盘往返 / 按段号选中 / 首个文件无背景不借用 等）。
+
+### 出包校验（`3.26.110719` / versionCode 10068）—— 含 P4-30 / P4-31 / P4-31b / P4-31c
+
+- commit：`e91efc4`（P4-30）、`22651a3`（P4-31 + 31b + 31c）
+- 单测：debug / release **635 / 0 / 0**（套件各 52）
+- 包：`legado_app_3.26.110719.apk`，19.5 MiB，`versionCode 10068`（> 已装 10067）
+- 签名：V3，证书 SHA-256 `0e80dd0c…80270`（与历史包同证书）
+- dex：`#EPUBP21`=1、`#EPUBP20`=0（`resolveIfRelative` / `EpubPath` 被 R8 改名，计数 0 属正常）
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批
