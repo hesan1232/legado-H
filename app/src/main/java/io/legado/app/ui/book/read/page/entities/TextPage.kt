@@ -67,6 +67,24 @@ data class TextPage(
     var hasReadAloudSpan = false
 
     /**
+     * 本页的页面底色（P4-30b）。
+     *
+     * 一章跨多个 xhtml 时每个文件背景不同（《诡秘之主》「制作说明」章 =
+     * `illustration` 白底 + `introduction` 土黄），排版时**按段落下标**精确落位，
+     * 落在每一页上。绘制时直接取这里，不再回头去猜「本页首段是第几段」。
+     *
+     * 🔴 为什么不按 `TextLine.paragraphNum` 反查：段落列表的**下标**与 `paragraphNum`
+     * 不是一回事 —— 图片段「不产生文本行」，也就不会让 `paragraphNum` 递增
+     * （见 `setTypeStructured` 的 IMAGE 分支）。一章里每出现一张图，
+     * 下标就比 `paragraphNum` 多 1，按它取背景会整体**滞后一页**，
+     * 真机症状正是「简介页分成两页，第二页底色对、第一页还是上一页的白」。
+     *
+     * null = 本页没有页面底色（用阅读器背景）；章节完全没有分区间背景时，
+     * 绘制层会退回 `TextChapter.pageBackground`。
+     */
+    var chapterBackground: io.legado.app.model.localBook.epubcss.EpubPageBackground? = null
+
+    /**
      * 图集（P4-11）：非空 = 本页是一张图集页（一帧一屏 + 页内翻帧）。
      *
      * 与 [TextLine] 的关系：图集页仍然有**一行**（`isImage = true`，占据整页高度），

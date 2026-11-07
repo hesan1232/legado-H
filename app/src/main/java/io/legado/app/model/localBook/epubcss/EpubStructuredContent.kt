@@ -126,10 +126,24 @@ class StructuredChapter(
  *   ⇒ `#EPUBP17` → `#EPUBP18`。
  *   （不升版 = 老缓存只有第一段起的那一个背景，《诡秘之主》「制作说明」章里
  *    `introduction.xhtml` 的 `bgcolor` 土黄永远不会出现，且 decode 成功不会重算。）
+ * P4-31 封面页不再被 `<img src="cover.jpeg">` 兜底顶替（正文里的 `<svg>` 现在真的会被解析）
+ *   ⇒ `#EPUBP18` → `#EPUBP19`。
+ *   （不升版 = 老缓存里封面还是那张没有尺寸声明的 `<img>`，`imageKind=PLAIN`
+ *   永远不会重新变成 `FULLSCREEN`，真机「封面还是不全屏」不会自愈。）
+ * P4-31b 图片 src 按 [EpubPath.resolve] 绝对化（相对路径 `../Images/x.jpg` → zip 内完整路径）
+ *   ⇒ `#EPUBP19` → `#EPUBP20`。
+ *   （不升版 = 老缓存里 imageSrc 还是相对路径，`getByHref` 匹配不到 → 感叹号占位图
+ *   永不消失。这本书所有图都是相对路径：卷首图 / 脚注 note.png / 图集 / 封面。）
+ * P4-31c 图片 src 改为**幂等**解析 [EpubPath.resolveIfRelative]
+ *   ⇒ `#EPUBP20` → `#EPUBP21`。
+ *   🔴 P4-31b 无条件 resolve 与 `getBody` 已有的 `URI.resolve` 叠加，正文图的
+ *   imageSrc 被拼成 `OEBPS/Text/OEBPS/Images/...` 双前缀 ⇒ `getByHref` 找不到
+ *   ⇒ 真机「封面好了、正文插图整片感叹号」。不升版 = 老缓存里全是双前缀坏路径，
+ *   decode 成功、永不重算，正文图永远不会自愈。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP18"
+    const val HEADER = "#EPUBP21"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"

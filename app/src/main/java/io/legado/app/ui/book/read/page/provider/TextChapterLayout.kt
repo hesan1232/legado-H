@@ -40,6 +40,8 @@ import io.legado.app.model.localBook.epubcss.EpubFloatSide
 import io.legado.app.model.localBook.epubcss.EpubFirstLineStyle
 import io.legado.app.model.localBook.epubcss.EpubGallery
 import io.legado.app.model.localBook.epubcss.EpubImageKind
+import io.legado.app.model.localBook.epubcss.EpubChapterBackground
+import io.legado.app.model.localBook.epubcss.EpubPageBackground
 import io.legado.app.model.localBook.epubcss.EpubParaAlign
 import io.legado.app.model.localBook.epubcss.EpubParaType
 import io.legado.app.model.localBook.epubcss.EpubParagraph
@@ -145,6 +147,15 @@ class TextChapterLayout(
     private val isScrollMode = pageAnim == PageAnim.scrollPageAnim
 
     private var pendingTextPage = TextPage()
+
+    /**
+     * 当前生效的页面底色（P4-30b）。
+     *
+     * 结构化排版按**段落下标**推进它（[setTypeStructured]），每建一张新页就落到
+     * `TextPage.chapterBackground` 上 —— 这样「一页用哪个底色」在排版期就定死了，
+     * 绘制期不需要再猜段号（图片段不产生文本行，段号会比下标小，猜必错）。
+     */
+    private var layoutBackground: EpubPageBackground? = null
 
     private val bookChapter inline get() = textChapter.chapter
     private val displayTitle inline get() = textChapter.title
@@ -2156,6 +2167,14 @@ class TextChapterLayout(
     ): Int {
         warmBackgroundImages(book, chapter)
         val paragraphs = chapter.paragraphs
+        /* P4-30b：一章跨多个 xhtml 时每个文件各自的页面底色，按**段落下标**推进。
+         * 下标是解析期就定好的（`EpubChapterBackground.startParagraph`），
+         * 与「产生了文本行的段落序号」无关 —— 后者会被图片段拉偏（见 [TextPage.chapterBackground]）。 */
+        val backgrounds = chapter.backgrounds
+        layoutBackground = EpubChapterBackground.at(backgrounds, 0)
+        /* 首段之前的页（阅读器标题页 / 空页）用第一个区间的底色：
+         * 否则标题会孤零零压在白底上，正文一翻才变土黄。 */
+        if (backgrounds.isNotEmpty()) pendingTextPage.chapterBackground = layoutBackground
         var wordCount = 0
         /* D-05：跨页图的右半由左半一起画掉，轮到它自己时直接跳过（不产生任何行）。 */
         var skipSpreadRight = false
@@ -2163,6 +2182,19 @@ class TextChapterLayout(
         var paragraphFailures = 0
         paragraphs.forEachIndexed { index, rawPara ->
             currentCoroutineContext().ensureActive()
+            /* P4-30b：先把底色推进到「本段所属的文件」。
+             *
+             * 必须在任何分行/建页之前做 —— 区间切换时解析期已经给这一段打了
+             * `page-break-before`，新页正是在下面 `setTypeText` 里创建的，
+             * 晚一步推进，新页就会盖上上一页的底色（真机症状：简介页两页，
+             * 第二页底色对、第一页还是上一页的白）。
+             *
+             * `lines.isEmpty()` 那笔：上一段恰好排满页时，新页在**上一段末尾**
+             * 就已经建好了（那时底色还是旧的），这里补盖一次。 */
+            layoutBackground = EpubChapterBackground.at(backgrounds, index)
+            if (pendingTextPage.lines.isEmpty()) {
+                pendingTextPage.chapterBackground = layoutBackground
+            }
             /* P4-20：百分比 margin/padding 在这一行统一折成像素。下面的所有分支
              * （图片/图集/H-R/文本）拿到的 `para` 都已经没有比例字段，
              * 六处 `box.margin.leftPx` 之类的消费点一个都不用改。 */
@@ -3777,7 +3809,7 @@ class TextChapterLayout(
                 currentCoroutineContext().ensureActive()
                 onPageCompleted()
                 //新建页面
-                pendingTextPage = TextPage()
+                pendingTextPage = TextPage().also { it.chapterBackground = layoutBackground }
                 stringBuilder.clear()
                 absStartX = paddingLeft
             }

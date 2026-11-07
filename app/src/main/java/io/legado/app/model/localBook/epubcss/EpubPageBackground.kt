@@ -104,35 +104,24 @@ data class EpubChapterBackground(
 ) {
     companion object {
         /**
-         * 按「页首段号」选这一页该用的背景（P4-30）。
+         * 第 [index] 段（**0-based 段落下标**）属于哪个背景区间（P4-30b）。
          *
-         * @param paragraphNum 页首行的段号，**1-based**（`TextLine.paragraphNum` 的口径）；
-         *   0 或负数（章节标题行 / 空页）时退回 [fallback]。
-         * @param fallback 章节默认背景（= 第一个文件的背景），区间表为空时就是它。
+         * 取「最后一个起点不超过 `index` 的区间」；一个都没有命中时返回 **null** ——
+         * 不是「章节默认背景」：第一个文件可能压根没有背景（`<body>` 干净），
+         * 第二个才有，拿默认背景兜底会把第二个文件的土黄涂到第一页上。
          *
-         * 取「最后一个起点不超过该段号」的区间 —— 区间按起点升序排列，
-         * 所以顺序扫描即可，遇到第一个越界的就停。
-         *
-         * 🔴 在**页**这一级选而不是在段落级：同页内不换背景。浏览器里这些文件
-         * 本来就是各自独立的页，跨文件的分界必然发生在页边界上（排版层遇到新文件
-         * 不会从半页接着排 —— 这一点由段号单调保证，不依赖排版细节）。
+         * 🔴 参数是段落**下标**，不是 `TextLine.paragraphNum`。
+         * 图片段不产生文本行（`setTypeStructured` 的 IMAGE 分支），`paragraphNum`
+         * 因此会比下标小 —— 一章几张图就偏几位，按它取背景会整体滞后一页
+         * （真机症状：简介页分两页，第二页底色对、第一页还是上一页的白）。
          */
-        fun pick(
+        fun at(
             backgrounds: List<EpubChapterBackground>,
-            fallback: EpubPageBackground?,
-            paragraphNum: Int
+            index: Int
         ): EpubPageBackground? {
-            /* 没有区间表 = 整章一个版面，`fallback` 就是全部答案（绝大多数正文章）。 */
-            if (backgrounds.isEmpty()) return fallback
-            if (paragraphNum <= 0) return fallback
-            /* 🔴 一个区间都没命中时返回 **null**，不是 fallback：
-             * 第一个文件可能压根没有背景（`<body>` 干净），第二个才有 ——
-             * 此时 `fallback` 存的是「第一个**有**背景的文件」的背景（非空），
-             * 拿它兜底会把第二个文件的土黄涂到第一个文件的页上。
-             * 段号落在第一个区间之前 = 第一页确实没有背景。 */
             var picked: EpubPageBackground? = null
             for (seg in backgrounds) {
-                if (seg.startParagraph + 1 <= paragraphNum) {
+                if (seg.startParagraph <= index) {
                     picked = seg.background
                 } else {
                     break

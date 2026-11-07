@@ -195,7 +195,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
          * 只认第一个会把后面的页涂成前一页的底色
          * （《诡秘之主》「制作说明」章里 `introduction.xhtml` 的 `bgcolor` 土黄
          * 就被 `illustration.xhtml` 的 `.box-bg` 白底盖掉，整页纯白）。 */
-        val bg = textPage.textChapter.pageBackgroundOf(textPage) ?: return
+        val bg = textPage.textChapter.backgroundFor(textPage) ?: return
         if (!bg.isVisible) return
         val w = width.toFloat()
         val h = height.toFloat()

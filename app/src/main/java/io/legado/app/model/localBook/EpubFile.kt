@@ -278,20 +278,66 @@ class EpubFile(var book: Book) {
         return HtmlFormatter.formatKeepImg(html)
     }
 
+    /**
+     * 这段 HTML 里有没有**能画出来**的图（P4-31）。
+     *
+     * 判据覆盖三种写法：`<svg>`（封面最常用）、`<img src>`、以及 xhtml 里的
+     * `<image xlink:href>`（Jsoup 的 HTML 解析器会把它改名成 `img`，但属性名不变）。
+     * 只用来决定「封面兜底要不要上场」，不参与正文解析，所以宁可宽松。
+     */
+    private fun hasRenderableImage(body: Element): Boolean {
+        if (body.selectFirst("svg") != null) return true
+        return body.select("img, image").any { el ->
+            el.attr("src").isNotBlank() ||
+                el.attr("xlink:href").isNotBlank() ||
+                el.attr("href").isNotBlank()
+        }
+    }
+
     private fun getBody(res: Resource, startFragmentId: String?, endFragmentId: String?): Element {
         /**
          * <image width="1038" height="670" xlink:href="..."/>
          * ...titlepage.xhtml
          * 大多数epub文件的封面页都会带有cover，可以一定程度上解决封面读取问题
+         *
+         * 🔴 P4-31：**只在正文里真的没有图时才用它**。
+         *
+         * 这个兜底会把整个封面正文换成一句 `<img src="cover.jpeg"/>` —— 老版本
+         * 解析器读不出 SVG 封面，只能靠「猜一个叫 cover.jpeg 的图」硬撑。
+         * 但 P4-7 起 `<svg>` 是能读的（`svgImageHref` + `EpubImageKind.FULLSCREEN`），
+         * 而这行兜底会**先**把真正文丢掉，于是：
+         *
+         * - 书里写的 `preserveAspectRatio="xMidYMid meet"`、viewBox（1000×1333）
+         *   全都读不到，只剩一张没有尺寸声明的 `<img>`；
+         * - `imageKind` 退化成 `PLAIN`、`widthPercent` 退化成 0
+         *   ⇒ 排版走「自然尺寸、只缩不放」⇒ 封面按 1000×1333 原样贴在页顶，
+         *   屏宽 1320 只占 76%，四周留一圈阅读背景色。
+         *   真机反馈的「封面还是不全屏」就是这个，跟 `FULLSCREEN` 的算宽逻辑无关。
+         * - `properties="duokan-page-fullscreen"` 也随之失传。
+         *
+         * 所以改成：**先按真实正文解析**，正文里一张图都没有（`<svg>` / `<img src>` /
+         * `<image xlink:href>` 全无）才退回猜 `cover.jpeg`。正常制书工具产出的
+         * 封面页都有图，兜底就再也不会误伤。
          */
-        if (res.href.contains("titlepage.xhtml") ||
-            res.href.contains("cover")
-        ) {
-            return Jsoup.parseBodyFragment("<img src=\"cover.jpeg\" />")
+        if (res.href.contains("titlepage.xhtml") || res.href.contains("cover")) {
+            val probe = Jsoup.parse(String(res.data, mCharset)).body()
+            if (!hasRenderableImage(probe)) {
+                return Jsoup.parseBodyFragment("<img src=\"cover.jpeg\" />")
+            }
         }
 
         // Jsoup可能会修复不规范的xhtml文件 解析处理后再获取
         var bodyElement = Jsoup.parse(String(res.data, mCharset)).body()
+        /* P4-31：`<svg><image xlink:href="…"/></svg>` 在 HTML 解析器里会变成
+         * `<img xlink:href="…">`（没有 `src`）。压平路径的 `HtmlFormatter.formatKeepImg`
+         * 只认 `img[src]`，于是封面在「关掉按书籍样式排版」时会被整张丢掉（白页）。
+         * 把 href 补成 src 两条路都能用：结构化侧仍优先走 `<svg>` 那份 FULLSCREEN 逻辑。 */
+        bodyElement.select("img").forEach { img ->
+            if (img.attr("src").isBlank()) {
+                val href = img.attr("xlink:href").ifBlank { img.attr("href") }
+                if (href.isNotBlank()) img.attr("src", href)
+            }
+        }
         bodyElement.children().run {
             select("script").remove()
             /*

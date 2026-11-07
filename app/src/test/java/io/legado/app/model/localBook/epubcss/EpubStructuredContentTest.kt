@@ -242,9 +242,22 @@ class EpubStructuredContentTest {
          * 不升版的后果：老缓存里只有第一个文件的背景，《诡秘之主》「制作说明」章中
          * `introduction.xhtml` 的 `bgcolor` 土黄永远不会出现，而 decode 会成功 ⇒ 永不重算。
          *
+         * P4-31 封面页不再被 `<img src="cover.jpeg">` 兜底顶替 ⇒ `#EPUBP18` → `#EPUBP19`。
+         * 不升版的后果：老缓存里封面还是那张没有尺寸声明的 `<img>`（`imageKind=PLAIN`），
+         * 永远不会重算成 `FULLSCREEN`，真机「封面还是不全屏」不会自愈。
+         *
+         * P4-31b 图片 src 按 `EpubPath.resolve` 绝对化 ⇒ `#EPUBP19` → `#EPUBP20`。
+         * 不升版的后果：老缓存里 imageSrc 还是相对路径（`../Images/x.jpg`），
+         * 加载时 `getByHref` 匹配不到 → 感叹号占位图永不消失。
+         *
+         * P4-31c 图片 src 改为幂等解析 ⇒ `#EPUBP20` → `#EPUBP21`。
+         * 不升版的后果：老缓存里的 imageSrc 是 P4-31b 拼出的双前缀坏路径
+         * （`OEBPS/Text/OEBPS/Images/...`），decode 成功、永不重算，
+         * 真机「正文插图整片感叹号」不会自愈。
+         *
          * 🔴 这条断言是刻意的「升版闸门」：改了段落出参就必须回来改这里，
          * 顺带逼自己确认一次「老缓存要不要失效」。 */
-        assertEquals("#EPUBP18", EpubStructuredContent.HEADER)
+        assertEquals("#EPUBP21", EpubStructuredContent.HEADER)
     }
 
     @Test

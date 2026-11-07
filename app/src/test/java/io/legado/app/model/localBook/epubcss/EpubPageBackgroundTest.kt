@@ -211,7 +211,7 @@ class EpubPageBackgroundTest {
         )
         assertEquals("svg 必须产出一个图片段（否则封面页整页空白）", 1, result.size)
         assertEquals(EpubParaType.IMAGE, result[0].type)
-        assertEquals("../Images/cover.jpg", result[0].imageSrc)
+        assertEquals("Images/cover.jpg", result[0].imageSrc)
         assertEquals(EpubImageKind.FULLSCREEN, result[0].imageKind)
     }
 
@@ -388,31 +388,31 @@ class EpubPageBackgroundTest {
     }
 
     @Test
-    fun `按页首段号选中对应的分区间背景`() {
-        /* P4-30 的绘制判据。章 = 白底（0~1 段）+ 土黄底（从第 2 段起，0-based 起点 1）。 */
+    fun `按段落下标选中对应的分区间背景`() {
+        /* P4-30b 的排版判据。章 = 白底（第 0 段起）+ 土黄底（从第 1 段起）。
+         * 参数是**段落下标**（0-based），不是 `TextLine.paragraphNum`。 */
         val white = EpubPageBackground(color = 0xFFFFFFFF.toInt())
         val tan = EpubPageBackground(color = 0xFFCC9966.toInt())
         val segs = listOf(EpubChapterBackground(0, white), EpubChapterBackground(1, tan))
-        // 页首段号 1-based：第 1 段 → 白，第 2 段起 → 土黄
-        assertEquals(white, EpubChapterBackground.pick(segs, white, 1))
-        assertEquals(tan, EpubChapterBackground.pick(segs, white, 2))
-        assertEquals(tan, EpubChapterBackground.pick(segs, white, 7))
-        // 段号 0（章标题行 / 空页）退回默认背景，不能因为「0 < 起点」就画出空背景
-        assertEquals(white, EpubChapterBackground.pick(segs, white, 0))
-        // 没有区间表就是单背景
-        assertEquals(white, EpubChapterBackground.pick(emptyList(), white, 9))
-        assertNull(EpubChapterBackground.pick(emptyList(), null, 9))
+        assertEquals(white, EpubChapterBackground.at(segs, 0))
+        assertEquals(tan, EpubChapterBackground.at(segs, 1))
+        assertEquals(tan, EpubChapterBackground.at(segs, 7))
+        /* 图片段不产生文本行，`paragraphNum` 会比下标小 —— 用下标就完全不受影响。
+         * 这条是「简介页滞后一页」那个真机 bug 的守卫：三张图之后下标 5 仍是土黄。 */
+        assertEquals(tan, EpubChapterBackground.at(segs, 5))
+        // 没有区间表 = 没有页面底色（绘制层退回章节默认背景，不在这个纯函数里决定）
+        assertNull(EpubChapterBackground.at(emptyList(), 9))
     }
 
     @Test
     fun `第一个文件没有背景时不能借用后面文件的背景`() {
         /* 章 = A（`<body>` 干净，无背景）+ B（土黄，从第 4 段起）。
-         * `fallback`（= 第一个**有**背景的文件）此时是土黄，前缀页不能拿它兜底，
-         * 否则 A 那几页会被涂成土黄。 */
+         * A 那几段不能拿「章节默认背景」（= 第一个**有**背景的文件）兜底，
+         * 否则会被涂成土黄。 */
         val tan = EpubPageBackground(color = 0xFFCC9966.toInt())
         val segs = listOf(EpubChapterBackground(3, tan))
-        assertNull("区间起点之前的页没有任何页面背景", EpubChapterBackground.pick(segs, tan, 1))
-        assertEquals(tan, EpubChapterBackground.pick(segs, tan, 4))
+        assertNull("区间起点之前的段没有任何页面背景", EpubChapterBackground.at(segs, 1))
+        assertEquals(tan, EpubChapterBackground.at(segs, 4))
     }
 
     private fun build(

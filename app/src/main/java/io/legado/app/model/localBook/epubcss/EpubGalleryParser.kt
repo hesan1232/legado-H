@@ -55,15 +55,21 @@ object EpubGalleryParser {
     /**
      * @return null = 不是图集 / 帧数不足 2
      *
-     * 🔴 图片 `src` **不再做相对路径解析**：`EpubFile.getBody` 已经把每个 `<img>` 的
-     * `src` 按所在资源绝对化过（`URI(res.href).resolve(src)`）。这里再 resolve 一次
-     * 会得到 `OEBPS/Text/OEBPS/Images/00.jpg` 这种双前缀路径，图全部加载失败。
+     * 🔴 图片 `src` 用 [EpubPath.resolveIfRelative] **幂等**解析。
+     *
+     * 原注释「`EpubFile.getBody` 已经把 `<img src>` 绝对化过，再 resolve 会得到
+     * 双前缀」其实是**对的** —— `getBody` 压平/结构化共用，无条件对每个 img 做
+     * `URI(res.href).resolve(src)`。P4-31b 误判它只作用于压平路径，改成无条件
+     * resolve，反而把已绝对的路径拼出 `OEBPS/Text/OEBPS/Images/...`。
+     *
+     * 这里保留 `baseHref` 参数只是为了让「仍是相对形态的 src」（例如 `<image>`
+     * 的 `xlink:href`）也能被正确解析；已绝对的 `attr("src")` 原样放行。
      */
-    fun of(element: Element): EpubGallery? {
+    fun of(element: Element, baseHref: String): EpubGallery? {
         if (!isContainer(element)) return null
         val cells = cellsOf(element)
         if (cells.size < 2) return null
-        val frames = cells.mapNotNull { cell -> frameOf(cell) }
+        val frames = cells.mapNotNull { cell -> frameOf(cell, baseHref) }
         if (frames.size < 2) return null
         return EpubGallery(frames)
     }
@@ -101,14 +107,14 @@ object EpubGalleryParser {
         return names.any { name -> CELL_MARKERS.any { name.contains(it) } }
     }
 
-    private fun frameOf(cell: Element): EpubGalleryFrame? {
+    private fun frameOf(cell: Element, baseHref: String): EpubGalleryFrame? {
         val image = cell.selectFirst("img") ?: cell.selectFirst("image") ?: return null
         val src = image.attr("src").trim()
             .ifEmpty { image.attr("xlink:href").trim() }
             .ifEmpty { image.attr("href").trim() }
         if (src.isEmpty()) return null
         return EpubGalleryFrame(
-            src = src,
+            src = EpubPath.resolveIfRelative(baseHref, src),
             title = textByMarkers(cell, MAINTITLE_MARKERS),
             subtitle = textByMarkers(cell, SUBTITLE_MARKERS)
         )

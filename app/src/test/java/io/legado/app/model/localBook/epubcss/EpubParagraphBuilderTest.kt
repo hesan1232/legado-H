@@ -411,7 +411,7 @@ class EpubParagraphBuilderTest {
         assertEquals("整个图集只能是一段", 1, gallery.size)
         val frames = gallery[0].gallery!!.frames
         assertEquals(2, frames.size)
-        assertEquals("../Images/00.jpg", frames[0].src)
+        assertEquals("Images/00.jpg", frames[0].src)
         assertEquals("22全途径魔药徽章UI设计", frames[0].title)
         assertEquals("占卜家", frames[1].title)
         assertEquals("“半个象征隐秘的无瞳之眼…”", frames[1].subtitle)
@@ -576,6 +576,41 @@ class EpubParagraphBuilderTest {
         val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
         val paras = EpubParagraphBuilder(baseTextSizePx = baseSize).build(doc.body(), computer, "")
         assertTrue(paras[0].runs.none { it.script != EpubRun.SCRIPT_NONE })
+    }
+
+    // ---------- P4-31c：图片 src 幂等解析（真机「封面好了、正文图感叹号」回归） ----------
+
+    @Test
+    fun imageSrc_alreadyAbsolute_fromGetBody_isNotDoublePrefixed() {
+        /* 🔴 行为级守护：EpubFile.getBody（压平/结构化共用）已对每个 `<img src>`
+         * 做过 `URI(res.href).resolve(src)`，结构化侧拿到的就是 zip 内绝对路径。
+         * 若 builder 再无条件 resolve 一次，会得到
+         * `OEBPS/Text/OEBPS/Images/volume-pic.jpg` 双前缀 → `getByHref` 找不到
+         * → 正文插图整片落成感叹号占位图（P4-31b 的真实事故）。 */
+        val doc = Jsoup.parse(
+            "<html><body><div class=\"volume-pic\">" +
+                "<img src=\"OEBPS/Images/volume-pic.jpg\"></div></body></html>"
+        )
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val paras = EpubParagraphBuilder(baseTextSizePx = baseSize)
+            .build(doc.body(), computer, "OEBPS/Text/chapter1_0.xhtml")
+        val image = paras.first { it.type == EpubParaType.IMAGE }
+        assertEquals("OEBPS/Images/volume-pic.jpg", image.imageSrc)
+    }
+
+    @Test
+    fun imageSrc_relativeHref_stillResolvedAgainstBase() {
+        /* 对照组：仍是相对形态的 src（SVG 封面的 xlink:href 之类，getBody 没动过）
+         * 必须照常按 baseHref 解析，否则封面又会退回感叹号。 */
+        val doc = Jsoup.parse(
+            "<html><body><div class=\"volume-pic\">" +
+                "<img src=\"../Images/cover.jpg\"></div></body></html>"
+        )
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val paras = EpubParagraphBuilder(baseTextSizePx = baseSize)
+            .build(doc.body(), computer, "OEBPS/Text/cover.xhtml")
+        val image = paras.first { it.type == EpubParaType.IMAGE }
+        assertEquals("OEBPS/Images/cover.jpg", image.imageSrc)
     }
 
 }

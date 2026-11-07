@@ -43,6 +43,38 @@ object EpubPath {
         return withFragment(normalize(decodePath(combined)), fragment)
     }
 
+    /**
+     * 幂等解析：**仅当 [href] 仍是相对路径时**才按 [basePath] 解析；
+     * 已经是 zip 内绝对路径时原样返回（一个字节都不改）。
+     *
+     * 🔴 为什么必须幂等（P4-31c，真机「封面修好了、正文插图却整片变成感叹号」）：
+     * [io.legado.app.model.localBook.EpubFile.getBody] 是压平路径和结构化路径
+     * **共用**的，它末尾无条件对每个 `<img src>` 做 `URI(res.href).resolve(src)`。
+     * 也就是说结构化 `buildParagraphs` 拿到的 `attr("src")` 本来就是
+     * `OEBPS/Images/volume-pic.jpg` 这种 zip 内绝对路径。
+     *
+     * P4-31b 曾在这里又无条件 [resolve] 一次 ⇒ 已绝对的路径被再次拼到 base
+     * 目录上，得到 `OEBPS/Text/OEBPS/Images/volume-pic.jpg` **双前缀** ⇒
+     * `Resources.getByHref` 精确匹配不到 ⇒ 正文图全部落成感叹号占位图。
+     *
+     * 唯一还需要解析的是 `svgImageHref` 读到的原始 `xlink:href`
+     * （如 `../Images/cover.jpg`）：`getBody` 只改 `img[src]`，SVG 的
+     * `xlink:href` 属性原封不动，仍是相对形态 —— 封面正是走这条路，所以它好了。
+     *
+     * 判据：`URI.resolve` 一定会消掉所有 `.` / `..` 段，所以结构化侧看到的
+     * 「路径段里不含 `.`/`..`」的必然是已解析的绝对路径；含 `.`/`..` 段的
+     * 才仍需解析。含 scheme / `data:` 的外链原样返回（书源网络图不走 zip 寻址）。
+     *
+     * 🔴 `cover.jpeg`（`getBody` 兜底产物）不含 `.`/`..` ⇒ 原样返回，
+     * `EpubFile.getImage` 里那句 `if (href == "cover.jpeg")` 特判才不会失效。
+     */
+    fun resolveIfRelative(basePath: String, href: String): String {
+        val clean = href.substringBefore('#').replace('\\', '/')
+        if (clean.contains("://") || clean.startsWith("data:", true)) return href
+        val relative = clean.split('/').any { it == ".." || it == "." }
+        return if (relative) resolve(basePath, href) else href
+    }
+
     fun fragment(href: String?): String? {
         if (href.isNullOrBlank()) return null
         val index = href.indexOf('#')

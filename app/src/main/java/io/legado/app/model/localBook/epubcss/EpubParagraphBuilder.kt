@@ -325,7 +325,7 @@ class EpubParagraphBuilder(
          *
          * 两者都**不递归子节点**：图题/图注已经搬进 [EpubGalleryFrame]，
          * 再往下走会把它们当成正文追加一遍。 */
-        EpubGalleryParser.of(element)?.let { gallery ->
+        EpubGalleryParser.of(element, baseHref)?.let { gallery ->
             flush()
             result += EpubParagraph(
                 type = EpubParaType.GALLERY,
@@ -782,6 +782,9 @@ class EpubParagraphBuilder(
     private fun floatOfImage(element: Element, style: EpubComputedStyle): EpubFloat? {
         val src = element.attr("src").trim()
         if (src.isEmpty()) return null
+        /* P4-31c：同 [addImage]，幂等解析。`attr("src")` 已被 getBody 绝对化，
+         * 这里再无条件 resolve 会拼出双前缀让浮动图整片变感叹号。 */
+        val absoluteSrc = EpubPath.resolveIfRelative(baseHref, src)
         val side = style.floatValue
         if (side == EpubFloatSide.None) return null
         val (wPx, wPct) = when (val w = style.width) {
@@ -794,7 +797,7 @@ class EpubParagraphBuilder(
         val hPx = (style.height as? EpubSizeValue.Px)?.value ?: 0f
         return EpubFloat(
             side = side,
-            imageSrc = src,
+            imageSrc = absoluteSrc,
             widthPx = wPx,
             heightPx = hPx,
             widthPercent = wPct
@@ -1039,7 +1042,8 @@ class EpubParagraphBuilder(
     ) {
         val src = element.attr("src").trim()
         if (src.isEmpty()) return
-        inlineImages += src
+        /* P4-31c：同 [addImage]，幂等解析（脚注 note.png 等行内图走这条路）。 */
+        inlineImages += EpubPath.resolveIfRelative(baseHref, src)
         /* 🔴 无条件 push（无动作时是空串）：两个列表必须等长，下标才对得上。 */
         inlineImageClicks += footnote?.let { EpubFootnote.clickOf(it) }.orEmpty()
         appendText(EpubParagraph.INLINE_IMAGE_PLACEHOLDER, markerStyleOf(style, footnote), link)
@@ -1090,6 +1094,17 @@ class EpubParagraphBuilder(
         val src = (srcOverride
             ?: element.attr("src").trim().ifEmpty { svgImageHref(element) }.orEmpty()).trim()
         if (src.isEmpty()) return
+        /* P4-31c：只在 src 仍是**相对路径**时绝对化，幂等。
+         *
+         * [EpubFile.getBody] 已经无条件对每个 `<img src>` 做过
+         * `URI(res.href).resolve(src)` ⇒ 正文插图走到这里时 `attr("src")` 本来就是
+         * `OEBPS/Images/volume-pic.jpg`。P4-31b 曾在这里无条件 resolve 一次，
+         * 结果拼出 `OEBPS/Text/OEBPS/Images/...` 双前缀 ⇒ 正文图整片感叹号。
+         *
+         * 仍需解析的只有 SVG 封面的 `srcOverride`（`svgImageHref` 读原始
+         * `xlink:href` = `../Images/cover.jpg`，`getBody` 没动过这个属性）。
+         * `cover.jpeg` 兜底态不含 `.`/`..`，会被原样放行，`getImage` 的特判才生效。 */
+        val absoluteSrc = EpubPath.resolveIfRelative(baseHref, src)
         // 图片块：上下留白各 0.3em；图注紧随其后时会由图注自己的段前距接管
         val classChain = classChainOf(element)
         val bleedEdges = EpubDuokanCompat.bleedEdgesOfStyles(style)
@@ -1108,7 +1123,7 @@ class EpubParagraphBuilder(
             align = align,
             spaceBeforeEm = if (kind == EpubImageKind.BLEED) 0f else 0.3f,
             spaceAfterEm = if (kind == EpubImageKind.BLEED) 0f else 0.3f,
-            imageSrc = src,
+            imageSrc = absoluteSrc,
             imageKind = kind,
             bleedEdges = bleedEdges,
             /* P4-9：宽度按「祖先链累乘」—— 图片只写 `width:100%` 时真正的收口在父容器上。

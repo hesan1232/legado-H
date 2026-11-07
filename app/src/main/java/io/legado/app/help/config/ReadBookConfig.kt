@@ -248,11 +248,19 @@ object ReadBookConfig {
     /**
      * 结构化 EPUB 排版（P2-0 灰度开关）。
      *
-     * 🔴 默认 false。关闭时 `EpubFile` 只走老的压平路径，不产生结构化缓存，
-     * [io.legado.app.help.book.BookContent.structured] 恒为 null ——
-     * 这是「改造前的行为」逐字节可复现的唯一保证，任何新逻辑都必须先过这个门。
+     * P4-31：**默认改为 `true`**（灰度结束，按书籍样式排版成为默认）。
+     *
+     * 之前默认 false 是灰度期的要求：关闭时 `EpubFile` 只走老的压平路径，
+     * 不产生结构化缓存 —— 保证「改造前的行为」逐字节可复现。
+     * 但真机上一路看下来，用户想要的正是「按书籍样式排版」（封面全屏、页面底色、
+     * 卡片盒子、竖排卷首标题都只有这条路才画得出来），而开关藏在
+     * 「更多设置」第二屏、默认关着 ⇒ 打开书看到的永远是压平版式，
+     * 于是一次次反馈「封面不全屏」「背景色没了」。
+     *
+     * 仍然保留开关：遇到排得离谱的书，用户可以在设置里关掉退回压平路径。
+     * 老值一旦被显式写过（关掉/打开过），就以存的值为准 —— 这里只改**默认值**。
      */
-    val useStructuredEpub get() = appCtx.getPrefBoolean(PreferKey.useStructuredEpub, false)
+    val useStructuredEpub get() = appCtx.getPrefBoolean(PreferKey.useStructuredEpub, true)
 
     /**
      * 书籍样式优先来源（P2-6）。

@@ -60,16 +60,17 @@ data class TextChapter(
     /**
      * 某一页该用哪个页面背景（P4-30）。
      *
-     * 按**页首行的段号**在 [chapterBackgrounds] 里找最后一个起点不超过它的区间 ——
-     * 与浏览器一致：不同 xhtml 是不同页，页内不换背景。
+     * 章节有分区间背景时**只认页上落好的值**（排版层按段落下标精确落位，
+     * 见 `TextPage.chapterBackground`）—— 这里绝不能拿「页首段号」去区间表里反查：
+     * `TextLine.paragraphNum` 按「产生文本行的段落」递增，而图片段不产生行，
+     * 每张图都会让段号比下标少 1，反查结果是整体滞后一页
+     * （真机症状：简介页两页，第二页底色对、第一页还是上一页的白）。
      *
-     * 页首行段号为 0（章节标题行 / 空页）或区间表为空时退回 [pageBackground]。
+     * 没有任何分区间背景（绝大多数正文章）时退回 [pageBackground]。
      */
-    fun pageBackgroundOf(page: TextPage): io.legado.app.model.localBook.epubcss.EpubPageBackground? {
-        val paragraphNum = page.lines.firstOrNull { it.paragraphNum > 0 }?.paragraphNum ?: 0
-        return io.legado.app.model.localBook.epubcss.EpubChapterBackground.pick(
-            chapterBackgrounds, pageBackground, paragraphNum
-        )
+    fun backgroundFor(page: TextPage): io.legado.app.model.localBook.epubcss.EpubPageBackground? {
+        if (chapterBackgrounds.isEmpty()) return pageBackground
+        return page.chapterBackground
     }
 
     private var layout: TextChapterLayout? = null

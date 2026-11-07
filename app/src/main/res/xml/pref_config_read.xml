@@ -85,9 +85,11 @@
         app:iconSpaceReserved="false"
         app:isBottomBackground="true" />
 
-    <!-- P2：结构化 EPUB（按书里的 CSS 排段落）。默认关，关掉时逐字节等于旧行为 -->
+    <!-- P2：结构化 EPUB（按书里的 CSS 排段落）。
+         P4-31：默认改开 —— 封面全屏、页面底色、卡片盒子都只在这条路上画得出来，
+         默认关着会让用户看到的永远是压平版式（真机反复反馈「封面不全屏」）。 -->
     <io.legado.app.lib.prefs.SwitchPreference
-        android:defaultValue="false"
+        android:defaultValue="true"
         android:key="useStructuredEpub"
         android:summary="@string/structured_epub_summary"
         android:title="@string/structured_epub"

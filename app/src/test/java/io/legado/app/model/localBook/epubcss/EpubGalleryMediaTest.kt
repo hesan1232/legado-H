@@ -62,7 +62,7 @@ class EpubGalleryMediaTest {
         assertEquals("整个图集只能是一段", 1, galleries.size)
         val frames = galleries[0].gallery!!.frames
         assertEquals("三格 = 三帧", 3, frames.size)
-        assertEquals("../Images/00.jpg", frames[0].src)
+        assertEquals("OEBPS/Images/00.jpg", frames[0].src)
         assertEquals("22全途径魔药徽章UI设计", frames[0].title)
         assertNull("第一格没有图注", frames[0].subtitle)
         assertEquals("占卜家", frames[1].title)
@@ -82,7 +82,7 @@ class EpubGalleryMediaTest {
             """<div class="duokan-image-gallery-cell"><img src="../Images/00.jpg"/>
                <p class="duokan-image-maintitle">单格</p></div>"""
         )
-        assertNull("cell 的类名含容器名子串，但它是格子不是容器", EpubGalleryParser.of(doc.body().child(0)))
+        assertNull("cell 的类名含容器名子串，但它是格子不是容器", EpubGalleryParser.of(doc.body().child(0), "OEBPS/Text/ch1.xhtml"))
     }
 
     @Test
@@ -112,7 +112,7 @@ class EpubGalleryMediaTest {
         val back = EpubStructuredContent.decode(raw).firstOrNull { it.isGallery }
         assertNotNull("图集必须能读回来（读不回就退回 23 桌长卷）", back)
         assertEquals(3, back!!.gallery!!.frames.size)
-        assertEquals("../Images/01.jpg", back.gallery!!.frames[1].src)
+        assertEquals("OEBPS/Images/01.jpg", back.gallery!!.frames[1].src)
         assertEquals("占卜家", back.gallery!!.frames[1].title)
         assertEquals("“半个象征隐秘的无瞳之眼”", back.gallery!!.frames[1].subtitle)
     }
