@@ -67,6 +67,32 @@ data class TextPage(
     var hasReadAloudSpan = false
 
     /**
+     * 本页录制区**向上**多出来的高度（px，P4-32）。
+     *
+     * 出血图（`duokan-bleed:lefttopright` 这类，多看制书的卷首大图）与
+     * `duokan-page-fullscreen` 全屏图的 `lineTop` 是 `-contentTopInset` ——
+     * 也就是画进页眉/状态栏那一带，正文坐标系里是**负值**。
+     *
+     * 而 [render] 把整页录进 `canvasRecorder` 时是从正文坐标 `y = 0` 起算的，
+     * 负的那一截直接落在录制区外 ⇒ 真机上出血图顶部被削掉，缺口高度正好是
+     * 「状态栏 + 页眉」，看上去就像「图被页眉切了一刀」。
+     *
+     * 取值 = `ceil(-min(lineTop))`（没有负行就是 0）。正常页恒为 0，
+     * 除了多占一点录制高度什么也不改；只有出血页会变大。
+     */
+    var renderTop: Int = 0
+
+    /**
+     * 本页内容**超出正文区域下沿**的高度（px，P4-32）。
+     *
+     * 下出血图 / 全屏图会画进页脚与导航栏那一带，正文区域的反向指标就是这里 ——
+     * 绘制层（[PageView]）据此把页脚信息淡出，否则页脚那行字会压在图上。
+     * 正常页 <= 0。
+     */
+    val renderBottomOverflow: Int
+        get() = renderHeight - (paddingTop + height.toInt())
+
+    /**
      * 本页的页面底色（P4-30b）。
      *
      * 一章跨多个 xhtml 时每个文件背景不同（《诡秘之主》「制作说明」章 =
@@ -344,7 +370,9 @@ data class TextPage(
          * 表现为「拖动时图不动、松手才跳」。 */
         if (AppConfig.optimizeRender && gallery == null) {
             render(view)
-            canvas.withTranslation(0f, relativeOffset) {
+            /* P4-32：录制区比正文坐标原点高 [renderTop]（出血图画进了页眉里），
+             * 所以贴图位置要跟着上移同样距离，否则整页会凭空下沉一截。 */
+            canvas.withTranslation(0f, relativeOffset - renderTop.toFloat()) {
                 canvasRecorder.draw(this)
             }
         } else {
@@ -509,8 +537,17 @@ data class TextPage(
          * 走缓存就得每次拖动先 `invalidate()` 再重录一整页（含两张图），
          * 比直接画两遍还慢。图集页只有一帧图 + 几行字，直画的代价可以接受。 */
         if (gallery != null) return false
-        return canvasRecorder.recordIfNeeded(view.width, renderHeight + 10.dpToPx()) { //高度留余，避免图片过高时被截断 下划线最远10dp
-            drawPage(view, this)
+        val top = renderTop
+        return canvasRecorder.recordIfNeeded(view.width, top + renderHeight + 10.dpToPx()) {
+            //高度留余，避免图片过高时被截断 下划线最远10dp
+            /* P4-32：录制区必须把**负 y** 也算进去。出血图（`duokan-bleed:…top…`）
+             * 与全屏图的 `lineTop` 是 `-contentTopInset`（画进页眉/状态栏），
+             * 录制层却从正文坐标 `y = 0` 起算 ⇒ 真机上出血图顶部被削掉一截，
+             * 缺口正好是页眉高度（用户描述「顶部有一部分被页眉切割/不显示」）。
+             * 往上扩 [renderTop]，并把录制画布上移同样的距离。 */
+            withTranslation(0f, -top.toFloat()) {
+                drawPage(view, this)
+            }
         }
     }
 
@@ -544,6 +581,7 @@ data class TextPage(
          * 就是从 `lines.last()` 来的。空页高度取页面逻辑高度（背景要铺满它）。 */
         if (textLines.isEmpty()) {
             renderHeight = height.toInt().coerceAtLeast(0)
+            renderTop = 0
             return
         }
         renderHeight = ceil(lines.last().lineBottom).toInt()
@@ -551,5 +589,9 @@ data class TextPage(
             val leftHeight = ceil(lines[leftLineSize - 1].lineBottom).toInt()
             renderHeight = max(renderHeight, leftHeight)
         }
+        /* P4-32：本页有没有画到正文原点上方的行（出血图/全屏图）。
+         * 取最负的 `lineTop` 的相反数 —— 录制区要把这一段也包进来。 */
+        val minTop = lines.minOf { it.lineTop }
+        renderTop = if (minTop < 0f) ceil(-minTop).toInt() else 0
     }
 }

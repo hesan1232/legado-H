@@ -365,7 +365,32 @@ class PageView(context: Context) : FrameLayout(context) {
         if (resetPageOffset) {
             resetPageOffset()
         }
+        applyBleedOverlay(textPage)
         binding.contentTextView.setContent(textPage)
+    }
+
+    /**
+     * 出血页/全屏页上把页眉页脚「淡出」（P4-32）。
+     *
+     * 🔴 用 `alpha` 而不是 `isGone`：`llHeader` 的高度是排版输入
+     * （`contentTopOffset` → `ChapterProvider.contentTopInset` → 逻辑高度），
+     * 改可见性会触发重新分页 —— 翻到出血页就整章重排，页码会跳。
+     * `alpha` 只影响绘制，几何一个像素都不动。
+     *
+     * 真机现象（用户报告）：`duokan-bleed:lefttopright` 的卷首图按设计顶到屏幕物理
+     * 顶端（`lineTop = -contentTopInset`），而页眉是叠在渲染层之上的 View ——
+     * 于是「书的页眉文字直接压在图上」，看上去就像图被页眉切掉一块。
+     * 出血本来就是「越过页边距铺到边缘」的语义，这一带不该再叠阅读器信息。
+     */
+    private fun applyBleedOverlay(textPage: TextPage) {
+        val bleedTop = textPage.renderTop > 0
+        /* `renderHeight` 是 `ceil(lineBottom)`，末页/末行天生会多出 1px；
+         * 判据留 2px 余量，免得每章最后一页都把页脚淡出。真正的下出血是几百像素。 */
+        val bleedBottom = textPage.renderBottomOverflow > 2
+        binding.llHeader.alpha = if (bleedTop) 0f else 1f
+        binding.vwTopDivider.alpha = if (bleedTop) 0f else 1f
+        binding.llFooter.alpha = if (bleedBottom) 0f else 1f
+        binding.vwBottomDivider.alpha = if (bleedBottom) 0f else 1f
     }
 
     fun invalidateContentView() {

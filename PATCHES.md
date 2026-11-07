@@ -2245,6 +2245,42 @@ P4-22 为「铺满」改成 cover，代价是把封面左右的金框裁掉，�
 单测：618 → **629 × 2** 全绿（新增 `resolveIfRelative` 幂等两条 + 已绝对化 src 不得二次拼前缀一条，
 以及 `bgcolor` 属性生效 / CSS 优先于属性 / 区间落盘往返 / 按段号选中 / 首个文件无背景不借用 等）。
 
+### 61. `P4-32` 出血图顶部被页眉遮挡 / 被切掉一块
+
+真机反馈：「出血图不正常了，顶部明显图片显示有问题，有一部分被页眉直接遮挡了，或者是被切割了，
+顶部有一部分不显示。」
+
+**根因有两条，各自独立：**
+
+1. **整页录制区从 `y = 0` 起算**（`TextPage.render`）。上出血图（`duokan-bleed:…top…`）与全屏图的
+   `lineTop` 是 `-ChapterProvider.contentTopInset`（正文坐标里是负值，画进状态栏/页眉那一带，
+   见 `TextChapterLayout` 2472/2500 行）。`canvasRecorder.recordIfNeeded(w, renderHeight + 10dp)`
+   只录 `[0, renderHeight]` ⇒ **负的那一截落在录制区外**，真机上出血图顶部被削掉，
+   缺口高度正好是「状态栏 + 页眉」。只在 `AppConfig.optimizeRender`（默认 false，但真机常开）时出现。
+2. **页眉是叠在渲染层之上的 View**（P4-4 的层级设计）。出血图铺到屏幕顶端后，
+   `ll_header` 的页眉文字 / `vw_top_divider` 分割线正好压在图的上沿 —— 看上去就是「被页眉切了一刀」。
+   出血本来就是「越过页边距铺到物理边缘」的语义，这一带不该再叠阅读器信息。
+
+改法：
+- `TextPage.renderTop`（px）= `ceil(-min(lineTop))`，在 `upRenderHeight()` 里算（空页置 0）。
+  正常页恒为 0，行为与改造前**逐字节一致**。
+- `render()`：录制高度改成 `renderTop + renderHeight + 10dp`，录制画布先 `withTranslation(0f, -renderTop)`
+  —— 负坐标落进 `[0, renderTop)`。
+- `draw()`：贴图位移由 `relativeOffset` 改成 `relativeOffset - renderTop`（录制图顶对应正文 `y = -renderTop`，
+  不改就整页凭空下沉一截）。
+- `TextPage.renderBottomOverflow`（= `renderHeight - (paddingTop + height)`，正常页 ≤ 0）+
+  `PageView.applyBleedOverlay()`：本页上出血时把 `llHeader` / `vwTopDivider` 的 `alpha` 置 0，
+  下出血时置 `llFooter` / `vwBottomDivider`。
+
+🔴 **必须用 `alpha` 不能用 `isGone`**：`llHeader.height` 是排版输入
+（`contentTopOffset` → `contentTopInset` → 逻辑高度 → 分页），改可见性会触发**整章重排**，
+翻到出血页页码就会跳。`alpha` 只影响绘制，几何一个像素都不动。
+另：`vwTopDivider` 自己还有 `gone(llHeader.isGone || !showHeaderLine)` 的独立判据，
+置 `alpha = 1f` 不会把本该隐藏的分割线显示出来（gone 的 View 根本不绘制）。
+
+单测：**635 × 2** 全绿（几何判据在 `TextLine`/`TextPage` 上，属 Android 依赖类，
+现无 Robolectric，未新增用例；本次只跑回归验证无破坏）。
+
 ### 出包校验（`3.26.110719` / versionCode 10068）—— 含 P4-30 / P4-31 / P4-31b / P4-31c
 
 - commit：`e91efc4`（P4-30）、`22651a3`（P4-31 + 31b + 31c）
