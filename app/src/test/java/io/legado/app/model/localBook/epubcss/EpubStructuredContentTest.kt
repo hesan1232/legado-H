@@ -256,8 +256,11 @@ class EpubStructuredContentTest {
          * 真机「正文插图整片感叹号」不会自愈。
          *
          * 🔴 这条断言是刻意的「升版闸门」：改了段落出参就必须回来改这里，
-         * 顺带逼自己确认一次「老缓存要不要失效」。 */
-        assertEquals("#EPUBP21", EpubStructuredContent.HEADER)
+         * 顺带逼自己确认一次「老缓存要不要失效」。
+         *
+         * P4-33 图集段开始消费容器 `margin-top`（`spaceBeforeEm` 0 → `8em`）
+         * ⇒ `#EPUBP21` → `#EPUBP22`。字段本来就在落盘格式里，只是老缓存里全是 0。 */
+        assertEquals("#EPUBP22", EpubStructuredContent.HEADER)
     }
 
     @Test

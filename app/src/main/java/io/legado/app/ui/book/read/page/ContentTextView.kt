@@ -40,6 +40,7 @@ import io.legado.app.ui.book.read.page.entities.column.ReviewColumn
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
+import io.legado.app.ui.book.read.page.provider.EpubNightTint
 import io.legado.app.ui.book.read.page.provider.TextPageFactory
 import io.legado.app.ui.widget.dialog.FootnoteDialog
 import io.legado.app.ui.widget.dialog.MediaDialog
@@ -201,7 +202,17 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        bg.color?.let { canvas.drawColor(it) }
+        /* P4-33：夜间必须反色。
+         *
+         * 结构化数据里存的**一律是书里写的白天原色**（见 `TextChapterLayout` 落盘注释），
+         * 夜间反色统一在绘制层做 —— 盒子底色 / 边框 / 文字 / 阴影全都过了
+         * [EpubNightTint]，只有这里漏了。后果真机可见：《诡秘之主》简介页那块
+         * `bgcolor="#CC9966"` 土黄底夜间仍是土黄，而压在它上面的正文已经被反成浅色，
+         * 对比度直接塌掉（土黄底 + 白字）。
+         *
+         * [EpubNightTint.apply] 是纯位运算、alpha 原样保留，白天走的是原样返回分支，
+         * 所以这一行对白天零影响。 */
+        bg.color?.let { canvas.drawColor(EpubNightTint.apply(it, AppConfig.isNightTheme)) }
         val href = bg.background.imageHref
         if (href.isNullOrBlank()) return
         /* 书可能已经切走（ReadBook.book 变成另一本），此时不画 —— 画错书的底图

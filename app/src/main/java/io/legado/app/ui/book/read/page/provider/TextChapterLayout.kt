@@ -2255,7 +2255,11 @@ class TextChapterLayout(
                         setTypeGallery(
                             book = book,
                             gallery = gallery,
-                            hasMore = index < paragraphs.lastIndex
+                            hasMore = index < paragraphs.lastIndex,
+                            /* P4-33：容器 `margin-top`（`.gallery-pic{margin:8em 0 .5em}`）。
+                             * 图集整块收成一段，容器不产段 ⇒ 这段边距本来无处安放，
+                             * 图贴死在页眉下（未做项 #4）。 */
+                            spaceBeforeEm = para.spaceBeforeEm
                         )
                     }
                 }
@@ -3020,7 +3024,12 @@ class TextChapterLayout(
      * 不换页的后果是正文接着排在圆点下面，而图集占满了整页 ⇒ 那几行字永远看不见
      * （看得见的那点会盖在圆点上）。
      */
-    private suspend fun setTypeGallery(book: Book, gallery: EpubGallery, hasMore: Boolean) {
+    private suspend fun setTypeGallery(
+        book: Book,
+        gallery: EpubGallery,
+        hasMore: Boolean,
+        spaceBeforeEm: Float = 0f
+    ) {
         /* D-06b：**滚动模式逐帧成页**。
          *
          * 滚动模式下页面是竖着叠的，横向拖动会被当成竖向滚动的一部分（`ReadView`
@@ -3036,15 +3045,23 @@ class TextChapterLayout(
                 setTypeGalleryPage(
                     book = book,
                     gallery = EpubGallery(listOf(frame)),
-                    hasMore = hasMore || index < gallery.size - 1
+                    hasMore = hasMore || index < gallery.size - 1,
+                    /* P4-33：顶距只给第一帧。滚动模式下每帧都是一页，
+                     * 每页都推 8em 等于帧与帧之间凭空多出一大块空白。 */
+                    spaceBeforeEm = if (index == 0) spaceBeforeEm else 0f
                 )
             }
             return
         }
-        setTypeGalleryPage(book, gallery, hasMore)
+        setTypeGalleryPage(book, gallery, hasMore, spaceBeforeEm)
     }
 
-    private suspend fun setTypeGalleryPage(book: Book, gallery: EpubGallery, hasMore: Boolean) {
+    private suspend fun setTypeGalleryPage(
+        book: Book,
+        gallery: EpubGallery,
+        hasMore: Boolean,
+        spaceBeforeEm: Float = 0f
+    ) {
         if (pendingTextPage.lines.isNotEmpty()) {
             prepareNextPageIfNeed()
         }
@@ -3069,9 +3086,21 @@ class TextChapterLayout(
          * 每翻一帧图的大小都变一次（视觉上像在缩放）。 */
         val captionBand = base * (1.15f + 0.9f * 2f + 0.35f)
         val dotsBand = 14.dpToPx().toFloat()
-        val imageTop = pageTop + base * 0.2f
+        /* P4-33：图集容器自己的 `margin-top`（`.gallery-pic{margin:8em 0 .5em}`）。
+         *
+         * 图集整块收成一段、容器不产段，所以这段边距没有段可以承载 —— 以前直接丢弃，
+         * 真机上图集成了一进页就贴住页眉（未做项 #4）。这里把它加进「图的上沿」。
+         *
+         * 🔴 必须有上界：8em 在窄屏上就是版心高度的 1/4，无脑推下去会把图压成一细条
+         * （`imageBottom` 原来的 `coerceAtLeast(imageTop + 3 行)` 更糟 —— 那会让图溢出
+         * 页面、盖住图注和圆点）。所以先把「图的下沿」定死，再让顶距最多吃掉
+         * 「剩余高度 - 3 行」那么多。 */
         val imageBottom = (pageBottom - captionBand - dotsBand)
-            .coerceAtLeast(imageTop + base * 3f)
+            .coerceAtLeast(pageTop + base * 3.2f)
+        val maxTopShift =
+            (imageBottom - pageTop - base * 0.2f - base * 3f).coerceAtLeast(0f)
+        val topShift = (spaceBeforeEm * base).coerceIn(0f, maxTopShift)
+        val imageTop = pageTop + base * 0.2f + topShift
         val left = absStartX.toFloat()
         val imageRect = android.graphics.RectF(
             left, imageTop, left + visibleWidth.toFloat(), imageBottom

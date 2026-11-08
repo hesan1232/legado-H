@@ -313,6 +313,22 @@ class EpubParagraphBuilder(
         return path
     }
 
+    /**
+     * 图集容器的 `margin-top` 折成 em（P4-33，见图集段构造处的注释）。
+     *
+     * `style.margin.topPx` 已经是「按 baseTextSizePx 把 em/rem/pt 折好的像素」，
+     * 这里反算回 em 存进 [EpubParagraph.spaceBeforeEm]，运行期再乘当前字号 ——
+     * 读者改字号时图集顶距跟着缩放，而不是永远停在解析那一刻的 8 行。
+     *
+     * 只认 `margin-top`：`.gallery-pic{margin:8em 0 .5em}` 的下边距写在
+     * `margin-bottom`，图集画完就换页，那 0.5em 落在页面之外，不必消费。
+     */
+    private fun gallerySpaceBeforeEm(style: EpubComputedStyle): Float {
+        val top = style.margin.topPx
+        if (top <= 0f || baseTextSizePx <= 0f) return 0f
+        return top / baseTextSizePx
+    }
+
     private fun walk(element: Element, parentStyle: EpubComputedStyle, link: String?) {
         val style = computer.compute(element, parentStyle, rulesOf(element), baseHref)
         if (style.isHidden) return
@@ -331,8 +347,17 @@ class EpubParagraphBuilder(
                 type = EpubParaType.GALLERY,
                 text = "",
                 align = EpubParaAlign.CENTER,
-                /* 图集本身的段距给 0：它独占整页，上下留白由页面几何决定，
-                 * 再加 0.3em 会让图被挤出可见区。 */
+                /* P4-33：图集容器自己的 `margin-top` 要留下来。
+                 *
+                 * `.duokan-image-gallery{gallery-pic; margin:8em 0 .5em}` —— 这段边距写在
+                 * **容器**上，而容器本身不产段（图集整块被收成一个段落），于是 8em 无处安放：
+                 * 图集强制从新页开始，`imageTop` 只有固定的 `0.2 行` ⇒ 真机上图集紧贴页眉、
+                 * 与上文（上一页末行）之间完全没有间隔（未做项 #4）。
+                 *
+                 * 折成 **em** 而不是 px：解析期的 px 是按当时的 `baseTextSizePx` 算的，
+                 * 读者改字号后要等比缩放，只有 em 能做到（同 [EpubParagraph.spaceBeforeEm]
+                 * 的口径）。图集段不进 [flush] 的段距夹持，所以 8em 不会被压成 1em。 */
+                spaceBeforeEm = gallerySpaceBeforeEm(style),
                 gallery = gallery,
                 className = element.className().ifBlank { null }
             )

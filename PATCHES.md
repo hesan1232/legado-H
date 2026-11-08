@@ -2098,8 +2098,9 @@ viewBox 坐标不下字段 —— `kindOverride != null` 即跳过）→ `M|` �
 已坏才升级整章中断。🔴 跳过段必须维持字符守恒：文本段补 `\n`、HR 段补 `HR_PLACE_CHAR`，
 不补的话后面所有行 `chapterPosition` 集体前移。
 
-**待真机定位**：#78 封面不全屏（用户截图里没有 legado 封面图，P4-22 的 cover 物理屏宽
-修复未覆盖用户场景，需要截图）、#80 精确异常栈（下一包装上后看 AppLog 的段级上下文）。
+**待真机定位**：#80 精确异常栈（下一包装上后看 AppLog 的段级上下文）。
+（原列的「#78 封面不全屏」已由 P4-31 收口 —— `getBody` 的封面兜底把真实 `<svg>` 顶掉了，
+删掉兜底后 `imageKind` 才是 `FULLSCREEN`，见本文件 #60。）
 
 单测：双变体 **607 / 0 / 0**（+8：`EpubIllustrationPageTest` 5、`EpubImageAttrWidthTest` +3）。
 
@@ -2280,6 +2281,49 @@ P4-22 为「铺满」改成 cover，代价是把封面左右的金框裁掉，�
 
 单测：**635 × 2** 全绿（几何判据在 `TextLine`/`TextPage` 上，属 Android 依赖类，
 现无 Robolectric，未新增用例；本次只跑回归验证无破坏）。
+
+### 62. `P4-33` 页面背景夜间没反色 + 图集容器 margin-top 丢失 + 两条过期文档
+
+**（a）页面背景色夜间不反色**（用户 2026-11-08 报，自查代码确认）
+
+`ContentTextView.drawPageBackground` 里 `canvas.drawColor(bg.color)` 直接把**书里写的白天原色**
+涂上去，没过 `EpubNightTint` —— 而盒子底色 / 边框 / 文字 / 阴影全都过了
+（`TextLine` 757/770/786/915、`TextColumn` 171）。落盘注释（`TextChapterLayout` 1696）写得很清楚：
+「只存白天原色，夜间反色在绘制层做」，这条是唯一的漏点。
+
+后果：《诡秘之主》简介页 `bgcolor="#CC9966"` 土黄底夜间仍是土黄，而压在它上面的正文已被反成
+浅色 ⇒ 对比度塌掉。改法一行：
+`canvas.drawColor(EpubNightTint.apply(it, AppConfig.isNightTheme))`。
+`apply` 白天原样返回，对非夜间零影响。
+
+**（b）图集容器 `margin:8em 0 .5em` 无处安放**（未做项 #4）
+
+`.duokan-image-gallery{gallery-pic; margin:8em 0 .5em}` 的边距写在**容器**上，而图集整块在
+`walk` 里被提前收成一个段落（`EpubParaType.GALLERY`，不递归子节点）⇒ 容器自己的样式从未参与
+段距计算。图集又强制新页开始，`imageTop` 只有固定的 `0.2 行`，真机上就是「图贴住页眉」
+（视觉上像与上一页末行贴死）。
+
+改法三条：
+1. `EpubParagraphBuilder` 给图集段写 `spaceBeforeEm = style.margin.topPx / baseTextSizePx`
+   —— 折成 **em** 而不是 px：解析期的 px 按当时字号算，读者改字号后要等比缩放。
+   图集段不走 `flush()` 的 `maxSpaceEm` 夹持，所以 8em 不会被压成 1em。
+2. `TextChapterLayout.setTypeGallery/Page` 收 `spaceBeforeEm`，加进 `imageTop`。
+3. 🔴 **必须有上界**：先把「图的下沿」（`pageBottom - captionBand - dotsBand`）定死，
+   顶距最多吃掉「剩余 - 3 行」。否则 8em 在窄屏上是版心高度的 1/4，会把图压成一条；
+   而原来的 `coerceAtLeast(imageTop + 3 行)` 更糟 —— 图会溢出页面、盖住图注与圆点。
+   滚动模式（一帧一页）只给**第一帧**加，否则帧与帧之间凭空多出一大块空白。
+
+`spaceBeforeEm` 早在落盘格式里（`P|` 第 6 格），但老缓存图集段该值全是 0 ⇒ 升版
+`#EPUBP21` → `#EPUBP22` 才会重算。
+
+**（c）清掉两条过期文档**
+
+- `未做项清单.md` **#40「画廊：全屏看图 / 双击放大」**：`ContentTextView.galleryTap` 早就在
+  `isOnImage` 分支里 `PhotoDialog(frame.src, isBook = true)`（P4-11 就已接线，#35 有记录），
+  描述停在 P4-24 之前的状态。
+- `未做项清单.md` **#38b「封面不全屏（待真机信息）」**：停在 P4-22 的「FULLSCREEN 用物理屏宽」
+  时期；真因是 P4-31 的 `getBody` 封面兜底（见本文件 #60），已收口。
+  顺带把本文件 #56 里「待真机定位 #78 封面不全屏」那句改成已解决，免得下次又被当成待办。
 
 ### 出包校验（`3.26.110719` / versionCode 10068）—— 含 P4-30 / P4-31 / P4-31b / P4-31c
 

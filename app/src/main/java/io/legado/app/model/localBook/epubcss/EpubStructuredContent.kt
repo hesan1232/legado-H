@@ -140,10 +140,14 @@ class StructuredChapter(
  *   imageSrc 被拼成 `OEBPS/Text/OEBPS/Images/...` 双前缀 ⇒ `getByHref` 找不到
  *   ⇒ 真机「封面好了、正文插图整片感叹号」。不升版 = 老缓存里全是双前缀坏路径，
  *   decode 成功、永不重算，正文图永远不会自愈。
+ * P4-33 图集段开始消费容器 `margin-top`（`spaceBeforeEm` 从 0 变成 `8em`）
+ *   ⇒ `#EPUBP21` → `#EPUBP22`。
+ *   字段本身早就在落盘格式里，只是老缓存里图集段的 `spaceBeforeEm` 全是 0 ——
+ *   不升版 = 已有缓存不会重算，图集依旧贴着页眉。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP21"
+    const val HEADER = "#EPUBP22"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"

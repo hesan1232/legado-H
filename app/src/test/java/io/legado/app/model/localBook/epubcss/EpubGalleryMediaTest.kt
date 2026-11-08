@@ -76,9 +76,34 @@ class EpubGalleryMediaTest {
         assertTrue("图集里的图片不能再各占一段", paragraphs.none { it.type == EpubParaType.IMAGE })
     }
 
+    /**
+     * P4-33：图集容器自己的 `margin-top` 必须留下来（未做项 #4）。
+     *
+     * 诡秘 `style.css` 里 `.gallery-pic{margin:8em 0 .5em}`，而图集整块被收成一段、
+     * 容器样式从不参与段距 ⇒ 真机上图集一进页就贴住页眉。这里断言它被**折成 em**
+     * 存进段里（不是 px：读者改字号后要等比缩放）。
+     */
     @Test
-    fun galleryCell_isNotTreatedAsContainer() {
-        val doc = Jsoup.parse(
+    fun galleryContainerMarginTop_becomesSpaceBeforeEm() {
+        val paragraphs = build(
+            """
+            <style>.gallery-pic{margin:8em 0 .5em}</style>
+            $galleryHtml
+            """.trimIndent()
+        )
+        val gallery = paragraphs.first { it.isGallery }
+        assertEquals("8em 折成 8（运行期再乘字号）", 8f, gallery.spaceBeforeEm, 0.05f)
+    }
+
+    /** 没写 margin 时不能凭空多出段前距（图集本来就从新页开始） */
+    @Test
+    fun galleryWithoutMargin_hasNoSpaceBefore() {
+        val gallery = build(galleryHtml).first { it.isGallery }
+        assertEquals(0f, gallery.spaceBeforeEm, 0.001f)
+    }
+
+    @Test
+    fun galleryCell_isNotTreatedAsContainer() {        val doc = Jsoup.parse(
             """<div class="duokan-image-gallery-cell"><img src="../Images/00.jpg"/>
                <p class="duokan-image-maintitle">单格</p></div>"""
         )
