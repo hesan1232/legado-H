@@ -2333,6 +2333,19 @@ P4-22 为「铺满」改成 cover，代价是把封面左右的金框裁掉，�
 - 签名：V3，证书 SHA-256 `0e80dd0c…80270`（与历史包同证书）
 - dex：`#EPUBP21`=1、`#EPUBP20`=0（`resolveIfRelative` / `EpubPath` 被 R8 改名，计数 0 属正常）
 
+### 出包校验（`3.26.110816` / versionCode 10071）—— 含 P4-32 / P4-33
+
+- commit：`1170983`（P4-32）、`59e4a09`（P4-33）
+- 单测：debug / release **637 / 0 / 0**（套件各 52；较 10068 的 635 多 2 条：图集容器 margin）
+- 包：`legado_app_3.26.110816.apk`，19.5 MiB（20458831 B），`versionCode 10071`（> 已装 10068）
+- 签名：V3，证书 SHA-256 `0e80dd0c8c5647bbf37055672707432e078e7d19278992c7ee2d863c3ad80270`
+  （与历史包同证书，可直接覆盖安装）
+- dex：`#EPUBP22`=**2**、`#EPUBP21`=**0**（落盘版本头已换，老缓存强制重算）
+  - 🔴 `renderTop` / `renderBottomOverflow` / `applyBleedOverlay` / `EpubNightTint` /
+    `gallerySpaceBeforeEm` 计数**全为 0 是正常的**：`minifyEnabled true`，R8 把字段名、
+    私有方法名、object 名全部改写了。只有 **字符串常量**（版本头）能用来做 dex 断言。
+    以后别再拿符号名当证据，会误判成「补丁没进去」。
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批
