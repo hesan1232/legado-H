@@ -1,6 +1,7 @@
 package io.legado.app.help.book
 
 import io.legado.app.model.analyzeRule.AnalyzeUrl
+import io.legado.app.model.localBook.epubcss.EpubParagraph
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import java.util.regex.Pattern
@@ -34,9 +35,14 @@ object ContentImgOptions {
         "<img[^>]*?\\ssrc\\s*=\\s*'([^']*(?:'[^>]+\\})?)'[^>]*>"
     )
 
-    private const val ATTR_CLICK = "data-img-click"
-    private const val ATTR_STYLE = "data-img-style"
-    private const val ATTR_WIDTH = "data-img-width"
+    /**
+     * 属性名与 [EpubParagraph] 共用（P4-35）：结构化路径的 builder 读同一套名字。
+     *
+     * 一个字符串两处写，迟早有一处忘记改 ⇒ 表现为「Web 端点评测好的点击，App 里没有」。
+     */
+    private const val ATTR_CLICK = EpubParagraph.IMG_CLICK_ATTR
+    private const val ATTR_STYLE = EpubParagraph.IMG_STYLE_ATTR
+    private const val ATTR_WIDTH = EpubParagraph.IMG_WIDTH_ATTR
 
     /**
      * @return 新 HTML；没有可搬的选项就原样返回（连字符串都不重建）

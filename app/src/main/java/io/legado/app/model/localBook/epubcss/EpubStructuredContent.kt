@@ -144,10 +144,15 @@ class StructuredChapter(
  *   ⇒ `#EPUBP21` → `#EPUBP22`。
  *   字段本身早就在落盘格式里，只是老缓存里图集段的 `spaceBeforeEm` 全是 0 ——
  *   不升版 = 已有缓存不会重算，图集依旧贴着页眉。
+ * P4-35 书源图片的 `click`（`<img src="url,{'click':…}">`）不再丢失，写进 `C|` 行
+ *   ⇒ `#EPUBP22` → `#EPUBP23`。
+ *   不升版 = 老缓存里书源正文的 [EpubParagraph.imageClicks] 全是空 ⇒ 段评气泡
+ *   「看得见、点不动」永远不会自愈（用户报的就是这个）。EPUB 侧此值一直来自脚注，
+ *   格式没变，只是书源这条路第一次真的往里写东西。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP22"
+    const val HEADER = "#EPUBP23"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"

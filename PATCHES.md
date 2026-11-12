@@ -2358,6 +2358,57 @@ P4-22 为「铺满」改成 cover，代价是把封面左右的金框裁掉，�
 其余链路已复核无第二处裁剪：`ContentTextView.onDraw` 裁的是整页渲染视图（P4-4 起铺满），
 `ImageColumn` 按 `[0, lineHeight]` 满高画，`TextLine` 的录制高度就是行高。
 
+### 64. `P4-35` 书源精排下「点图跑脚本」整类失效（段评气泡点不动）
+
+真机反馈：「更新完，阅读界面的图片没办法点击了，之前的段评啥的」，配的是一张段评气泡：
+
+```html
+<img src="data:image/svg+xml;base64,PHN2Zy…,{'click':'fqTap(java,cache,source,book,
+     chapter,"para","7471635971717480984","25","26")','style':'text'}">
+```
+
+**根因：`src` 里挂的选项串，结构化路径从来没人读。**
+
+`src="url,{options}"` 是**压平路径**的历史约定：`AppPattern.imgPattern` 用**宽容正则**
+把它整段抓下来（`[^"]*(?:"[^>]+\})?` 允许属性值里出现 `"`），再用 `paramPattern` 按 `,{`
+切开，`click` 直接进 `ImageColumn.click`。
+
+精排打开后（`useStructuredEpub` 默认 true + `LayoutMode.PRECISE` + 书源有 `.rh`），
+书源正文改走 `SourceStructuredLoader` → `EpubParagraphBuilder` —— 那套是 EPUB 语义，
+只认纯 `src` + `<a href>`，`imageClicks` 只有脚注一条来源。于是：
+
+1. `click` 丢失 ⇒ 气泡**看得见、点不动**（图能显示是因为 `AnalyzeUrl` 也用同一规则
+   把 `,{…}` 切掉了，地址本身没坏）；
+2. 更隐蔽的第二层：按 HTML 规范 `src="…"para"…"` 在第一个 `"` 就结束，**jsoup 会把
+   后半截当成别的属性** ⇒ 结构化拿到的地址已经被砍成
+   `…,{'click':'fqTap(java,cache,source,book,chapter,`。压平路径不受影响正是因为它扫原文。
+
+**改法（两步，都必须有）**
+
+- `SourceStructuredLoader.buildFromHtml`：解析**之前**先跑 `ContentImgOptions.normalize(raw)`
+  —— 这是现成的字符串级搬家（Web 端已用很久），把选项串变成 `data-img-click` /
+  `data-img-width` / `data-img-style`，属性值里的 `"` 走 `&quot;`。jsoup 于是拿到合规 HTML，
+  地址不再被砍。
+- `EpubParagraphBuilder`：新增 `imgClickOf(element)` 读 `data-img-click`，
+  行内图与独立图两条路都接进 `imageClicks`（**脚本优先于脚注**：脚本是这本书的交互，
+  脚注是出版惯例，同时存在时脚本更具体）；`attrWidthPxOf` 也认 `data-img-width`。
+- 属性名常量提到 `EpubParagraph`，`ContentImgOptions` 引用同一份 —— 两处各写一个字面量
+  迟早有一处忘改，表现就是「Web 端测好的点击，App 里没有」。
+
+落盘 `#EPUBP22` → `#EPUBP23`：老缓存里书源正文的 `imageClicks` 全是空，不升版则
+「气泡点不动」永不重算自愈。
+
+单测 `SourceStructuredImgClickTest`（5 条）：
+- 行内图 `click` 选项 → `imageClicks`，且 `src` 只剩地址；
+- **`data:` URI 的真机形态**（base64 自带一个逗号）必须只在 `,{` 处切，不能被砍断；
+- 独立图带 `click`+`width` → `IMAGE` 段、`attrWidthPx=120`、`imageClicks` 有值；
+- 无选项的普通图不许凭空造出点击；
+- 坏 JSON **保守不动**该 `img`（现状「能显示、不能点」优于「地址被砍半截、图没了」）。
+
+🔴 这条也解释了一个更早的疑点：书源精排下「图片样式 / 宽度」选项同样不生效 ——
+`style:"FULL"`（整屏图）在结构化里只会按原图尺寸居中。本次只补 `click`/`width`，
+`style` 的语义（行内 vs 独立成段）**结构化层由 DOM 位置决定，不按选项走**，保持现状。
+
 ### 出包校验（`3.26.111223` / versionCode 10072）—— 含 P4-34
 
 - 单测：debug / release **643 / 0 / 0**（套件各 53；较 10071 的 637 多 6 条 `PageRenderShiftTest`）

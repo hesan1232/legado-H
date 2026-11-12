@@ -98,7 +98,20 @@ object SourceStructuredLoader {
          * `background:url(bg.jpg)` 会被 `ImageProvider` 当成一个不存在的相对路径，
          * 表现为「书源作者写了背景图，阅读器一片空白」。 */
         val absoluteCss = absolutizeCssUrls(css, baseHref)
-        val html = if (absoluteCss.isNullOrBlank()) raw else "$raw\n<style>\n$absoluteCss\n</style>"
+        /* P4-35：`src="url,{options}"` 必须在 **jsoup 解析之前**拆成 `data-img-*`。
+         *
+         * 书源写的 `<img src="…,{'click':'fqTap(…,"para","25")'}">` 里带裸 `"`，
+         * 按 HTML 规范属性值在第一个 `"` 就结束了 ⇒ jsoup 会把后半截当成别的属性，
+         * 地址被砍成 `…,{'click':'fqTap(java,cache,source,book,chapter,`。
+         * 压平路径不受影响是因为它用 `AppPattern.imgPattern` 这个**宽容正则**直接扫原文
+         * （`[^"]*(?:"[^>]+\})?` 允许属性值里出现引号）。
+         *
+         * [ContentImgOptions.normalize] 就是对这套写法做的字符串级搬家（且已被 Web 端
+         * 用了很久），复用它 → 结构化路径拿到的是干净、合规的 HTML，顺带把
+         * `click`/`width` 保留在属性上。 */
+        val normalizedRaw = ContentImgOptions.normalize(raw)
+        val html = if (absoluteCss.isNullOrBlank()) normalizedRaw
+        else "$normalizedRaw\n<style>\n$absoluteCss\n</style>"
 
         /* `parseBodyFragment`：raw 本来就只是正文片段（`normalize` 取的是 `doc.body().html()`），
          * 用 `parse` 会造出 `<html><head><body>` 三层容器，builder 会给它多算一层块。 */

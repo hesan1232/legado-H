@@ -326,6 +326,31 @@ data class EpubParagraph(
 
         /** 同上，字符形态（逐字符比较用，避免每次都建 String） */
         const val INLINE_IMAGE_PLACEHOLDER_CHAR = '\u88AE'
+
+        /**
+         * 图片点击动作的属性名（P4-35）。
+         *
+         * 书源正文的写法是 `<img src="url,{'click':'fqTap(...)','style':'text'}">`
+         * —— 选项串挤在 `src` 里，这是压平路径的历史约定（`AppPattern.imgPattern`
+         * + `paramPattern` 拆）。EPUB 侧没有这套东西，所以结构化路径复用的
+         * [EpubParagraphBuilder] 只认纯 `src` + `<a href>`：书源走精排后
+         * **点击动作整条丢失**，段评气泡看得见、点不动。
+         *
+         * 解法是**在入口处搬家**：[io.legado.app.help.book.ContentImgOptions] 用字符串级
+         * 正则（与压平路径同构，能容忍属性值里的 `"`）把选项串拆成 `data-img-*` 属性，
+         * builder 再读这里 → [imageClicks]。
+         *
+         * 🔴 必须在 `Jsoup.parse` **之前**做：`src="…"para"…"` 这种写法按 HTML 规范
+         * 属性在第一个 `"` 就结束了，jsoup 会把后半截当成别的属性 —— 等拿到 DOM 再拆
+         * 已经来不及，地址早被砍断。
+         */
+        const val IMG_CLICK_ATTR = "data-img-click"
+
+        /** 书源选项串里的 `width`（同 [IMG_CLICK_ATTR] 的搬家通道） */
+        const val IMG_WIDTH_ATTR = "data-img-width"
+
+        /** 书源选项串里的 `style`（`text` = 行内，其余 = 独立图；本层只作记录） */
+        const val IMG_STYLE_ATTR = "data-img-style"
     }
 }
 

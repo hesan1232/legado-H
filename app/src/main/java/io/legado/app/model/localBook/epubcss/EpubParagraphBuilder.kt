@@ -1069,10 +1069,25 @@ class EpubParagraphBuilder(
         if (src.isEmpty()) return
         /* P4-31c：同 [addImage]，幂等解析（脚注 note.png 等行内图走这条路）。 */
         inlineImages += EpubPath.resolveIfRelative(baseHref, src)
-        /* 🔴 无条件 push（无动作时是空串）：两个列表必须等长，下标才对得上。 */
-        inlineImageClicks += footnote?.let { EpubFootnote.clickOf(it) }.orEmpty()
+        /* 🔴 无条件 push（无动作时是空串）：两个列表必须等长，下标才对得上。
+         *
+         * P4-35：`click` 属性（书源 `src,{options}` 拆出来的）**优先于**脚注 ——
+         * 书源里「点开段评」的气泡图不带脚注语义，带的是脚本。两者同时存在时
+         * 脚本更具体（脚注是 EPUB 的出版惯例，脚本是这本书的交互），所以先脚本。 */
+        inlineImageClicks += (imgClickOf(element) ?: footnote?.let { EpubFootnote.clickOf(it) }).orEmpty()
         appendText(EpubParagraph.INLINE_IMAGE_PLACEHOLDER, markerStyleOf(style, footnote), link)
     }
+
+    /**
+     * 图片的点击动作（P4-35）。
+     *
+     * 只有书源正文需要它：压平路径把 `src,{options}` 里的 `click` 直接取出来用，
+     * 结构化路径走的是 [EpubParagraph.IMG_CLICK_ATTR]（由
+     * [io.legado.app.help.book.SourceStructuredLoader] 在入口处搬进去）。
+     * EPUB 永远为空 —— 书里没有「点图跑脚本」这种概念。
+     */
+    private fun imgClickOf(element: Element): String? =
+        element.attr(EpubParagraph.IMG_CLICK_ATTR).trim().ifEmpty { null }
 
     /**
      * 脚注标记（`.duokan-footnote img`）的字号补偿（P4-23b）。
@@ -1168,8 +1183,11 @@ class EpubParagraphBuilder(
                 baseTextSizePx = baseTextSizePx
             ),
             /* P4-6：`<p><a href="#fn"><img note.png></a></p>` 这种孤立图标走的是
-             * 独立图片段（没有相邻文字），点击动作同样要带上。 */
-            imageClicks = if (footnote == null) emptyList() else listOf(EpubFootnote.clickOf(footnote))
+             * 独立图片段（没有相邻文字），点击动作同样要带上。
+             * P4-35：书源的脚本点击（`data-legado-click`）优先于脚注，理由同行内图。 */
+            imageClicks = (imgClickOf(element)
+                ?: footnote?.let { EpubFootnote.clickOf(it) })
+                ?.let { listOf(it) } ?: emptyList()
         )
     }
 
@@ -1227,7 +1245,11 @@ class EpubParagraphBuilder(
      * `height="120" width="900"` 的拉伸语义多看自己都不支持，别引入。
      */
     private fun attrWidthPxOf(element: Element): Float {
+        /* P4-35：书源选项串里的 `width` 被搬到 `data-img-width`（见
+         * [ContentImgOptions]）—— 它和 HTML 原生 `width` 是同一件事的不同来源，
+         * 只是用不同名字才能在「拆 src」时不和站点自己的属性混在一起。 */
         val raw = element.attr("width").trim()
+            .ifEmpty { element.attr(EpubParagraph.IMG_WIDTH_ATTR).trim() }
         if (raw.isEmpty() || raw.endsWith("%")) return 0f
         val n = raw.toFloatOrNull() ?: return 0f
         return if (n > 0f) n else 0f

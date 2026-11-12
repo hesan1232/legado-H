@@ -259,8 +259,11 @@ class EpubStructuredContentTest {
          * 顺带逼自己确认一次「老缓存要不要失效」。
          *
          * P4-33 图集段开始消费容器 `margin-top`（`spaceBeforeEm` 0 → `8em`）
-         * ⇒ `#EPUBP21` → `#EPUBP22`。字段本来就在落盘格式里，只是老缓存里全是 0。 */
-        assertEquals("#EPUBP22", EpubStructuredContent.HEADER)
+         * ⇒ `#EPUBP21` → `#EPUBP22`。字段本来就在落盘格式里，只是老缓存里全是 0。
+         *
+         * P4-35 书源图片的 `click` 写进 `C|` 行（此前书源这条路永远是空）
+         * ⇒ `#EPUBP22` → `#EPUBP23`。不升版 = 段评气泡「看得见、点不动」不自愈。 */
+        assertEquals("#EPUBP23", EpubStructuredContent.HEADER)
     }
 
     @Test
