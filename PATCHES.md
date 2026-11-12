@@ -2325,6 +2325,50 @@ P4-22 为「铺满」改成 cover，代价是把封面左右的金框裁掉，�
   时期；真因是 P4-31 的 `getBody` 封面兜底（见本文件 #60），已收口。
   顺带把本文件 #56 里「待真机定位 #78 封面不全屏」那句改成已解决，免得下次又被当成待办。
 
+### 63. `P4-34` 出血图仍被裁：P4-32 的录制平移符号写反了
+
+真机复验：「原来的 legado-E 的出血图有问题，实测顶部会被裁剪掉一部分」。复核后确认
+**P4-32 的第一版不但没修好，还把剔除量翻了一倍**。
+
+`contentY` 是正文坐标，`S` 是录制画布平移，`P` 是贴图平移，`r = renderTop`：
+
+| | 约束 | 解 |
+|---|---|---|
+| 录制侧 | 正文 `y = -r`（出血图顶）要落进图片 `0` | `S = +r` |
+| 贴图侧 | 正文 `y = 0` 要落在页面 `relativeOffset` | `P = relativeOffset - r` |
+
+两式等价于 `S + P = relativeOffset`（整体不漂）。P4-32 写成 `S = -r`：
+
+```
+页面坐标 = contentY + S + P = contentY + (-r) + (relativeOffset - r) = contentY + relativeOffset - 2r
+```
+
+⇒ 出血图顶从 `-r` 变成 `-2r`（**剔除两倍页眉高**），整页还被上推 `2r`（正文贴着页眉）。
+这就是「改完看着更不对」的原因。
+
+改法（`PageRenderShift.kt`，新增纯函数对象，两端的量只有一个来源）：
+
+- `recordDy(r) = +r`、`drawDy(r, off) = off - r`、`pictureHeight(r, h, pad) = r + h + pad`、
+  `contentToPage(y, r, off) = y + off`（恒等式，用来在测试里锁住 `S + P`）
+- `TextPage.render()` / `draw()` 全部改成调它，不再手写符号
+- 新增 `PageRenderShiftTest`（6 条）：出血顶必须映射到图片 `0`；`recordDy` 必须为正
+  （专拦「手滑改符号」）；`contentToPage` 与 `r` 无关；`r = 0` 退化回老行为；
+  图高装得下出血带 + 正文；普通页图高不变（不白占内存）
+
+其余链路已复核无第二处裁剪：`ContentTextView.onDraw` 裁的是整页渲染视图（P4-4 起铺满），
+`ImageColumn` 按 `[0, lineHeight]` 满高画，`TextLine` 的录制高度就是行高。
+
+### 出包校验（`3.26.111223` / versionCode 10072）—— 含 P4-34
+
+- 单测：debug / release **643 / 0 / 0**（套件各 53；较 10071 的 637 多 6 条 `PageRenderShiftTest`）
+- 包：`legado_app_3.26.111223.apk`，19.5 MiB（20458824 B），`versionCode 10072`
+- 签名：V3，SHA-256 `0e80dd0c…80270`（同历史证书，可覆盖安装）
+- dex：`#EPUBP22`=**2**、`#EPUBP21`=0、`#EPUBP20`=0
+- 🔴 `PageRenderShift` **在 mapping.txt 里查不到是正常的**：R8 把整个 object 内联进了
+  `TextPage.render/draw`，类被删（`usage.txt` 里能看到
+  `PageRenderShift` + `contentToPage` 被移除的痕迹，反过来证明它确实参与了本次编译）。
+  核实「补丁进了包」只能靠 `usage.txt`/`mapping.txt` 的输入痕迹或字符串常量，不能靠符号名。
+
 ### 出包校验（`3.26.110719` / versionCode 10068）—— 含 P4-30 / P4-31 / P4-31b / P4-31c
 
 - commit：`e91efc4`（P4-30）、`22651a3`（P4-31 + 31b + 31c）

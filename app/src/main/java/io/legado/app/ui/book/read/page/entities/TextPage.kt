@@ -20,6 +20,7 @@ import io.legado.app.ui.book.read.page.provider.BoxAlpha
 import io.legado.app.ui.book.read.page.provider.BoxGroup
 import io.legado.app.ui.book.read.page.provider.BoxSeam
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
+import io.legado.app.ui.book.read.page.provider.PageRenderShift
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.canvasrecorder.recordIfNeeded
 import io.legado.app.utils.dpToPx
@@ -370,9 +371,10 @@ data class TextPage(
          * 表现为「拖动时图不动、松手才跳」。 */
         if (AppConfig.optimizeRender && gallery == null) {
             render(view)
-            /* P4-32：录制区比正文坐标原点高 [renderTop]（出血图画进了页眉里），
-             * 所以贴图位置要跟着上移同样距离，否则整页会凭空下沉一截。 */
-            canvas.withTranslation(0f, relativeOffset - renderTop.toFloat()) {
+            /* P4-32 / P4-34：图片顶上那 [renderTop] 是出血区（正文坐标的负 y），
+             * 贴回去时要往页面上方之外挪同样距离；与录制侧的量必须成对，
+             * 见 [PageRenderShift] 的两行推导。 */
+            canvas.withTranslation(0f, PageRenderShift.drawDy(renderTop, relativeOffset)) {
                 canvasRecorder.draw(this)
             }
         } else {
@@ -538,14 +540,24 @@ data class TextPage(
          * 比直接画两遍还慢。图集页只有一帧图 + 几行字，直画的代价可以接受。 */
         if (gallery != null) return false
         val top = renderTop
-        return canvasRecorder.recordIfNeeded(view.width, top + renderHeight + 10.dpToPx()) {
+        return canvasRecorder.recordIfNeeded(
+            view.width,
+            PageRenderShift.pictureHeight(top, renderHeight, 10.dpToPx())
+        ) {
             //高度留余，避免图片过高时被截断 下划线最远10dp
-            /* P4-32：录制区必须把**负 y** 也算进去。出血图（`duokan-bleed:…top…`）
-             * 与全屏图的 `lineTop` 是 `-contentTopInset`（画进页眉/状态栏），
-             * 录制层却从正文坐标 `y = 0` 起算 ⇒ 真机上出血图顶部被削掉一截，
-             * 缺口正好是页眉高度（用户描述「顶部有一部分被页眉切割/不显示」）。
-             * 往上扩 [renderTop]，并把录制画布上移同样的距离。 */
-            withTranslation(0f, -top.toFloat()) {
+            /* P4-32 / P4-34：录制区必须把**负 y** 也算进去。
+             *
+             * 出血图（`duokan-bleed:…top…`）与全屏图的 `lineTop` 是
+             * `-contentTopInset`（画进页眉/状态栏），而 `Picture.beginRecording` 的裁剪
+             * 矩形是 `[0,w] × [0,h]`，**负 y 的内容会被 Skia 直接剔除** ——
+             * 这就是真机上「出血图顶部被削掉一截、缺口正好是页眉高度」的成因。
+             *
+             * 🔴 平移方向是 **+top**（往下推），不是 `-top`。
+             * 推导见 [PageRenderShift]：要让正文坐标 `-top` 落进图片 `0`，
+             * 只有 `contentY + S = 0` 在 `contentY = -top` 时成立 ⇒ `S = +top`。
+             * P4-32 第一版写成 `-top`，两处平移叠加后把顶部剔掉**两倍**页眉高度，
+             * 还让整页上移 `2 × top` —— 比不修更糟。 */
+            withTranslation(0f, PageRenderShift.recordDy(top)) {
                 drawPage(view, this)
             }
         }
