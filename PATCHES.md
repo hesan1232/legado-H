@@ -2631,7 +2631,18 @@ imageClicks=[fqTap(...,"menu")]`；纯文本 + `\n` + 裸 img 会并进同一段
 - `落点 ImageColumn click=fqTap…` 但无 `clickImg 进入` ⇒ 派发层被 `clickImgWay` 挡掉；
 - `图段 y=[..] x=[..]` 的 x 宽度为 0 或 y 与视觉位置不符 ⇒ 几何错位。
 
-### 出包校验（`3.26.1114xx` / versionCode 10079，P4-38 取证包）
+### 出包校验（`3.26.111323` / versionCode 10080，P4-38 取证包）
+
+- commit：`f35ae49`（补丁）
+- 单测：debug / release **659 / 0 / 0**（套件各 56，与 10078 同数量——本轮只动探针，无新用例）
+- 包：`legado_app_3.26.111323.apk`（versionName 与 10078 相同，**靠 versionCode 区分**），
+  `versionCode 10080`
+- 🔴 **R8 存活验证（本轮的核心校验）**：`dexdump -d classes3.dex` 里
+  `invoke-static {v2, v0, v6}, Landroid/util/Log;.println:(ILjava/lang/String;Ljava/lang/String;)I`
+  确实存在（位于 `clickImg` 的「bookSource 为空」分支），且同方法里 `const-string "FQCLICK"`
+  与 `"[FQCLICK] "` 并存 ⇒ `FqProbe.log` 被内联但 `println` **没被 assumenosideeffects 删掉**。
+  这也是以后验探针是否真的进了正式包的标准做法（不要只 grep 字符串：字符串在、
+  调用被删的情况完全可能，必须看 `invoke-*` 指令）。
 
 ## 大改守则（新增补丁时）
 
