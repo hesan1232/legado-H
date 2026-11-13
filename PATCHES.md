@@ -2426,6 +2426,51 @@ P4-22 为「铺满」改成 cover，代价是把封面左右的金框裁掉，�
 click/width —— 单测用书源真实 js 产物（`fqSvgSrc`/`fqChipSrc` 的 base64+引号形态）验证。
 装上含 `#EPUBP23` 的包后，结构化缓存桶自动 miss 重算，无需手动清缓存。
 
+### 65. `P4-36` P4-35 装了还是点不动：坏在采集层，`.rh` 在落盘前就已经不可逆
+
+用户装 `10073` 实测「点击段评还是不行」，并给了整章原文。把那段 HTML 过一遍采集层，
+真相立刻出来：
+
+```
+进（规则输出）  <img src="data:image/svg+xml;base64,PHN2…,{'click':'fqTap(java,cache,
+                source,book,chapter,"para","7443794004249936408","1","72")','style':'text'}">
+出（.rh 落盘）  <img src="data:image/svg+xml;base64,PHN2…,{'click':'fqTap(java,cache,
+                source,book,chapter," para,7443794004249936408,1,72),style:text}">
+```
+
+`"para"` 的引号被吞、`","` 退化成 `,`、`,'style':'text'` 退化成 `,style:text}`。
+
+**根因：`RawContentStore.normalize` 先 `Jsoup.parse` 再回写。**
+HTML 规范里属性值在第一个 `"` 处结束，`jsoup` 把 `para","7443…` 当成后续属性，
+序列化后就是上面那行。到这一步 JSON **永久不合法**，P4-35 在读侧再怎么
+`ContentImgOptions.normalize` 也拆不出来 —— 它看到的是一个没有收尾引号的 `<img>`，
+连正则都匹配不上。P4-35 的修法本身没错，只是**生效位置晚了一层**。
+
+**修法（两处，缺一不行）**
+
+1. `RawContentStore.normalize`：`Jsoup.parse` **之前**先跑 `ContentImgOptions.normalize`
+   —— 选项串在字符串阶段就搬成 `data-img-click` / `data-img-width`，jsoup 拿到的是
+   合规 HTML，地址不再被砍。这条管**以后**的章节。
+2. `ContentImgOptions.repairMangledFqTap`：抢救**已经坏了**的 `.rh`。用户书架上 200 多章
+   缓存不会重新下载，只修采集层等于没用。损坏只丢了引号、插入了空格，参数顺序与内容
+   都还在 ⇒ 按 `fqTap(java, cache, source, book, chapter, …)` 的参数表重建：
+   前 5 个裸参原样，第 6 个起全部补引号。只命中「含 `,{'click':` 且没有
+   `data-img-click`」的 `<img>`，正常 `.rh` 不碰（幂等）。
+   `fqTap` 是 App 自有契约（`WebTapJs` / `BookController`），书源侧实测也只产出这一种
+   点击函数（`para` / `menu` / 卡片三种参数形态）。
+
+落盘 `#EPUBP23` → `#EPUBP24`：老缓存里 `imageClicks` 还是空，不升版则「点不动」不自愈。
+
+单测 `SourceStructuredClickSalvageTest`（5 条）：
+- 采集层：选项串搬成属性、`fqTap` 参数里的 `"` 以 `&quot;` 保住、src 只剩干净 data URI；
+- 读侧：**真机落盘的那串损坏文本**仍能产出正确的 `imageClicks`；
+- `menu` 短参数形态（6 参）重建正确；
+- 已搬家 / 无选项的正常 `<img>` 一律不动（幂等）。
+
+🔴 教训：读侧宽松解析只能救「没被破坏过的输入」。**只要链路上游还有一次
+"解析→序列化"，就必须在那个入口之前把非规范写法搬家**，否则下游看到的是已经
+不可逆的残骸 —— 表现就是「补丁明明写了、单测也过了，真机还是不行」。
+
 ### 出包校验（`3.26.111223` / versionCode 10072）—— 含 P4-34
 
 - 单测：debug / release **643 / 0 / 0**（套件各 53；较 10071 的 637 多 6 条 `PageRenderShiftTest`）

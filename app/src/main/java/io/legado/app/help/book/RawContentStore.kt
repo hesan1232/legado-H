@@ -73,7 +73,17 @@ object RawContentStore {
     fun normalize(pageHtml: String, baseUrl: String?): String? {
         if (!looksLikeHtml(pageHtml)) return null
         return runCatching {
-            val doc = Jsoup.parse(pageHtml, baseUrl.orEmpty())
+            /* P4-36：`<img src="url,{options}">` 的选项串必须在 **jsoup 解析之前**搬家。
+             *
+             * 段评气泡的写法带裸 `"`（`fqTap(java,…,chapter,"para","7443","1","72")`），
+             * 按 HTML 规范属性值在第一个 `"` 就结束 ⇒ 直接解析会把选项串里的引号吞掉、
+             * 把 `,` 换成空格，落盘成
+             * `src="…chapter," para,744379…,1,72),style:text}"` 这种**不可逆**的残骸。
+             * 之后读侧再想拆 `,{…}` 已经无从下手（JSON 早就不合法了）。
+             *
+             * 顺序反了就是 P4-35 白做的原因：读侧 normalize 看不到完整的选项串。 */
+            val prepared = ContentImgOptions.normalize(pageHtml)
+            val doc = Jsoup.parse(prepared, baseUrl.orEmpty())
             doc.select("script, noscript").remove()
             doc.select("img").forEach { fixImage(it, baseUrl) }
             doc.select("a[href]").forEach { fixLink(it, baseUrl) }

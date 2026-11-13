@@ -106,11 +106,90 @@ object ContentImgOptions {
         return newTag.toString()
     }
 
+    /** 老 `.rh` 被 jsoup 弄坏的标志：选项串还在，但引号已被吞、JSON 不再合法 */
+    private const val MANGLED_MARK = ",{'click':"
+
+    /** `fqTap(...)` 整体调用（参数里没有嵌套括号，番茄书源也只有这一种点击函数） */
+    private val fqTapCall = Pattern.compile("fqTap\\(([^)]*)\\)")
+
+    /**
+     * 抢救**已被旧版本弄坏**的 `.rh`（P4-36）。
+     *
+     * ## 为什么需要
+     *
+     * P4-35 之前在采集层直接用 `Jsoup.parse` 解析正文，段评气泡的
+     * `<img src="…,{'click':'fqTap(…,"para","1","72")','style':'text'}">` 会在第一个
+     * `"` 处截断，落盘成
+     * ```
+     * src="…chapter," para,7443794004249936408,1,72),style:text}"
+     * ```
+     * —— 引号被吞、逗号变空格，JSON 永久损坏。光修采集层只能救**以后**的章节，
+     * 用户书架上已经缓存的章节仍然点不动，而重新获取正文对 200 章的连载书
+     * 不现实。所以这里按 `fqTap(...)` 的**调用形态**把参数重建出来。
+     *
+     * ## 重建规则
+     *
+     * `fqTap(java, cache, source, book, chapter, …)` 的前 5 个参数是裸标识符，
+     * 从第 6 个起全是字符串字面量（书源生成时一律加引号）。损坏只丢了引号、
+     * 插入了空格，参数**顺序与内容**都还在 ⇒ 去掉首尾引号与空白后重新加引号即可。
+     *
+     * 只动「含 `,{'click':` 且没有 [EpubParagraph.IMG_CLICK_ATTR]」的 `<img>`：
+     * 正常 `.rh`（采集层已搬家）不会命中，重复调用也是幂等的。
+     */
+    fun repairMangledFqTap(html: String): String {
+        if (!html.contains(MANGLED_MARK) || !html.contains("fqTap(")) return html
+        val matcher = fqTapCall.matcher(html)
+        var appendPos = 0
+        var sb: StringBuilder? = null
+        while (matcher.find()) {
+            val tagStart = html.lastIndexOf("<img", matcher.start())
+            if (tagStart < 0 || tagStart < appendPos) continue
+            val tagEnd = html.indexOf('>', matcher.end())
+            if (tagEnd < 0) continue
+            val tag = html.substring(tagStart, tagEnd + 1)
+            if (tag.contains(EpubParagraph.IMG_CLICK_ATTR)) continue
+            val src = cleanedSrcOf(tag) ?: continue
+            val click = rebuiltFqTap(matcher.group(1) ?: continue) ?: continue
+            if (sb == null) sb = StringBuilder(html.length + 64)
+            sb.append(html, appendPos, tagStart)
+                .append("<img src=\"").append(src).append('"')
+                .append(' ').append(EpubParagraph.IMG_CLICK_ATTR).append("=\"")
+                .append(escapeAttr(click)).append("\">")
+            appendPos = tagEnd + 1
+        }
+        if (sb == null) return html
+        return sb.append(html, appendPos, html.length).toString()
+    }
+
+    /** 从损坏的 `<img>` 里取出干净地址：`src="` 到 `,{` 之间（base64 里没有引号，一定完整） */
+    private fun cleanedSrcOf(tag: String): String? {
+        val srcIdx = tag.indexOf("src=")
+        if (srcIdx < 0) return null
+        val quote = tag.indexOf('"', srcIdx)
+        if (quote < 0) return null
+        val opts = tag.indexOf(",{", quote)
+        if (opts < 0) return null
+        return tag.substring(quote + 1, opts).trim().ifEmpty { null }
+    }
+
+    /**
+     * 用损坏的参数表重建 `fqTap(...)`：前 5 个裸参原样，其余全部加引号。
+     * 参数不足 6 个视为无法确定形态，返回 null（宁可不接，也不要接一个错的动作）。
+     */
+    private fun rebuiltFqTap(inner: String): String? {
+        val args = inner.split(',').map {
+            it.trim().removePrefix("\"").trim().removeSuffix("\"")
+        }
+        if (args.size < 6) return null
+        val head = args.take(5).joinToString(",")
+        val tail = args.drop(5).joinToString("") { ",\"$it\"" }
+        return "fqTap($head$tail)"
+    }
+
     /**
      * 属性值转义：`&` 必须先换，否则会把后面生成的实体再转一次
      */
-    private fun escapeAttr(value: String): String {
-        val sb = StringBuilder(value.length + 16)
+    private fun escapeAttr(value: String): String {        val sb = StringBuilder(value.length + 16)
         value.forEach { c ->
             when (c) {
                 '&' -> sb.append("&amp;")

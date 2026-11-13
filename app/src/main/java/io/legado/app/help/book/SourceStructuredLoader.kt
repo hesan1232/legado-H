@@ -109,7 +109,12 @@ object SourceStructuredLoader {
          * [ContentImgOptions.normalize] 就是对这套写法做的字符串级搬家（且已被 Web 端
          * 用了很久），复用它 → 结构化路径拿到的是干净、合规的 HTML，顺带把
          * `click`/`width` 保留在属性上。 */
-        val normalizedRaw = ContentImgOptions.normalize(raw)
+        val normalizedRaw = ContentImgOptions.normalize(
+            /* P4-36：先抢救**旧版本采坏的** `.rh`（选项串引号被吞、JSON 不合法）。
+             * 顺序不能反：损坏形态下 `normalize` 的宽松正则匹配不到整个 `<img>`，
+             * 因为属性值已经缺了收尾引号。 */
+            ContentImgOptions.repairMangledFqTap(raw)
+        )
         val html = if (absoluteCss.isNullOrBlank()) normalizedRaw
         else "$normalizedRaw\n<style>\n$absoluteCss\n</style>"
 

@@ -262,8 +262,11 @@ class EpubStructuredContentTest {
          * ⇒ `#EPUBP21` → `#EPUBP22`。字段本来就在落盘格式里，只是老缓存里全是 0。
          *
          * P4-35 书源图片的 `click` 写进 `C|` 行（此前书源这条路永远是空）
-         * ⇒ `#EPUBP22` → `#EPUBP23`。不升版 = 段评气泡「看得见、点不动」不自愈。 */
-        assertEquals("#EPUBP23", EpubStructuredContent.HEADER)
+         * ⇒ `#EPUBP22` → `#EPUBP23`。不升版 = 段评气泡「看得见、点不动」不自愈。
+         *
+         * P4-36 采集层搬家顺序 + 旧 `.rh` 抢救（P4-35 只修读侧，老 `.rh` 早就坏了）
+         * ⇒ `#EPUBP23` → `#EPUBP24`。 */
+        assertEquals("#EPUBP24", EpubStructuredContent.HEADER)
     }
 
     @Test

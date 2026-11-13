@@ -149,10 +149,15 @@ class StructuredChapter(
  *   不升版 = 老缓存里书源正文的 [EpubParagraph.imageClicks] 全是空 ⇒ 段评气泡
  *   「看得见、点不动」永远不会自愈（用户报的就是这个）。EPUB 侧此值一直来自脚注，
  *   格式没变，只是书源这条路第一次真的往里写东西。
+ * P4-36 采集层在 jsoup **之前**搬家选项串，并抢救旧版本采坏的 `.rh`
+ *   ⇒ `#EPUBP23` → `#EPUBP24`。
+ *   P4-35 只改了读侧，但老 `.rh` 在**采集时**就被 jsoup 把选项串里的引号吞了
+ *   （`chapter,"para","1"` → `chapter," para,1`），读侧 JSON 解析必然失败。
+ *   不升版 = 老缓存继续按「无 click」解析，用户实测仍然点不动。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP23"
+    const val HEADER = "#EPUBP24"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
