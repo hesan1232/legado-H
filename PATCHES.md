@@ -2568,7 +2568,14 @@ HTML 规范里属性值在第一个 `"` 处结束，`jsoup` 把 `para","7443…`
 
 **单测**：`SourceStructuredShapeClickTest` 6 条（新增）→ 双变体见下。
 
-### 出包校验（`3.26.111400` 起，P4-37 取证包）
+### 出包校验（`3.26.111323` / versionCode 10078，P4-37 取证包）
+
+- commit：`aaad035`
+- 单测：debug / release **659 / 0 / 0**（套件各 56；较 10076 的 653 多 6 条：块形态覆盖）
+- 包：`legado_app_3.26.111323.apk`，20460661 B，`versionCode 10078`（> 已装 10076）
+- 签名：V3，证书 SHA-256 `0e80dd0c8c5647bbf37055672707432e078e7d19278992c7ee2d863c3ad80270`（同历史）
+- dex：`#EPUBP24`=2；探针字符串 `FQCLICK` / `装列` 在 **classes3.dex**（多 dex 包，
+  只查 classes.dex 会误判成「没进去」）
 
 ## 大改守则（新增补丁时）
 
