@@ -627,7 +627,12 @@ class TextChapterLayout(
                 AppLog.put("结构化排版失败：${bookChapter.title}", e)
                 pendingTextPage.lines.size
             }
+            /* 排查探针（P4-37）：结构化这一章走到这里，说明选的是精排。
+             * 「数据有没有 click」看 [io.legado.app.help.book.StructuredContentLoader]，
+             * 「click 有没有装到图上」看 [addCharToLine]。 */
+            AppLog.put("[FQCLICK] 精排路径 ${bookChapter.title} 段=${effectiveParagraphs.paragraphs.size}")
         } else {
+            AppLog.put("[FQCLICK] 压平路径 ${bookChapter.title}")
         // ↓ 以下为压平路径，逐行保持原样（刻意不重排缩进，减少 diff 噪音）
         contents.forEach { content ->
             currentCoroutineContext().ensureActive()
@@ -3799,6 +3804,11 @@ class TextChapterLayout(
                  * 少一个动作只是「这张图不可点」，比整章排版崩掉好得多。 */
                 val click = if (clickList.isNullOrEmpty()) null else clickList.removeFirst()
                 ImageProvider.cacheImage(book, src, ReadBook.bookSource)
+                /* 排查探针（P4-37）：click 有没有真的装到这一列上。
+                 * 只在「有动作」时打，图片多的书也不会刷屏。 */
+                if (!click.isNullOrBlank()) {
+                    AppLog.put("[FQCLICK] 装列 click=${click.take(70)}")
+                }
                 ImageColumn(
                     start = absStartX + xStart,
                     end = absStartX + xEnd,

@@ -2514,6 +2514,62 @@ HTML 规范里属性值在第一个 `"` 处结束，`jsoup` 把 `para","7443…`
     私有方法名、object 名全部改写了。只有 **字符串常量**（版本头）能用来做 dex 断言。
     以后别再拿符号名当证据，会误判成「补丁没进去」。
 
+### 66. `P4-37` 段评装了 10076 还是点不动：解析层证据已排除，转「命中/派发」取证
+
+**现象**：用户装 `3.26.111316` / versionCode 10076 后实测仍点不动，随包给出 `logs.zip`
+（`logcat.txt` + 9 份 `appLog`）。
+
+**日志取证（这是本轮最关键的一步）**：
+
+- `appLog` 头里 `versionName=3.26.111316 / versionCode=10076` ⇒ 新包确实装上了，不是装错包；
+- 整段阅读会话（22:47:52 开 `ReadBookActivity`，22:48:17 销毁）里
+  **`执行图片链接click键值出错` 一条都没有**（该串来自 `ReadBookActivity.clickImg`
+  的 `onError`，只要脚本跑起来且抛错就必留痕）；
+- 也没有任何结构化相关报错（`结构化排版失败` / `加载结构化章节失败` 均为 0），
+  只有一批无关的 `TocEmptyException`（其它书更新目录失败）。
+
+⇒ **推论**：click 根本没被派发。两种可能，二选一，日志分不出来：
+① 手指没命中 `ImageColumn`（几何/装配问题）；② 命中了但 `column.click` 是空
+（数据问题，走到 `click.isNullOrBlank()` 那条静默分支）。
+
+**解析层复核（用真机原文，不是构造样本）**：把用户贴的那章原文（含完整 base64、
+真实 `fqTap(...)` 参数）端到端过了一遍，四段全部保住 click：
+
+| 环节 | 结果 |
+|---|---|
+| `RawContentStore.normalize`（新包采集） | 选项串在 `Jsoup.parse` **之前**搬成 `data-img-*`，`data-img-click` 完整 |
+| 老包采坏的 `.rh`（`chapter," para,…`） | `repairMangledFqTap` 抢救出 `fqTap(…,"para","7443…","1","72")` |
+| `buildFromHtml` → 段落 | `imageSrcs=1 imageClicks=1`，内容与原文逐字一致 |
+| `encodeChapter` → `decode` | `C|` 行往返后仍为同一串 |
+
+另外补了**块形态**覆盖（`SourceStructuredShapeClickTest` 6 条）：无包裹纯文本 / `div` 包裹 /
+`p` 包裹 / `br` 分隔 / img 独占一行 / img 紧跟段末 —— 六种形态全都保 click。
+换句话说：**「书源正文长什么样」这一层已经排除**，解析和落盘都不是断点。
+
+**因此本轮不做「再猜一个修法」**，改为装探针取证（`[FQCLICK]` 前缀，日志里可 grep）：
+
+| 位置 | 日志 | 能回答什么 |
+|---|---|---|
+| `StructuredContentLoader` 门禁 | `无 .rh 降级压平 <章名>` | 这章到底有没有走精排 |
+| `StructuredContentLoader` 缓存命中 | `缓存命中 <章名> 带图段=N 带click=N` | 命中旧缓存？缓存里有没有 click |
+| `StructuredContentLoader` 现算 | `结构化 <章名> 段=N 带图段=N 带click=N 首个=…` | 解析出来的数据带不带动作 |
+| `TextChapterLayout` 分支 | `精排路径 <章名> 段=N` / `压平路径 <章名>` | 两套引擎哪套在跑 |
+| `addCharToLine` | `装列 click=…` | click 有没有真的挂到图片列上 |
+| `ContentTextView` 命中 | `命中图片列 click=… way=… debounce=… src=…` / `命中占位符文本列（未装配成图片列）` | 命中没命中、命中时带不带动作 |
+
+判读表（用户下次给日志时按这个走）：
+
+- 只有 `压平路径` ⇒ 精排没生效（`.rh` 缺失或 `useStructuredEpub`/`LayoutMode` 没满足），
+  问题在压平链，与结构化无关；
+- `结构化 … 带click=0` ⇒ `.rh` 里确实没有可用的 click 残骸，要继续查采集时机；
+- `结构化 … 带click=N` 但无 `装列` ⇒ 装配层丢（`srcList`/`clickList` 对齐）；
+- 有 `装列 click=…`，点击后无 `命中图片列` ⇒ 几何/命中问题（`ImageColumn.start/end`）；
+- 有 `命中图片列 click=…` 但没弹面板 ⇒ 派发之后的 JS（`fqTap` 作用域 / `evalJS`）。
+
+**单测**：`SourceStructuredShapeClickTest` 6 条（新增）→ 双变体见下。
+
+### 出包校验（`3.26.111400` 起，P4-37 取证包）
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批

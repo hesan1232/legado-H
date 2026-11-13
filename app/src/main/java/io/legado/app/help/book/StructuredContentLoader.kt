@@ -37,7 +37,12 @@ object StructuredContentLoader {
          * - 书源：只有 P3-0a 采到过 `.rh` 才有原料，没有就老实走压平路径。
          * 用 `hasRawContent` 而不是 `getRawContent`：门禁只想知道「有没有」，
          * 别为了判一下存在性就把整章几百 KB 读进内存。 */
-        if (!book.isEpub && !BookHelp.hasRawContent(book, chapter)) return null
+        if (!book.isEpub && !BookHelp.hasRawContent(book, chapter)) {
+            /* 排查探针（P4-37）：书源章节没有 `.rh` ⇒ 本章走压平。
+             * 段评点不动的第一嫌疑就是「以为在走精排，其实早就降级了」。 */
+            AppLog.put("[FQCLICK] 无 .rh 降级压平 ${chapter.title}")
+            return null
+        }
         if (baseTextSizePx <= 0f) return null
         return runCatching {
             /* P4-13：书源 css 现在可能是动态的（`@js:`），**只求值一次**：
@@ -62,6 +67,17 @@ object StructuredContentLoader {
                  * 底图」的章节判成未命中，每次翻到都重算一遍（解 zip + 跑 CSS 引擎）。 */
                 if (decoded.isNotEmpty() || decoded.pageBackground != null) {
                     EpubParagraphCache.put(book.bookUrl, chapter.url, bucket, decoded)
+                    /* 排查探针（P4-37）：命中的是**旧缓存**——它的 click 是上一版
+                     * 解析出来的。这一行能把「缓存没刷新」和「解析/排版丢 click」分开。 */
+                    runCatching {
+                        val imgParas = decoded.paragraphs.count { it.imageSrcs.isNotEmpty() }
+                        if (imgParas > 0) {
+                            val clickCount = decoded.paragraphs.sumOf { p -> p.imageClicks.count { it.isNotEmpty() } }
+                            AppLog.put(
+                                "[FQCLICK] 缓存命中 ${chapter.title} 带图段=$imgParas 带click=$clickCount"
+                            )
+                        }
+                    }
                     return decoded
                 }
             }
@@ -93,6 +109,23 @@ object StructuredContentLoader {
                 book, chapter, bucket,
                 EpubStructuredContent.encodeChapter(built, baseTextSizePx)
             )
+            /* 排查探针（P4-37）：这一章结构化出来的「带图段 / 带 click 数」。
+             * 三个数字一起看就能分清断点在哪一层：
+             *   有图无 click ⇒ 解析层没接上；都有 ⇒ 问题在排版/派发。 */
+            runCatching {
+                val imgParas = built.paragraphs.count { it.imageSrcs.isNotEmpty() }
+                if (imgParas > 0) {
+                    val clickCount = built.paragraphs.sumOf { p -> p.imageClicks.count { it.isNotEmpty() } }
+                    val first = built.paragraphs.asSequence()
+                        .flatMap { it.imageClicks.asSequence() }
+                        .firstOrNull { it.isNotEmpty() }
+                    AppLog.put(
+                        "[FQCLICK] 结构化 ${chapter.title} 段=${built.paragraphs.size}" +
+                            " 带图段=$imgParas 带click=$clickCount" +
+                            " 首个=${first?.take(70) ?: "无"}"
+                    )
+                }
+            }
             built
         }.onFailure {
             AppLog.put("加载结构化章节失败，降级为压平文本\n${it.localizedMessage}", it)
