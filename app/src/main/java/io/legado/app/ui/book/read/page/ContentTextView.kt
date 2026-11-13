@@ -720,14 +720,17 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
             column: BaseColumn
         ) -> Unit
     ) {
-        if (!visibleRect.contains(x, y)) return
+        if (!visibleRect.contains(x, y)) {
+            FqProbe.log("落点 超出可见区 x=${x.toInt()} y=${y.toInt()} vis=$visibleRect")
+            return
+        }
         var relativeOffset: Float
         for (relativePos in 0..2) {
             relativeOffset = relativeOffset(relativePos)
             if (relativePos > 0) {
                 //滚动翻页
-                if (!callBack.isScroll) return
-                if (relativeOffset >= ChapterProvider.visibleHeight) return
+                if (!callBack.isScroll) break
+                if (relativeOffset >= ChapterProvider.visibleHeight) break
             }
             val textPage = relativePage(relativePos)
             for ((lineIndex, textLine) in textPage.lines.withIndex()) {
@@ -742,10 +745,78 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                             return
                         }
                     }
+                    /* P4-39 诊断：行命中了，但 x 掉在所有列之外。
+                     * 这一支原本静默 `return`（= click 返回 false ⇒ 穿透到九宫格），
+                     * 真机表现就是「气泡看得见、点了一点反应都没有」。 */
+                    FqProbe.log(
+                        "落点 行命中但无列 pos=$relativePos line=$lineIndex" +
+                            " y=[${textLine.lineTop.toInt()},${textLine.lineBottom.toInt()}]" +
+                            " 行x=[${textLine.lineStart.toInt()},${textLine.lineEnd.toInt()}]" +
+                            " ${probeLineColumns(textLine, x)}"
+                    )
                     return
                 }
             }
         }
+        /* P4-39 诊断：一个行都没命中 ⇒ 手指不在任何行带里（空行区/页边距/排版与绘制错位） */
+        FqProbe.log(
+            "落点 无行命中 x=${x.toInt()} y=${y.toInt()} pageOffset=${pageOffset.toInt()}" +
+                " ${probePageGeometry(y)}"
+        )
+    }
+
+    /** 诊断用：这一行里 x 附近有哪些列、图列都在哪 */
+    private fun probeLineColumns(line: TextLine, x: Float): String {
+        val columns = line.columns
+        if (columns.isEmpty()) return "列数=0"
+        val covering = columns.count { it.isTouch(x) }
+        val nearest = columns.minByOrNull {
+            when {
+                x < it.start -> it.start - x
+                x > it.end -> x - it.end
+                else -> 0f
+            }
+        }
+        val sb = StringBuilder()
+        sb.append("列数=${columns.size} 覆盖x=$covering")
+        nearest?.let {
+            sb.append(" 最近列=${it.javaClass.simpleName}[${it.start.toInt()},${it.end.toInt()}]")
+        }
+        val images = columns.filterIsInstance<ImageColumn>()
+        if (images.isNotEmpty()) {
+            sb.append(" 图列=")
+            sb.append(
+                images.joinToString(",") {
+                    "[${it.start.toInt()},${it.end.toInt()}]${if (it.click.isNullOrBlank()) "无动作" else "*"}"
+                }
+            )
+        }
+        return sb.toString()
+    }
+
+    /** 诊断用：本页行带范围 + 所有图片列所在行（y 区间与 x 区间） */
+    private fun probePageGeometry(y: Float): String {
+        val page = relativePage(0)
+        val lines = page.lines
+        if (lines.isEmpty()) return "第0页无行 pageOffset=$pageOffset"
+        val sb = StringBuilder()
+        sb.append("行数=${lines.size} 页高=${page.height.toInt()}")
+        val first = lines.first()
+        val last = lines.last()
+        sb.append(" 行带=[${first.lineTop.toInt()}..${last.lineBottom.toInt()}]")
+        val nearest = lines.minByOrNull { kotlin.math.abs((it.lineTop + it.lineBottom) / 2 - y) }
+        nearest?.let {
+            sb.append(" 最近行y=[${it.lineTop.toInt()},${it.lineBottom.toInt()}]")
+            sb.append(" x=[${it.lineStart.toInt()},${it.lineEnd.toInt()}]")
+        }
+        val imageLines = lines.withIndex().filter { (_, l) -> l.columns.any { c -> c is ImageColumn } }
+        sb.append(" 图列行数=${imageLines.size}")
+        imageLines.take(10).forEach { (index, line) ->
+            val cols = line.columns.filterIsInstance<ImageColumn>()
+                .joinToString(",") { "[${it.start.toInt()},${it.end.toInt()}]${if (it.click.isNullOrBlank()) "" else "*"}" }
+            sb.append(" |L$index y=[${line.lineTop.toInt()},${line.lineBottom.toInt()}] $cols")
+        }
+        return sb.toString()
     }
 
     /**
