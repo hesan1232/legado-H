@@ -39,6 +39,7 @@ import io.legado.app.help.IntentData
 import io.legado.app.help.TTS
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.ContentProcessor
+import io.legado.app.help.book.FqProbe
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.book.isEpub
 import io.legado.app.help.book.isLocal
@@ -1396,10 +1397,19 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun clickImg(click: String, src: String) {
-        Coroutine.async(lifecycleScope,IO) {
-            val source = ReadBook.bookSource ?: return@async
+        /* 排查探针（P4-38）：命中带 click 的图片列后，是否真的执行到这里。
+         * 到这里就只剩「evalJS 本身」一层了。 */
+        FqProbe.log("clickImg 进入 click=${click.take(60)}")
+        Coroutine.async(lifecycleScope, IO) {
+            val source = ReadBook.bookSource ?: run {
+                FqProbe.log("clickImg 中止：bookSource 为空")
+                return@async
+            }
             val java = SourceLoginJsExtensions(this@ReadBookActivity, source, BookType.text)
-            val book = ReadBook.book ?: return@async
+            val book = ReadBook.book ?: run {
+                FqProbe.log("clickImg 中止：book 为空")
+                return@async
+            }
             val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex) ?: throw Exception("no find chapter")
             runScriptWithContext {
                 source.evalJS(click) {
@@ -1409,8 +1419,10 @@ class ReadBookActivity : BaseReadBookActivity(),
                     put("result", src)
                 }
             }
+            FqProbe.log("evalJS 返回（未抛错）")
         }.onError {
             AppLog.put("执行图片链接click键值出错\n${it.localizedMessage}", it, true)
+            FqProbe.log("evalJS 抛错 ${it.localizedMessage}")
         }
     }
 

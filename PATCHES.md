@@ -2577,6 +2577,62 @@ HTML 规范里属性值在第一个 `"` 处结束，`jsoup` 把 `para","7443…`
 - dex：`#EPUBP24`=2；探针字符串 `FQCLICK` / `装列` 在 **classes3.dex**（多 dex 包，
   只查 classes.dex 会误判成「没进去」）
 
+### 67. `P4-38` 探针在真机日志里一条都没有：探针本身没进 logcat（不是没触发）
+
+用户第三次反馈「还是点不动」，并给了一份 `logcat.txt`。里面**一条 `[FQCLICK]` 都没有**。
+先别当成「代码没执行」——查了日志管道才发现是探针自己不可见：
+
+1. `AppLog.put` → `LogUtils.d` → `java.util.logging` **只写文件**
+   （`externalCacheDir/logs/appLog-*.txt`），**完全不进 logcat**；
+2. 文件写入还受 `AppConfig.recordLog` 开关控制，关掉时 `FileHandler.level = OFF`；
+3. `proguard-rules.pro` 里有
+   ```
+   -assumenosideeffects class android.util.Log { ... public static int e(...); }
+   ```
+   而 release 变体 `minifyEnabled true` ⇒ **`Log.e/d/i/w/v` 全被 R8 删掉**。
+
+于是「加 `Log.e` 打 logcat」这条路在正式包里根本不存在。前两个取证包（10076/10078）
+之所以看起来「毫无痕迹」，一半原因在这里。
+
+**改法**：新增 `help/book/FqProbe.kt` 作为探针唯一出口 ——
+`AppLog.put(...)`（文件，开关打开时）+ `Log.println(Log.ERROR, "FQCLICK", msg)`。
+`println` **不在** `assumenosideeffects` 的方法列表里，所以能活到正式包、能进 logcat。
+
+同时补了三条以前没有的探针（共 12 处，判读表见下）：
+
+- `ContentTextView.click()` 入口：`click x= y= visible=Rect` ⇒ 证明触摸到达且未被 `visibleRect` 挡掉；
+- `click()` 的 `touch` 回调首行：`落点 <列类型> x= y=` ⇒ 命中什么列一目了然（没有这行 = 落空）；
+- `setTypeStructuredImage`：`图段 y=[t,b] x=[s,e] h= click=…` ⇒ 命中矩形与图尺寸；
+- `ReadBookActivity.clickImg` 入口 / 中止原因 / `evalJS` 返回 ⇒ 派发与执行分层。
+
+**真机反馈的关键新证据**（用户原话：点章节末尾最后一个段评会弹「进度同步」弹窗，
+点三个点不弹）：`ReadView.click(action)` 的 `12 -> ReadBook.syncProgress(...)`
+是**九宫格点击动作**。能弹出它 ⇒ `ContentTextView.click()` 对这些点返回了 `false`，
+点击**穿透到上层九宫格**。所以问题不在 click 数据，而在**图片列没接住触摸**。
+
+**书源侧两种气泡的写法差异**（本轮查清，之前一直混为一谈）：
+
+| 元素 | 生成 | style | DOM 位置 |
+|---|---|---|---|
+| 段评气泡 `fqChipSrc` | 插在段落文字中间 | `'text'` | 行内图 → `addCharToLine` |
+| 章末「三个点」`fqToolDividerSrc` | `content += "\n<img src=…>"` | `'FULL'` | 正文末尾**裸 img**（无 `p`/`div`） |
+| 章节分隔线 `fqDividerSrc` | `@@FQDIV@@` 替换 | `'FULL'` | 无 click |
+
+解析层实测（`buildFromHtml`）：末尾裸 img 落成 `type=IMAGE, imageSrc=…,
+imageClicks=[fqTap(...,"menu")]`；纯文本 + `\n` + 裸 img 会并进同一段成为行内图。
+两种形态 `click` 都保住了 ⇒ 数据层无缺口，继续按「命中/派发」方向查。
+
+**判读表（这次一定能看到）**：logcat 里 `adb logcat -s FQCLICK` 或搜 `FQCLICK`：
+
+- 完全没有 `click x=` ⇒ 触摸没到 `ContentTextView.click`（手势被上层吃掉）；
+- 有 `click x=` 但没有 `落点` ⇒ 手指落在行外（行间隙/页边距），命中测试失败；
+- `落点 TextColumn` ⇒ 该位置排的是占位符字符列（图没装配成 `ImageColumn`）；
+- `落点 ImageColumn click=null` ⇒ 装配丢了动作；
+- `落点 ImageColumn click=fqTap…` 但无 `clickImg 进入` ⇒ 派发层被 `clickImgWay` 挡掉；
+- `图段 y=[..] x=[..]` 的 x 宽度为 0 或 y 与视觉位置不符 ⇒ 几何错位。
+
+### 出包校验（`3.26.1114xx` / versionCode 10079，P4-38 取证包）
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批

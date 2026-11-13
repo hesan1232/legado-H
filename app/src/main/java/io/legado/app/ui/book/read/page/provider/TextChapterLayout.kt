@@ -21,6 +21,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.FqProbe
 import io.legado.app.help.book.StructuredContentLoader
 import io.legado.app.help.book.getBookSource
 import io.legado.app.help.book.isEpub
@@ -630,9 +631,9 @@ class TextChapterLayout(
             /* 排查探针（P4-37）：结构化这一章走到这里，说明选的是精排。
              * 「数据有没有 click」看 [io.legado.app.help.book.StructuredContentLoader]，
              * 「click 有没有装到图上」看 [addCharToLine]。 */
-            AppLog.put("[FQCLICK] 精排路径 ${bookChapter.title} 段=${effectiveParagraphs.paragraphs.size}")
+            FqProbe.log("精排路径 ${bookChapter.title} 段=${effectiveParagraphs.paragraphs.size}")
         } else {
-            AppLog.put("[FQCLICK] 压平路径 ${bookChapter.title}")
+            FqProbe.log("压平路径 ${bookChapter.title}")
         // ↓ 以下为压平路径，逐行保持原样（刻意不重排缩进，减少 diff 噪音）
         contents.forEach { content ->
             currentCoroutineContext().ensureActive()
@@ -2558,6 +2559,7 @@ class TextChapterLayout(
                 lastLine = if (imageBoxIsContainer) para.containerLast else true
             )
         }
+        val imgClick = para.imageClicks.firstOrNull()?.ifEmpty { null }
         textLine.addColumn(
             /* P4-6：孤立成段的脚注图标（`<p><a href="#fn"><img note.png></a></p>`）也带点击动作。
              * 正常书里脚注都走行内路径（builder 对脚注锚点强制行内），这条是兜底：
@@ -2566,9 +2568,19 @@ class TextChapterLayout(
                 start = start,
                 end = start + width,
                 src = src,
-                click = para.imageClicks.firstOrNull()?.ifEmpty { null }
+                click = imgClick
             )
         )
+        /* 排查探针（P4-38）：独立图段的命中矩形。
+         * 命中测试是 `y ∈ (lineTop, lineBottom) && x ∈ (start, end+20dp)`；
+         * 这里把四个边界和图宽一起打出来，宽度为 0 / 行高与图高不符一眼可见。 */
+        if (!imgClick.isNullOrBlank()) {
+            FqProbe.log(
+                "图段 y=[${textLine.lineTop.toInt()},${textLine.lineBottom.toInt()}]" +
+                    " x=[${start.toInt()},${(start + width).toInt()}]" +
+                    " h=${height.toInt()} click=${imgClick.take(48)}"
+            )
+        }
         calcTextLinePosition(textPages, textLine, stringBuilder.length)
         stringBuilder.append(" ") // 与压平路径一致：图片在章节文本里占一个位置
         pendingTextPage.addLine(textLine)
@@ -3807,7 +3819,7 @@ class TextChapterLayout(
                 /* 排查探针（P4-37）：click 有没有真的装到这一列上。
                  * 只在「有动作」时打，图片多的书也不会刷屏。 */
                 if (!click.isNullOrBlank()) {
-                    AppLog.put("[FQCLICK] 装列 click=${click.take(70)}")
+                    FqProbe.log("装列 click=${click.take(70)}")
                 }
                 ImageColumn(
                     start = absStartX + xStart,

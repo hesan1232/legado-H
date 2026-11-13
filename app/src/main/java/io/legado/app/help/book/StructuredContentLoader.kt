@@ -40,7 +40,7 @@ object StructuredContentLoader {
         if (!book.isEpub && !BookHelp.hasRawContent(book, chapter)) {
             /* 排查探针（P4-37）：书源章节没有 `.rh` ⇒ 本章走压平。
              * 段评点不动的第一嫌疑就是「以为在走精排，其实早就降级了」。 */
-            AppLog.put("[FQCLICK] 无 .rh 降级压平 ${chapter.title}")
+            FqProbe.log("无 .rh 降级压平 ${chapter.title}")
             return null
         }
         if (baseTextSizePx <= 0f) return null
@@ -73,8 +73,8 @@ object StructuredContentLoader {
                         val imgParas = decoded.paragraphs.count { it.imageSrcs.isNotEmpty() }
                         if (imgParas > 0) {
                             val clickCount = decoded.paragraphs.sumOf { p -> p.imageClicks.count { it.isNotEmpty() } }
-                            AppLog.put(
-                                "[FQCLICK] 缓存命中 ${chapter.title} 带图段=$imgParas 带click=$clickCount"
+                            FqProbe.log(
+                                "缓存命中 ${chapter.title} 带图段=$imgParas 带click=$clickCount"
                             )
                         }
                     }
@@ -119,8 +119,8 @@ object StructuredContentLoader {
                     val first = built.paragraphs.asSequence()
                         .flatMap { it.imageClicks.asSequence() }
                         .firstOrNull { it.isNotEmpty() }
-                    AppLog.put(
-                        "[FQCLICK] 结构化 ${chapter.title} 段=${built.paragraphs.size}" +
+                    FqProbe.log(
+                        "结构化 ${chapter.title} 段=${built.paragraphs.size}" +
                             " 带图段=$imgParas 带click=$clickCount" +
                             " 首个=${first?.take(70) ?: "无"}"
                     )

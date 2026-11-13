@@ -15,8 +15,8 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.core.animation.doOnEnd
 import io.legado.app.R
-import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.Bookmark
+import io.legado.app.help.book.FqProbe
 import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.ImageProvider
@@ -395,7 +395,12 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
             false
         }
         var handled = false
+        /* 排查探针（P4-38）：先证明「触摸到达了 click()」，且 visibleRect 放行。
+         * 没有这一行 = 手势被别处吃掉/被 visibleRect 挡掉，跟图片 click 数据无关。
+         * 有这一行但没有后续「落点 …」= 手指没落在任何行内（行间隙、页边距）。 */
+        FqProbe.log("click x=${x.toInt()} y=${y.toInt()} visible=$visibleRect")
         touch(x, y) { _, textPos, textPage, textLine, column ->
+            FqProbe.log("落点 ${column.javaClass.simpleName} x=${x.toInt()} y=${y.toInt()}")
             when (column) {
                 is ButtonColumn -> {
                     context.toastOnUi("Button Pressed!")
@@ -424,8 +429,8 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                     /* 排查探针（P4-37）：手指到底有没有落在图片列上、这一列带不带动作。
                      * 「命中但 click=null」= 解析/装配丢动作；
                      * 「命中且 click 有值」= 派发之后的 JS 有问题。 */
-                    AppLog.put(
-                        "[FQCLICK] 命中图片列 click=${column.click?.take(70) ?: "null"}" +
+                    FqProbe.log(
+                        "命中图片列 click=${column.click?.take(70) ?: "null"}" +
                             " way=${AppConfig.clickImgWay} debounce=$debounceClick" +
                             " src=${column.src.take(24)}"
                     )
@@ -511,7 +516,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                     /* 排查探针（P4-37）：占位符被当成普通文字排了（没变成图片列）时，
                      * 点击自然没人接 —— 这一行专抓「图看得见、其实只是个字符」。 */
                     if (column.charData == io.legado.app.ui.book.read.page.provider.ChapterProvider.srcReplaceStr) {
-                        AppLog.put("[FQCLICK] 命中占位符文本列（未装配成图片列）")
+                        FqProbe.log("命中占位符文本列（未装配成图片列）")
                     }
                     val link = column.runStyle?.link
                     /* D-08：文字脚注锚点（`<sup><a href="#fn1">[1]</a></sup>`）。
