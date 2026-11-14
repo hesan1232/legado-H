@@ -3145,6 +3145,100 @@ if ((box != null && box.isVisible || keepTogether) &&
   `容器末行补标` / `章尾收口` / `结构化对账`：前两条说明补标生效；
   `结构化对账 … 首=1 末=0` 说明缓存里的端点标记仍缺。
 
+### P4-47 封面页只剩「封面」两个字；卡片下沿依旧直角硬切 —— 收口判据改成「不猜」
+
+真机反馈两处：「还是不对啊」（制作说明卡片最后一个字下面仍是直边）+「凡人修仙传第一张
+为啥是封面两个字」，三张截图：卡片、纯黑空白页（只有一个大标题「封面」）、以及
+「感叹号占位图 + 一行带下划线的《关注电报小说频道》」。
+
+#### ① 封面页为什么只剩标题
+
+两本样书（凡人修仙传 / 道诡异仙）的 `cover.xhtml` 都是 SVG 包图：
+
+```html
+<svg viewBox="0 0 600 806"><image xlink:href="../Images/cover.jpg"/></svg>
+```
+
+而 `EpubFile.getBody` 里两处老代码只对 `<img>` 生效：
+
+1. `bodyElement.select("img")` 补 `src`。🔴 **jsoup 只在 "in body" 上下文把 `image`
+   改名成 `img`**，`<svg>` 的子节点走 foreign content 规则，标签名原样是 `image`
+   ⇒ 一条都补不到；
+2. 后面 `select("image")` 补名 + `attr("src", attr("xlink:href"))`。🔴 jsoup 若把
+   `xlink:` 前缀折叠成 `href`，这里取到**空串** ⇒ `src=""` ⇒ 紧接着那条绝对化
+   `URI(res.href).resolve("")` 把空串解析成**本节自己的 xhtml 路径** ⇒
+   `BitmapFactory` 解不开 ⇒ 真机上就是那个感叹号占位图（截图三）。
+
+即使第 2 条侥幸取到地址，`<image>` 标签在 `HtmlFormatter.formatKeepImg` 里也会被
+`"</?(?!img)[a-zA-Z]+..."` 整块剥掉（只放行 `<img>`）—— 压平路径照样白页。
+
+改法：
+
+- `getBody`：`select("img, image")`，遇 `image` 直接**换成 `<img src>`**（属性
+  width/height/alt/class/style 一并带过去），让两条路都认；
+- 绝对化循环里 **`src` 为空就删掉这个 `<img>`**（留着只会变成上面那个假地址）；
+- `EpubParagraphBuilder.svgImageHref` 的 `pick` 增加 `src`：归一成 `<img src>` 之后
+  结构化侧若只认 `href`/`xlink:href`，会**反而丢段落**（新增单测
+  `svgCover_withSrcOnly_stillProducesFullscreenImage` 钉住，含 `needsOwnPage` 断言）。
+
+#### ② 为什么封面页会插「封面」两个字
+
+`structuredOwnsTitle` 第一条只挡「全章一个字都没有」。真实封面页常在图下挂一行字
+（推广链接、制作署名），于是判 false ⇒ 插图上方插一行章节名。
+
+- 结构化侧新增：**首段是整页图**（`imageKind.needsOwnPage` 且 `imageSrc` 非空）⇒
+  作者已用 CSS 声明「这页是图」，不插标题；
+- 压平侧本来完全没有这类判据，补 `isImageOnlyChapter(contents)`：去标签后无任何
+  字母/数字、**且确实带 `<img>`** 才算纯插图章。第二条是刻意的 —— 没图又没字时保持
+  老行为，否则封面解析失败的书会变成一整页纯空白，比多两个字更难理解。
+
+#### ③ 卡片下沿：不再猜「哪一行是最后一行」
+
+断行下标、`stampContainerEdges`、章尾收口三条路**都在猜**最后一行，任一环节猜错
+（段尾空 spec、块原子性提前 return、异常被逐段兜底吞掉、端点标记没落到实际产出的行）
+卡片就直角硬切 —— 连查四轮同一个症状。
+
+换成一条不猜的：`BoxGroup.closingRows(boxKeys, continues)`（纯函数，5 条单测）——
+逐页取「盒子连续出现的最后一行」，再看**下一页有没有同一个盒子**（**对象身份**比较，
+不能用 `equals`：两张 CSS 相同的独立卡片值相等，会被并成一块）。下一页没有 ⇒ 必须闭口，
+并连 `extendBottom`（容器 `padding/margin` 底边之和）一起补。
+
+这条同时覆盖「卡片结束在页面中间」的场景 —— 那是「章尾收口」永远够不到的。
+
+#### ④ 图片寻址兜底
+
+`Resources.getByHref` 在本仓库是**纯 HashMap 精确匹配**（去掉了上游的 normalize），
+只要路径写法差一点（`Images/x.jpg` vs `OEBPS/Images/x.jpg`、大小写、重打包多一层目录）
+就是占位图。`getImage` 现在：精确（原样 + 解码后）→ **按文件名兜底**（忽略大小写，
+只认文件名完全相同）→ 名字带 cover 时退回 `epubBook.coverImage`，
+三条都打 `FqProbe`（`图片按名兜底` / `图片封面兜底` / `图片未命中`）。
+
+#### ⑤ 教训
+
+- 🔴 **`<svg>` 内的标签名当真**：HTML5 的 image→img 只发生在 "in body"，SVG 子节点
+  保留 `image`。凡是「按标签名挑元素」的代码，都要在两个命名空间下各验一次。
+- 🔴 **空字符串不是「没有值」**：`URI(x).resolve("")` = `x` 本身，一个空 `src`
+  会被解析成「本节自己」，于是图片缓存里存进一份 xhtml 文本，解码失败 ⇒ 占位图。
+- 🔴 只要一个判据是「猜」出来的（下标、端点标记、章节末页），它就会在某个真实坏书上
+  失效；能换成「看下一页有没有它」这种**可观测事实**时就换掉。
+
+### 出包校验（`3.26.111500` / versionCode 10098，P4-47）
+
+- commit：`8dad6d3`
+- 单测：debug **688 / 0 / 0**、release **688 / 0 / 0**（+5 `BoxGroup.closingRows`、
+  +1 `svgCover_withSrcOnly_stillProducesFullscreenImage`）
+- 包：`legado_app_3.26.111500_10098.apk`（19.5 MiB，release/R8），
+  `versionCode 10098`（> 已装 10096，可覆盖）；本包 `versionName` 跨了小时，可与前两包区分
+- 签名：`CN=legado local build`，SHA-256 `0e80dd0c…`，与历史包一致
+- dex 断言：`盒尾收口` 2、`图片未命中` / `图片按名兜底` / `图片封面兜底` /
+  `结构化对账` 各 1；`Log;.println` 41 处（FqProbe 出口未被 R8 删）
+- 真机验证口径：
+  1. 凡人修仙传 / 道诡异仙 封面页 —— 应显示整页封面图，**且不再有「封面」两个字**；
+  2. 道诡异仙「制作说明」—— 卡片下沿应有下边框 + 下圆角，且最后一个字到下沿留白
+     ≥1em；logcat 搜 `盒尾收口`：改写过就会出现 `盒尾收口 页=N 行=… 末=false ext=0→44`；
+  3. 若封面仍是占位图，logcat 必有三条之一：`图片未命中 src=…`（zip 里确实找不到这张图）、
+     `图片按名兜底 …`（寻址已修好）、`图片封面兜底`（退到 OPF 封面）。
+
 ### 出包校验（`3.26.111423` / versionCode 10094，P4-45）
 
 - commit：`977fa4c`
