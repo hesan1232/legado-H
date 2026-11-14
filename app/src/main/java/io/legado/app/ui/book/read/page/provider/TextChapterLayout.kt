@@ -2387,13 +2387,34 @@ class TextChapterLayout(
          * 底边是一条直角硬线，下面什么都没有。
          *
          * 章尾不存在「下一页接着画」，所以此刻仍未闭合的盒子一定要在这里收口 ——
-         * 补一条 `lastLine` 只是让最后一行多画一条下边框，比「卡片开口」安全得多。 */
-        pendingTextPage.lines.lastOrNull { it.boxFrame != null }?.let { last ->
-            val frame = last.boxFrame
-            if (frame != null && !frame.lastLine) {
-                last.boxFrame = frame.copy(lastLine = true)
-                FqProbe.log("章尾收口 补末段 行=${last.text.take(10)}")
+         * 补一条 `lastLine` 只是让最后一行多画一条下边框，比「卡片开口」安全得多。
+         *
+         * 🔴 P4-46 两处收紧：
+         * 1. 从**最后一页往回**找（不是只看 `pendingTextPage`）。章尾可能多出一个
+         *    空页（`page-break-after` / 图片段收尾），那时 `pendingTextPage` 里一行盒子
+         *    都没有，这道保险等于没装；
+         * 2. 连同 `extendBottom` 一起补。只补 `lastLine` 只能让下边框/下圆角出现，
+         *    容器 `padding-bottom` 那截留白仍然是空的 —— 真机上就是「边线有了，
+         *    但卡片比该有的矮一截」。延伸量取盒自己的 `padding/margin` 底边之和，
+         *    与 builder 折进末段 `spaceAfterEm` 的口径同源（那里也是这两项相加）。 */
+        val allPages = ArrayList<TextPage>(textPages.size + 1).apply {
+            addAll(textPages)
+            add(pendingTextPage)
+        }
+        for (p in allPages.asReversed()) {
+            val last = p.lines.lastOrNull { it.boxFrame?.box?.isVisible == true } ?: continue
+            val frame = last.boxFrame ?: break
+            val boxExt = (frame.box.margin.bottomPx + frame.box.padding.bottomPx)
+                .coerceAtLeast(0f)
+            val ext = maxOf(frame.extendBottom, boxExt)
+            if (!frame.lastLine || frame.extendBottom < boxExt) {
+                last.boxFrame = frame.copy(lastLine = true, extendBottom = ext)
+                FqProbe.log(
+                    "章尾收口 补末段 行=${last.text.take(10)}" +
+                        " 末=${frame.lastLine} ext=${frame.extendBottom.toInt()}→${ext.toInt()}"
+                )
             }
+            break
         }
         FqProbe.log(
             "结构化对账 段=${paragraphs.size} 失败=$paragraphFailures" +
@@ -2757,6 +2778,24 @@ class TextChapterLayout(
          * （builder 把它们一起折进 spaceBefore/AfterEm），而 CSS 里 margin 在盒子**外面**，
          * 背景不该涂过去；padding 则必须涂（见 EpubParagraphBuilder 段距处的注释）。 */
         val boxForExtend = para.containerBox ?: para.box
+        val boxExtendTopPx = boxExtendPx(
+            spaceEm = para.spaceBeforeEm,
+            textHeight = textHeight,
+            marginPx = if (para.containerBox != null) 0f
+            else (boxForExtend?.margin?.topPx ?: 0f),
+            fontPx = paint.textSize
+        )
+        val boxExtendBottomPx = boxExtendPx(
+            spaceEm = para.spaceAfterEm,
+            textHeight = textHeight,
+            marginPx = if (para.containerBox != null) 0f
+            else (boxForExtend?.margin?.bottomPx ?: 0f),
+            fontPx = paint.textSize
+        )
+        /* P4-46：本段排完时，`pendingTextPage` 上有几行已经存在了。
+         * 用来定位「本段的第一行」—— 不靠 `specs` 的下标（见下方补标处）。 */
+        val pageBefore = pendingTextPage
+        val lineCountBefore = pageBefore.lines.size
         setTypeText(
             book = book,
             text = withIndent(para),
@@ -2834,20 +2873,8 @@ class TextChapterLayout(
              * 只有「盒子就属于这一段自己」时 margin 才在盒子外面、不该涂。
              * 此前一律扣掉 margin，真机表现是制作说明页「注」与「视频」之间横着
              * 一道白缝 —— 容器被切成两块。 */
-            boxExtendTopPx = boxExtendPx(
-                spaceEm = para.spaceBeforeEm,
-                textHeight = textHeight,
-                marginPx = if (para.containerBox != null) 0f
-                else (boxForExtend?.margin?.topPx ?: 0f),
-                fontPx = paint.textSize
-            ),
-            boxExtendBottomPx = boxExtendPx(
-                spaceEm = para.spaceAfterEm,
-                textHeight = textHeight,
-                marginPx = if (para.containerBox != null) 0f
-                else (boxForExtend?.margin?.bottomPx ?: 0f),
-                fontPx = paint.textSize
-            ),
+            boxExtendTopPx = boxExtendTopPx,
+            boxExtendBottomPx = boxExtendBottomPx,
             // P4-9：容器接管绘制后，段落自己的 padding 仍要吃掉行宽
             extraInsetLeftPx = if (para.containerBox != null) {
                 para.box?.padding?.leftPx ?: 0f
@@ -2862,6 +2889,8 @@ class TextChapterLayout(
             // 按 1.0 画 0.7 排的列坐标 ⇒ CSS 70% 字号段整段叠字）
             textScale = scale
         )
+        /* P4-46：容器盒子的首/末端点，在这里按「本段实际产出的行」再钉一次。 */
+        stampContainerEdges(para, boxExtendTopPx, boxExtendBottomPx, pageBefore, lineCountBefore)
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm
         }
@@ -2870,6 +2899,82 @@ class TextChapterLayout(
             pendingTextPage.lines.isNotEmpty()
         ) {
             prepareNextPageIfNeed()
+        }
+    }
+
+    /**
+     * P4-46：给容器盒子的**首段/末段**补标「这一行就是盒子的端点」。
+     *
+     * ## 为什么不能只靠 `lineIndex == specs.lastIndex`
+     *
+     * 端点标记与延伸量此前只在 [setTypeText] 的建行循环里按**断行下标**挂：
+     * `lastLine = boxLastLine && lineIndex == specs.lastIndex`。这个判据成立的前提是
+     * 「`specs` 里的每一行都真的产出了一个 `TextLine`」——只要有一行没落地
+     * （段尾空白行、块原子性分支提前 return、异常被逐段兜底吞掉……），
+     * **最后一个真正落地的那一行就永远拿不到 `lastLine` / `extendBottom`**。
+     *
+     * 真机表现（《道诡异仙》制作说明页，用户二次反馈「还是少了一点点」）：
+     * 文字全都排出来了，卡片却在最后一个字下面 1/3 行高处**直角硬切** ——
+     * 既没有下边框、没有下圆角，也没有容器 `padding-bottom:1em` 那截留白。
+     * 反面佐证：同一段公式在**首行**上 `extendTop` 是生效的（卡片顶边到标题
+     * 正好 1em），说明公式本身没错，错的是「哪一行算最后一行」。
+     *
+     * ## 判据改成「本段实际产出的行」
+     *
+     * 调用点在 [setTypeText] 之后、段距累加之前，此刻 `pendingTextPage` 的最后一行
+     * 就是本段最后一行（`prepareNextPageIfNeed` 只会在**加行之前**换页，
+     * 段落跨页时它同样落在新页的最后）。首行同理，用调用前的行数取下标；
+     * 跨页时段首行已经不在当前页，跳过即可（那一页的盒子另有一份分组）。
+     *
+     * 补标是**幂等**的：标记已经对了就什么都不做，只在「标记丢了」或
+     * 「延伸量还是 0 而本段有段后距」时改写，重复调用不会把值越叠越大。
+     */
+    private fun stampContainerEdges(
+        para: EpubParagraph,
+        extendTopPx: Float,
+        extendBottomPx: Float,
+        pageBefore: TextPage,
+        lineCountBefore: Int
+    ) {
+        if (para.containerBox == null) return
+        val page = pendingTextPage
+        if (para.containerFirst) {
+            val first = when {
+                page !== pageBefore -> page.lines.firstOrNull()
+                page.lines.size > lineCountBefore -> page.lines[lineCountBefore]
+                else -> null
+            }
+            val frame = first?.boxFrame
+            if (first != null && frame != null &&
+                (!frame.firstLine || frame.extendTop < extendTopPx)
+            ) {
+                first.boxFrame = frame.copy(
+                    firstLine = true,
+                    extendTop = maxOf(frame.extendTop, extendTopPx)
+                )
+                FqProbe.log(
+                    "容器首行补标 行=${first.text.take(10)}" +
+                        " 首=${frame.firstLine} ext=${frame.extendTop.toInt()}→" +
+                        "${maxOf(frame.extendTop, extendTopPx).toInt()}"
+                )
+            }
+        }
+        if (para.containerLast) {
+            val last = page.lines.lastOrNull()
+            val frame = last?.boxFrame
+            if (last != null && frame != null &&
+                (!frame.lastLine || frame.extendBottom < extendBottomPx)
+            ) {
+                last.boxFrame = frame.copy(
+                    lastLine = true,
+                    extendBottom = maxOf(frame.extendBottom, extendBottomPx)
+                )
+                FqProbe.log(
+                    "容器末行补标 行=${last.text.take(10)}" +
+                        " 末=${frame.lastLine} ext=${frame.extendBottom.toInt()}→" +
+                        "${maxOf(frame.extendBottom, extendBottomPx).toInt()}"
+                )
+            }
         }
     }
 

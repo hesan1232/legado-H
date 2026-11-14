@@ -154,10 +154,16 @@ class StructuredChapter(
  *   P4-35 只改了读侧，但老 `.rh` 在**采集时**就被 jsoup 把选项串里的引号吞了
  *   （`chapter,"para","1"` → `chapter," para,1`），读侧 JSON 解析必然失败。
  *   不升版 = 老缓存继续按「无 click」解析，用户实测仍然点不动。
+ * P4-43 `applyContainerBox` 的 `first/last` 标记改认「**真正被认领的段**」
+ *   （区间端点可能因为「自己有可见盒子」被规则 2 跳过），段距同步落到认领段上
+ *   ⇒ `#EPUBP24` → `#EPUBP25`。
+ *   格式没变、**语义变了**：老缓存里那一章的 `K|` 行可能整章没有 `first`/`last`
+ *   （两个端点都被跳过时），也可能落在没被认领的段上。不升版 = 这些章节永远
+ *   画成「开口的卡片」（有底色，没有上下边框/圆角，也没有容器 padding 那截留白）。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP24"
+    const val HEADER = "#EPUBP25"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"

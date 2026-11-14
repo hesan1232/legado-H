@@ -265,8 +265,12 @@ class EpubStructuredContentTest {
          * ⇒ `#EPUBP22` → `#EPUBP23`。不升版 = 段评气泡「看得见、点不动」不自愈。
          *
          * P4-36 采集层搬家顺序 + 旧 `.rh` 抢救（P4-35 只修读侧，老 `.rh` 早就坏了）
-         * ⇒ `#EPUBP23` → `#EPUBP24`。 */
-        assertEquals("#EPUBP24", EpubStructuredContent.HEADER)
+         * ⇒ `#EPUBP23` → `#EPUBP24`。
+         *
+         * P4-43 `K|` 的 `first|last` 改认「真正被认领的段」（格式没变、语义变了）
+         * ⇒ `#EPUBP24` → `#EPUBP25`。不升版 = 老缓存里那些「整章没有端点标记」
+         * 的卡片永远开口（有底色、没上下边框与容器留白）。 */
+        assertEquals("#EPUBP25", EpubStructuredContent.HEADER)
     }
 
     @Test
