@@ -304,6 +304,30 @@ class TextChapterLayout(
     }
 
     /**
+     * P4-47：压平路径的「纯插图章」判据（封面 / 扉页 / 单图插页）。
+     *
+     * 压平后的 `contents` 是**保留 `<img>` 的 HTML 片段**（[HtmlFormatter.formatKeepImg]），
+     * 所以「有没有字」要先去标签再看可见字符，不能直接判空串。
+     *
+     * 两条**同时**成立才算：
+     * - 去掉标签后没有任何字母/数字（中文算字母）；
+     * - 全章至少有一张 `<img>`。
+     *
+     * 第二条是刻意的：没有图又没字时保持老行为（插标题），否则封面解析失败的书
+     * 会得到一整页纯空白 —— 那比多两个字更难理解「这里本来有什么」。
+     */
+    private fun isImageOnlyChapter(contents: List<String>): Boolean {
+        if (contents.isEmpty()) return false
+        var hasImage = false
+        for (raw in contents) {
+            if (raw.contains("<img", ignoreCase = true)) hasImage = true
+            val text = raw.replace(htmlTagRegex, "")
+            if (text.any { it.isLetterOrDigit() }) return false
+        }
+        return hasImage
+    }
+
+    /**
      * 书本正文自带标题吗？（P4-2 标题归属判据，P4-7 放宽）
      *
      * 三个判据，任一成立就算「书的标题作数」，阅读器不再插自己的标题：
@@ -328,6 +352,23 @@ class TextChapterLayout(
     ): Boolean {
         // 纯插图章（封面 / 扉页）：没有正文可认领标题，**也不要插一行字进去**
         if (paragraphs.all { it.text.isBlank() }) return true
+        /* P4-47：**首段就是整页图**时同样不插标题。
+         *
+         * 上一行只挡「全章一个字都没有」，可真实封面页常在图下面挂一行字
+         * （《关注电报小说频道》这类推广链接、《XX 制作》署名），于是 `all{blank}`
+         * 判 false，标题被插进图片上方 —— 真机《凡人修仙传》开卷第一页就是
+         * 「封面」两个大字 + 一张封面图。
+         *
+         * 判据用 `imageKind.needsOwnPage`（FULLSCREEN/SINGLE/GALLERY_CELL）：
+         * 那正是「这一页被这张图占掉」的语义，作者已经在 CSS 里声明了版面意图。
+         * 普通插图（卷首页 `div.vol-div > img`）不算 —— 那种页面上下还有卷名文字。 */
+        val firstPara = paragraphs.firstOrNull()
+        if (firstPara?.type == EpubParaType.IMAGE &&
+            firstPara.imageKind.needsOwnPage &&
+            !firstPara.imageSrc.isNullOrBlank()
+        ) {
+            return true
+        }
         val first = paragraphs.firstOrNull {
             it.type != EpubParaType.IMAGE && it.type != EpubParaType.HR
         } ?: return false
@@ -501,8 +542,22 @@ class TextChapterLayout(
 
         /* P4-2：`!bookOwnsTitle` —— 书里自带标题时不再画阅读器标题。
          * 卷标题（`isVolume`）与空章节（`contents.isEmpty()`）书里没有正文，
-         * `structuredOwnsTitle` 必然返回 false，所以这两个分支不受影响。 */
-        if ((titleMode != 2 || bookChapter.isVolume || contents.isEmpty()) && !bookOwnsTitle) {
+         * `structuredOwnsTitle` 必然返回 false，所以这两个分支不受影响。
+         *
+         * 🔴 P4-47：压平路径也要认「纯插图章」。
+         *
+         * 结构化路径有 [structuredOwnsTitle] 第 3 条兜着（全章无文字 ⇒ 不插标题），
+         * 但压平路径没有对应判据 —— 封面页于是变成「一个大字『封面』+ 下面一张图」
+         * （真机《凡人修仙传》开卷第一页就是这两个字）。封面/扉页的版面本来就只有一张图，
+         * 阅读器往里插一行章节名是纯噪音。
+         *
+         * 判据保持窄：**去掉标签后一个字都没有、且确实带图**。有文字就不动
+         * （卷首页 `div.vol-title` 那种要保留）；没图也不动（否则会得到一张纯空白页，
+         * 比多两个字更糟）。 */
+        val flatImageOnly = effectiveParagraphs == null && isImageOnlyChapter(contents)
+        if ((titleMode != 2 || bookChapter.isVolume || contents.isEmpty()) &&
+            !bookOwnsTitle && !flatImageOnly
+        ) {
             var firstLine = true
             //标题非隐藏
             displayTitle.splitNotBlank("\n").forEach { text ->
@@ -1272,6 +1327,9 @@ class TextChapterLayout(
         const val HTML_STYLE_BOLD = 1
         const val HTML_STYLE_ITALIC = 2
         const val HTML_STYLE_UNDERLINE = 4
+
+        /** P4-47：去标签用（压平正文里 HTML 标签全在，判「有没有字」必须先剥掉）。 */
+        val htmlTagRegex = Regex("<[^>]*>")
     }
 
 
@@ -2396,26 +2454,47 @@ class TextChapterLayout(
          * 2. 连同 `extendBottom` 一起补。只补 `lastLine` 只能让下边框/下圆角出现，
          *    容器 `padding-bottom` 那截留白仍然是空的 —— 真机上就是「边线有了，
          *    但卡片比该有的矮一截」。延伸量取盒自己的 `padding/margin` 底边之和，
-         *    与 builder 折进末段 `spaceAfterEm` 的口径同源（那里也是这两项相加）。 */
+         *    与 builder 折进末段 `spaceAfterEm` 的口径同源（那里也是这两项相加）。
+         *
+         * 🔴 P4-47：从「章尾那一个盒子」推广成**整章每一个盒子**。
+         *
+         * 真机第四次反馈仍然是「卡片最后一个字下面直角硬切」，而上一版三条路径
+         * （断行下标 / 端点补标 / 章尾收口）**按理都该生效**——说明它们共同的假设
+         * 「能算出哪一行是盒子最后一行」本身不可靠。现在改成完全不猜：
+         * 对每一页取「盒子在本页出现的最后一行」，再看**下一页有没有同一个盒子**
+         * （对象身份比较，见 [BoxGroup.closingRows]）；下一页没有 ⇒ 它就该在这里闭口。
+         *
+         * 这一条覆盖的不只是章尾：卡片结束在页面中间（后面接普通正文）也成立 ——
+         * 那正是「章尾收口」永远够不到的情况。 */
         val allPages = ArrayList<TextPage>(textPages.size + 1).apply {
             addAll(textPages)
             add(pendingTextPage)
         }
-        for (p in allPages.asReversed()) {
-            val last = p.lines.lastOrNull { it.boxFrame?.box?.isVisible == true } ?: continue
-            val frame = last.boxFrame ?: break
-            val boxExt = (frame.box.margin.bottomPx + frame.box.padding.bottomPx)
-                .coerceAtLeast(0f)
-            val ext = maxOf(frame.extendBottom, boxExt)
-            if (!frame.lastLine || frame.extendBottom < boxExt) {
-                last.boxFrame = frame.copy(lastLine = true, extendBottom = ext)
+        var closedCount = 0
+        allPages.forEachIndexed { pageIndex, page ->
+            if (page.lines.isEmpty()) return@forEachIndexed
+            val nextLines = allPages.getOrNull(pageIndex + 1)?.lines
+            val closing = BoxGroup.closingRows(page.lines.map { it.boxFrame?.box }) { key ->
+                nextLines?.any { it.boxFrame?.box === key } == true
+            }
+            for (rowIndex in closing) {
+                val line = page.lines[rowIndex]
+                val frame = line.boxFrame ?: continue
+                if (!frame.box.isVisible) continue
+                /* 容器内边距那截留白也要补 —— 与 `spaceAfterEm` 的口径同源 */
+                val boxExt = (frame.box.margin.bottomPx + frame.box.padding.bottomPx)
+                    .coerceAtLeast(0f)
+                if (frame.lastLine && frame.extendBottom >= boxExt) continue
+                val ext = maxOf(frame.extendBottom, boxExt)
+                line.boxFrame = frame.copy(lastLine = true, extendBottom = ext)
+                closedCount++
                 FqProbe.log(
-                    "章尾收口 补末段 行=${last.text.take(10)}" +
+                    "盒尾收口 页=${pageIndex + 1} 行=${line.text.take(10)}" +
                         " 末=${frame.lastLine} ext=${frame.extendBottom.toInt()}→${ext.toInt()}"
                 )
             }
-            break
         }
+        if (closedCount > 0) FqProbe.log("盒尾收口 共补 $closedCount 行")
         FqProbe.log(
             "结构化对账 段=${paragraphs.size} 失败=$paragraphFailures" +
                 " 页=${textPages.size + 1} 字=$wordCount" +

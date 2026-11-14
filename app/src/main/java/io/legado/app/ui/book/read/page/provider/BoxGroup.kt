@@ -110,6 +110,52 @@ object BoxGroup {
     const val EDGE_TOLERANCE = 0.5f
 
     /**
+     * 找出**必须强制闭口**的行（P4-47）。
+     *
+     * ## 为什么需要「强制」
+     *
+     * 盒子画不画下边框/下圆角，只看行上的 `lastLine` 标记。这个标记此前有三个来源
+     * （`lineIndex == specs.lastIndex`、[stampContainerEdges]、章尾收口），
+     * 但它们**全都在猜「哪一行是最后一行」**：断行结果的下标、段落的端点标记、
+     * 章末页的最后一行。任何一处猜错（段尾多一个空 spec、块原子性提前 return、
+     * 逐段兜底吞掉异常、端点标记没落到实际产出的行上），卡片就在最后一个字下面
+     * 直角硬切 —— 《道诡异仙》制作说明页连查了四轮都是这个症状。
+     *
+     * 这里换一条**不猜**的判据：只看「盒子在本页出现到哪一行结束」和
+     * 「下一页还有没有这个盒子」。
+     *
+     * - 本页某一段连续的行属于同一个盒子（`boxKeys` 相同），这段的**最后一行**
+     *   就是它在本页的终点；
+     * - 下一页若还有同一个盒子 ⇒ 它是跨页盒子，本页不闭口（闭了中间会多一条横线）；
+     * - 下一页没有 ⇒ 这个盒子到本页为止，**必须闭口**。
+     *
+     * 判据只依赖「盒子对象身份 + 下一页的行」，不依赖任何下标/标记的正确性，
+     * 所以它是兜底，而不是又一个可能猜错的地方。标记本来就对时它什么都不改
+     * （调用方按「已闭口且延伸量够」跳过）。
+     *
+     * @param boxKeys 与行一一对应；`null` = 这一行没有盒子。**按身份比较**，
+     *   不能用 `equals`：两张相邻的独立卡片 CSS 一样、值相等，靠值比较会被并成一块。
+     * @param continues 下一页是否还有这个盒子（参数是上面的非空 key）
+     * @return 需要闭口的行下标（升序）
+     */
+    fun closingRows(boxKeys: List<Any?>, continues: (Any) -> Boolean): List<Int> {
+        val out = ArrayList<Int>()
+        var i = 0
+        while (i < boxKeys.size) {
+            val key = boxKeys[i]
+            if (key == null) {
+                i++
+                continue
+            }
+            var end = i
+            while (end + 1 < boxKeys.size && boxKeys[end + 1] === key) end++
+            if (!continues(key)) out.add(end)
+            i = end + 1
+        }
+        return out
+    }
+
+    /**
      * 对本页所有行做分组。
      *
      * @param geoms 与页内行列表等长，`null` = 这一行没有盒子

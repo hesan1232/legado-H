@@ -613,4 +613,28 @@ class EpubParagraphBuilderTest {
         assertEquals("OEBPS/Images/cover.jpg", image.imageSrc)
     }
 
+    @Test
+    fun svgCover_withSrcOnly_stillProducesFullscreenImage() {
+        /* P4-47：`EpubFile.getBody` 会把 `<svg><image xlink:href>` 归一成
+         * `<img src>`（压平路径只放行 `<img>` 标签）。归一之后 `svgImageHref`
+         * 若只认 `href`/`xlink:href`，就会一个都取不到 ⇒ 封面段落整段消失 ⇒
+         * 真机「封面页只有『封面』两个字」。
+         *
+         * 这里钉住的是：**`src` 形态在 `<svg>` 里也必须被认**。 */
+        val doc = Jsoup.parse(
+            "<html><body><div style=\"text-align:center\">" +
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100%\" height=\"100%\" " +
+                "viewBox=\"0 0 600 806\">" +
+                "<img src=\"OEBPS/Images/cover.jpg\" width=\"600\" height=\"806\"/>" +
+                "</svg></div></body></html>"
+        )
+        val computer = EpubStyleComputer(baseSize, 0xFF000000.toInt(), { _, _ -> "" })
+        val paras = EpubParagraphBuilder(baseTextSizePx = baseSize)
+            .build(doc.body(), computer, "OEBPS/Text/cover.xhtml")
+        val image = paras.firstOrNull { it.type == EpubParaType.IMAGE }
+        assertNotNull("svg 里的 <img src> 必须产出图段", image)
+        assertEquals("OEBPS/Images/cover.jpg", image!!.imageSrc)
+        /* 整页图语义：封面必须占满一屏，否则会被按自然尺寸贴在页顶 */
+        assertTrue(image.imageKind.needsOwnPage)
+    }
 }

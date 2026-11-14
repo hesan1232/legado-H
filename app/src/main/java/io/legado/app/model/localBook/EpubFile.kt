@@ -10,6 +10,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.FqProbe
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.localBook.epubcss.EpubConservation
 import io.legado.app.model.localBook.epubcss.EpubChapterBackground
@@ -331,11 +332,29 @@ class EpubFile(var book: Book) {
         /* P4-31：`<svg><image xlink:href="…"/></svg>` 在 HTML 解析器里会变成
          * `<img xlink:href="…">`（没有 `src`）。压平路径的 `HtmlFormatter.formatKeepImg`
          * 只认 `img[src]`，于是封面在「关掉按书籍样式排版」时会被整张丢掉（白页）。
-         * 把 href 补成 src 两条路都能用：结构化侧仍优先走 `<svg>` 那份 FULLSCREEN 逻辑。 */
-        bodyElement.select("img").forEach { img ->
-            if (img.attr("src").isBlank()) {
-                val href = img.attr("xlink:href").ifBlank { img.attr("href") }
-                if (href.isNotBlank()) img.attr("src", href)
+         * 把 href 补成 src 两条路都能用：结构化侧仍优先走 `<svg>` 那份 FULLSCREEN 逻辑。
+         *
+         * 🔴 P4-47：**`<image>` 也要处理**。jsoup 的 HTML 解析器只在 "in body"
+         * 上下文里把 `image` 改名成 `img`；`<svg>` 里的子节点走「foreign content」
+         * 规则，标签名原样保留为 `image`。只 `select("img")` 时这种写法**一张图都补不到**，
+         * 压平路径照样白页（真机《凡人修仙传》封面就是：只有「封面」两个字）。
+         *
+         * 对 `image` 不能只补 `src` 属性 —— `formatKeepImg` 的清洗正则只放行 `<img>`，
+         * `<image>` 会被整块剥掉。所以直接把元素换成 `<img src>`，让下游两条路都认。 */
+        bodyElement.select("img, image").forEach { img ->
+            val href = img.attr("xlink:href")
+                .ifBlank { img.attr("href") }
+                .ifBlank { img.attr("src") }
+            if (href.isBlank()) return@forEach
+            if (img.normalName() == "image") {
+                val replacement = Element("img").attr("src", href)
+                // 尺寸声明（SVG 写法里常有）一并带过去，排版层量不到图时用它兜底
+                listOf("width", "height", "alt", "class", "style").forEach { attr ->
+                    img.attr(attr).takeIf { it.isNotBlank() }?.let { replacement.attr(attr, it) }
+                }
+                img.replaceWith(replacement)
+            } else if (img.attr("src").isBlank()) {
+                img.attr("src", href)
             }
         }
         bodyElement.children().run {
@@ -391,14 +410,29 @@ class EpubFile(var book: Book) {
                 //getElementsMatchingOwnText(chapter.title)?.remove()
             }
         }
+        /* P4-47：兜底把还剩下的 `<image>` 改名为 `<img>`。
+         *
+         * 🔴 旧写法 `attr("src", attr("xlink:href"))` 在 jsoup 把 `xlink:` 前缀折叠成
+         * `href` 的版本上取到**空串** ⇒ `src=""` ⇒ 下面那条绝对化把空串 resolve 成
+         * **本节自己的 xhtml 路径** ⇒ `BitmapFactory` 解不开 ⇒ 真机上就是一个
+         * 感叹号占位图（用户报的「封面只有占位图 + 链接文字」）。空串必须当"没有"。 */
         bodyElement.select("image").forEach {
             it.tagName("img", Parser.NamespaceHtml)
-            it.attr("src", it.attr("xlink:href"))
+            val href = it.attr("xlink:href").ifBlank { it.attr("href") }
+            if (href.isNotBlank()) it.attr("src", href)
         }
         bodyElement.select("img").forEach {
-            val src = it.attr("src").trim().encodeURI()
+            val src = it.attr("src").trim()
+            /* P4-47：**没有地址的 `<img>` 直接删掉**。留着它会被绝对化成一个
+             * 指向本书 xhtml 的 `src`（`URI(href).resolve("")` 就是 href 自己），
+             * 绘制层解码失败后画一个感叹号占位图 —— 比不画更让人费解。 */
+            if (src.isEmpty()) {
+                it.remove()
+                return@forEach
+            }
+            val encodedSrc = src.encodeURI()
             val href = res.href.encodeURI()
-            val resolvedHref = URLDecoder.decode(URI(href).resolve(src).toString(), "UTF-8")
+            val resolvedHref = URLDecoder.decode(URI(href).resolve(encodedSrc).toString(), "UTF-8")
             it.attr("src", resolvedHref)
         }
         return bodyElement
@@ -679,7 +713,42 @@ class EpubFile(var book: Book) {
     private fun getImage(href: String): InputStream? {
         if (href == "cover.jpeg") return epubBook?.coverImage?.inputStream
         val abHref = URLDecoder.decode(href, "UTF-8")
-        return epubBook?.resources?.getByHref(abHref)?.inputStream
+        /* 精确匹配优先：原样一次 + 解码后一次（有的书 href 里带 `%20`，有的带真空格）。 */
+        epubBook?.resources?.getByHref(abHref)?.inputStream?.let { return it }
+        if (abHref != href) epubBook?.resources?.getByHref(href)?.inputStream?.let { return it }
+        /* P4-47：**按文件名兜底**。
+         *
+         * `Resources.getByHref` 在这里是纯 HashMap 精确匹配（本仓库 `Resources.java`
+         * 去掉了上游的 `ResourceUtil.normalize`），所以只要路径不一样就是一个感叹号
+         * 占位图 —— 而真书里路径写法五花八门：`Images/x.jpg` 与 `OEBPS/Images/x.jpg`
+         * 混用、大小写不一致、制书工具把目录名改了却忘了改引用、导入工具重打包后
+         * 多一层目录。用户报的《凡人修仙传》封面只有占位图就是这一类。
+         *
+         * 判据只认**文件名完全相同**（忽略大小写），不做模糊匹配 —— 一本几十兆的
+         * 插图本里 `1.jpg`/`2.jpg` 这种短名极多，模糊匹配会把图配错。 */
+        val fileName = abHref.trimStart('/').substringAfterLast('/')
+        if (fileName.isNotEmpty()) {
+            val hit = runCatching {
+                epubBook?.resources?.all?.firstOrNull {
+                    it.href.trimStart('/').substringAfterLast('/')
+                        .equals(fileName, ignoreCase = true)
+                }
+            }.getOrNull()
+            hit?.let {
+                FqProbe.log("图片按名兜底 src=$href → ${it.href}")
+                return it.inputStream
+            }
+        }
+        /* 封面章节的图实在取不到时，退回 epub 自己声明的封面（OPF `meta name="cover"`）。
+         * 只对「名字里带 cover」的引用生效 —— 正文插图不该被顶成封面。 */
+        if (fileName.contains("cover", ignoreCase = true)) {
+            epubBook?.coverImage?.inputStream?.let {
+                FqProbe.log("图片封面兜底 src=$href")
+                return it
+            }
+        }
+        FqProbe.log("图片未命中 src=$href")
+        return null
     }
 
     /**

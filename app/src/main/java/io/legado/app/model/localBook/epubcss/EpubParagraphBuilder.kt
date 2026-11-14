@@ -1401,8 +1401,16 @@ class EpubParagraphBuilder(
      *    所以不能只查 `image` 标签，必须连 `img` 一起查，否则封面永远找不到图。
      */
     private fun svgImageHref(svg: Element): String? {
+        /* P4-47：`src` 也要认。`EpubFile.getBody` 现在会把 `<image xlink:href>` 直接
+         * 换成 `<img src>`（压平路径的清洗正则只放行 `<img>`），换完之后这里若只找
+         * `href`/`xlink:href` 就一个都取不到 ⇒ 封面段落整段消失 ⇒ 空白封面页。
+         * 三种写法等价：`xlink:href`（原始 SVG）、`href`（jsoup 折叠前缀）、
+         * `src`（getBody 归一后的形态）。 */
         fun pick(el: Element): String? = el.attributes()
-            .firstOrNull { it.key.equals("href", true) || it.key.endsWith(":href", true) }
+            .firstOrNull {
+                it.key.equals("href", true) || it.key.endsWith(":href", true) ||
+                    it.key.equals("src", true)
+            }
             ?.value?.trim()?.ifBlank { null }
         pick(svg)?.let { return it }
         for (tag in arrayOf("image", "img")) {

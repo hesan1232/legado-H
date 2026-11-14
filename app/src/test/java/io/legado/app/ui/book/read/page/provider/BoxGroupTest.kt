@@ -217,4 +217,43 @@ class BoxGroupTest {
         assertNull(plans[1].span)
         assertEquals(BoxGroup.Role.WHOLE, plans[2].role)
     }
+
+    /* ---------------- P4-47：盒尾兜底收口 ---------------- */
+
+    @Test
+    fun closingRows_marksEndOfRunWhoseBoxDoesNotContinue() {
+        val a = Any()
+        val rows = BoxGroup.closingRows(listOf(a, a, a)) { false }
+        assertEquals(listOf(2), rows)
+    }
+
+    @Test
+    fun closingRows_skipsBoxThatContinuesOnNextPage() {
+        val a = Any()
+        assertTrue(BoxGroup.closingRows(listOf(a, a)) { true }.isEmpty())
+    }
+
+    @Test
+    fun closingRows_onlyLastRunOfSameBox() {
+        // 同一个盒子被一段正文打断（不该发生，但要保证只在「连续段尾」收口）
+        val a = Any()
+        val rows = BoxGroup.closingRows(listOf(a, null, a)) { false }
+        assertEquals(listOf(0, 2), rows)
+    }
+
+    @Test
+    fun closingRows_identityNotEquality() {
+        /* 两张 CSS 完全相同的独立卡片：值相等但**不是同一个实例**，
+         * 必须各自收口（用 equals 会把它们并成一块，中间那道边框就没了）。 */
+        val a = java.util.ArrayList<String>()
+        val b = java.util.ArrayList<String>()
+        assertEquals(a, b)
+        val rows = BoxGroup.closingRows(listOf(a, b)) { false }
+        assertEquals(listOf(0, 1), rows)
+    }
+
+    @Test
+    fun closingRows_noBoxNoRow() {
+        assertTrue(BoxGroup.closingRows(listOf(null, null)) { false }.isEmpty())
+    }
 }
