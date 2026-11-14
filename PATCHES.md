@@ -2791,7 +2791,16 @@ if (touchedColumn) return handled   // ← 碰到任意一列（含纯文字）�
 - `touch()` 的返回值不再被消费，`click()` 内联调用。
 - 单测无新增纯函数（只改控制流），双变体 667/0/0 不变。
 
-### 出包校验（`3.26.1114xx` / versionCode 10086，P4-41）
+### 出包校验（`3.26.111416` / versionCode 10086，P4-41）
+
+- commit：`f4e3acb`
+- 单测：debug / release **667 / 0 / 0**（只改控制流，无新纯函数）
+- 包：`legado_app_3.26.111416.apk`（20.4 MB，release/R8），`versionCode 10086`（> 已装 10084，可覆盖）
+- dex 断言：`classes3.dex` 里 `兜底命中图列` / `命中占位符文本列` / `showBrowser 已提交显示`
+  各命中 1 次，其余 dex 为 0；`Log;.println` 引用 24 处 ⇒ `FqProbe` 出口没被 R8 删
+- 签名：`CN=legado local build`，SHA-256 `0e80dd0c…`，与历史包一致
+- 验证口径：装好后点段评气泡（可点歪到下一行正文），日志应出现
+  `落点 TextColumn` 紧接 `兜底命中图列`（旧版只有前者、无后者）；三个点菜单仍应弹「番茄工具」面板。
 
 
 
