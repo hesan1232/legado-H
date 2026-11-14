@@ -3009,6 +3009,22 @@ P4-43 只把左右折进版心，垂直仍给 `vwRoot` 设 padding ⇒ 渲染视
 2. `可用高` 与 `视图高` 之差是否 ≈ 页眉+页脚+边距？差太多 ⇒ `contentTopInset/BottomInset` 算错；
 3. `页i` 行数与高度分布 ⇒ 是「页面真满」还是「画漏」。
 
+### 出包校验（`3.26.111422` / versionCode 10092，P4-44）
+
+- commit：`7d7b7bd`
+- 单测：debug **681 / 0 / 0**、release **681 / 0 / 0**
+- 包：`legado_app_3.26.111422.apk`（19.5 MiB，release/R8），`versionCode 10092`（> 已装 10090，可覆盖）
+- 签名：`CN=legado local build`，SHA-256 `0e80dd0c…`，与历史包一致
+  （🔴 出包命令行必须带 `-PRELEASE_STORE_FILE/-STORE_PASSWORD/-KEY_ALIAS/-KEY_PASSWORD`，
+  否则 `signingConfigs` 整个不生效 —— 会静默出一个**未签名**的包，`assemble` 照样 SUCCESS）
+- dex 断言：`结构化对账` / `视图高=` / `顶让=` / `边距=` / `排版对账` 各 1；
+  `Log;.println` 27 处（FqProbe 出口未被执行 R8 删掉）
+- 真机验证口径：
+  1. 道诡异仙「制作说明」——卡片应整块留在同一页、上下边与圆角完整闭合；
+  2. 「填充刘海区域」开关 ON —— 顶部不再出现一条主题底色，页面底色/出血图铺到
+     物理顶端；页眉文字仍在挖孔下方；
+  3. AppLog 里 `结构化对账` 应满足 `视图高 ≈ 屏幕高`、`页=1`；若仍不对，按 §73⑤ 的顺序判读。
+
 ### 出包校验（`3.26.111418` / versionCode 10090，P4-43）
 
 - commit：`43e0388`
