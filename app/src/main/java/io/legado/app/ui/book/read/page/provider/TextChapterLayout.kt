@@ -1869,8 +1869,21 @@ class TextChapterLayout(
         if ((box != null && box.isVisible || keepTogether) &&
             lineCount > 1 && pendingTextPage.lines.isNotEmpty()
         ) {
-            /* P4-14：行内有放大字号时段落实际更高，按基准估会低估 */
-            val paraScale = runs.maxOf { it.sizeScale }.coerceAtLeast(1f)
+            /* P4-14：行内有放大字号时段落实际更高，按基准估会低估。
+             *
+             * 🔴 P4-45：**必须用 `maxOfOrNull`**。`runs` 在绝大多数段落里是空的
+             * （只有书里写了 `color`/`font-size`/`<b>` 之类的行内声明才有 run），
+             * 而 `maxOf` 对空集合**直接抛 NoSuchElementException** ——
+             * 这一段整个被下面的逐段兜底吞掉：真机表现是《道诡异仙》制作说明页
+             * 卡片一路画到「参考：…」就没有了，既没有下边框也没有后面的
+             * 「版权声明 / 注」，一页排完后面一大片空白。
+             *
+             * 触发条件是三条同时成立（所以平时看不出来）：盒子可见 + 本段不止一行
+             * + 本页已经排了别的内容。短版权页/制作说明正好三条全中：
+             * 小字号段落两行以上、容器卡片有底色、页上已经排了标题和前几行。
+             * P4-26b 当年加的逐段 try/catch 只是把这个异常**藏起来**了 ——
+             * 藏起来的表现就是「少一段，而且不报错」。 */
+            val paraScale = (runs.maxOfOrNull { it.sizeScale } ?: 1f).coerceAtLeast(1f)
             val total = lineCount * lineBox * paraScale
             val remaining = visibleHeight - (durY - spaceBeforePx)
             if (total > remaining && total <= visibleHeight * 0.95f) {
@@ -2339,6 +2352,11 @@ class TextChapterLayout(
                     throw e
                 }
                 AppLog.put("$context，跳过该段继续", e)
+                /* P4-45：失败段必须能在**日志包**里看见。
+                 * 此前只进 `AppLog`（`logs.zip` 里的 appLog-*.txt 是异步刷盘的，
+                 * 崩溃/杀进程时常常缺最后几条），而 `FqProbe` 走 logcat 立刻可见。
+                 * 「少一段、不报错、卡片开口」这种症状没有这一行根本定不了位。 */
+                FqProbe.log("$context 跳过 异常=${e::class.java.simpleName}: ${e.message}")
                 /* 守恒补位：文本段补 `\n`、HR 段补占位符（与正常路径逐字一致）；
                  * 图片/图集/音视频本来就不进 stringBuilder，不用补。 */
                 when (para.type) {
@@ -2361,6 +2379,22 @@ class TextChapterLayout(
          *   首>0 而末=0 就是卡片只开头不封口（P4-43 改的正是这条）。
          *
          * 每章一条，不会刷屏。 */
+        /* P4-45：章尾收口 —— 容器卡片「末段」缺失时的最后一道保险。
+         *
+         * 解析层已经把 `containerLast` 打在区间末段上，但只要那一段因为**任何**原因
+         * 没进入这一页（排版异常被逐段兜底吞掉、图片段提前 return、状态异常……），
+         * 这一组盒子就没人画下边框和下圆角：真机表现是卡片一路画到最后一个可见行、
+         * 底边是一条直角硬线，下面什么都没有。
+         *
+         * 章尾不存在「下一页接着画」，所以此刻仍未闭合的盒子一定要在这里收口 ——
+         * 补一条 `lastLine` 只是让最后一行多画一条下边框，比「卡片开口」安全得多。 */
+        pendingTextPage.lines.lastOrNull { it.boxFrame != null }?.let { last ->
+            val frame = last.boxFrame
+            if (frame != null && !frame.lastLine) {
+                last.boxFrame = frame.copy(lastLine = true)
+                FqProbe.log("章尾收口 补末段 行=${last.text.take(10)}")
+            }
+        }
         FqProbe.log(
             "结构化对账 段=${paragraphs.size} 失败=$paragraphFailures" +
                 " 页=${textPages.size + 1} 字=$wordCount" +
@@ -3007,7 +3041,9 @@ class TextChapterLayout(
             0f
         }
         val start = baseStart + rowOffset
-        val rowScale = cells.maxOf { it.sizeScale }.coerceIn(0.5f, 4f)
+        /* P4-45：同 [setTypeText] 里那条 `runs.maxOf` —— `maxOf` 对空集合抛异常，
+         * 空表行（`cells` 被解析层过滤干净、只剩盒子）会静默丢掉整行。 */
+        val rowScale = (cells.maxOfOrNull { it.sizeScale } ?: 1f).coerceIn(0.5f, 4f)
         val textHeight = contentPaintTextHeight * rowScale
         val lineBox = if (para.lineHeightEm > 0.01f) {
             (para.lineHeightEm * contentPaint.textSize * rowScale).coerceAtLeast(textHeight)
