@@ -42,6 +42,7 @@ import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.ui.book.read.page.provider.EpubNightTint
+import io.legado.app.ui.book.read.page.provider.ImageTapSlop
 import io.legado.app.ui.book.read.page.provider.TextPageFactory
 import io.legado.app.ui.widget.dialog.FootnoteDialog
 import io.legado.app.ui.widget.dialog.MediaDialog
@@ -399,7 +400,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
          * 没有这一行 = 手势被别处吃掉/被 visibleRect 挡掉，跟图片 click 数据无关。
          * 有这一行但没有后续「落点 …」= 手指没落在任何行内（行间隙、页边距）。 */
         FqProbe.log("click x=${x.toInt()} y=${y.toInt()} visible=$visibleRect")
-        touch(x, y) { _, textPos, textPage, textLine, column ->
+        val touchedColumn = touch(x, y) { _, textPos, textPage, textLine, column ->
             FqProbe.log("落点 ${column.javaClass.simpleName} x=${x.toInt()} y=${y.toInt()}")
             when (column) {
                 is ButtonColumn -> {
@@ -426,74 +427,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                 }
 
                 is ImageColumn -> {
-                    /* 排查探针（P4-37）：手指到底有没有落在图片列上、这一列带不带动作。
-                     * 「命中但 click=null」= 解析/装配丢动作；
-                     * 「命中且 click 有值」= 派发之后的 JS 有问题。 */
-                    FqProbe.log(
-                        "命中图片列 click=${column.click?.take(70) ?: "null"}" +
-                            " way=${AppConfig.clickImgWay} debounce=$debounceClick" +
-                            " src=${column.src.take(24)}"
-                    )
-                    /* P4-6：脚注优先于「点击图片」设置。
-                     *
-                     * 脚注图标在语义上是**链接**而不是插图，走 `clickImgWay` 的
-                     * 「预览图片」会让用户点一个 16px 的小喇叭却弹出一张放大到满屏的
-                     * 喇叭位图。所以这一层必须在 `clickImgWay` 之前拦住。
-                     *
-                     * 拦住的条件只有 `footnote:` 前缀 —— 书源脚本（`@js:` 等）不在此列。 */
-                    val footnote = EpubFootnote.textOfClick(column.click)
-                    if (footnote != null) {
-                        activity?.showDialogFragment(FootnoteDialog(footnote))
-                        handled = true
-                    } else {
-                        when (AppConfig.clickImgWay) {
-                            "1" -> { //预览图片
-                                activity?.showDialogFragment(PhotoDialog(column.src, isBook = true))
-                                handled = true
-                            }
-
-                            "2" -> { //兼容处理
-                                if (!debounceClick) {
-                                    if (ReadBook.book?.isOnLineTxt == true) {
-                                        val click = column.click
-                                        val src = column.src
-                                        if (!click.isNullOrBlank()) {
-                                            callBack.clickImg(click, src)
-                                            handled = true
-                                        } else {
-                                            handled = callBack.oldClickImg(src)
-                                        }
-                                    }
-                                }
-                            }
-
-                            "3" -> { //关闭
-                                handled = false
-                            }
-
-                            "4" -> { //双击
-                                if (doubleClick) {
-                                    val click = column.click
-                                    if (!click.isNullOrBlank()) {
-                                        callBack.clickImg(click, column.src)
-                                        handled = true
-                                    }
-                                } else {
-                                    handled = true
-                                }
-                            }
-
-                            else -> { //默认点击
-                                if (!debounceClick) {
-                                    val click = column.click
-                                    if (!click.isNullOrBlank()) {
-                                        callBack.clickImg(click, column.src)
-                                        handled = true
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    handled = handleImageColumnClick(column, debounceClick, "落点")
                 }
                 is TextHtmlColumn -> {
                     column.linkUrl?.let {
@@ -535,7 +469,143 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                 }
             }
         }
+        if (touchedColumn) return handled
+        /* P4-40：**点不到气泡**的兜底。
+         *
+         * 真机取证（10082）：段评气泡的图列在 `y=[745,831]`、x=[803,875]（44×44 的 SVG，
+         * 按「文字宽度」缩放成 72×72 居中画在 86px 高的行里）。用户连点 6 次，坐标全部落在
+         * 气泡正下方 48~77px（x 每次都准确压在图列区间内）⇒ 行带之外 ⇒ 连「行」都没命中
+         * ⇒ `click()` 返回 false ⇒ 穿透到九宫格（用户看到的「进度同步弹窗」）。
+         *
+         * 之所以不能靠"手指放准"来解决：气泡只有 24dp 见方，行带又比它高不了多少，
+         * 而拇指的接触面重心天生偏低。工业做法是**把命中区放大**，不是要求用户点准。
+         *
+         * 兜底只在「一个列都没碰到」时启用，命中优先级低于一切正常路径 ——
+         * 文字、链接、菜单卡（章末三个点）走的还是上面的精确命中。 */
+        val nearby = findNearbyClickableImage(x, y)
+        if (nearby != null) {
+            FqProbe.log(
+                "兜底命中图列 x=${x.toInt()} y=${y.toInt()}" +
+                    " 行y=[${nearby.textLine.lineTop.toInt()},${nearby.textLine.lineBottom.toInt()}]" +
+                    " x=[${nearby.start.toInt()},${nearby.end.toInt()}]"
+            )
+            return handleImageColumnClick(nearby, debounceClick, "兜底")
+        }
         return handled
+    }
+
+    /**
+     * 图片列的点击派发（P4-40 从 `click()` 里提出来，精确命中与兜底共用）。
+     *
+     * @param from 探针标签：`落点` = 行列精确命中，`兜底` = [findNearbyClickableImage]
+     */
+    private fun handleImageColumnClick(
+        column: ImageColumn,
+        debounceClick: Boolean,
+        from: String
+    ): Boolean {
+        /* 排查探针（P4-37）：手指到底有没有落在图片列上、这一列带不带动作。
+         * 「命中但 click=null」= 解析/装配丢动作；
+         * 「命中且 click 有值」= 派发之后的 JS 有问题。 */
+        FqProbe.log(
+            "$from 图片列 click=${column.click?.take(70) ?: "null"}" +
+                " way=${AppConfig.clickImgWay} debounce=$debounceClick" +
+                " src=${column.src.take(24)}"
+        )
+        /* P4-6：脚注优先于「点击图片」设置。
+         *
+         * 脚注图标在语义上是**链接**而不是插图，走 `clickImgWay` 的
+         * 「预览图片」会让用户点一个 16px 的小喇叭却弹出一张放大到满屏的
+         * 喇叭位图。所以这一层必须在 `clickImgWay` 之前拦住。
+         *
+         * 拦住的条件只有 `footnote:` 前缀 —— 书源脚本（`@js:` 等）不在此列。 */
+        val footnote = EpubFootnote.textOfClick(column.click)
+        if (footnote != null) {
+            activity?.showDialogFragment(FootnoteDialog(footnote))
+            return true
+        }
+        return when (AppConfig.clickImgWay) {
+            "1" -> { //预览图片
+                activity?.showDialogFragment(PhotoDialog(column.src, isBook = true))
+                true
+            }
+
+            "2" -> { //兼容处理
+                if (!debounceClick && ReadBook.book?.isOnLineTxt == true) {
+                    val click = column.click
+                    if (!click.isNullOrBlank()) {
+                        callBack.clickImg(click, column.src)
+                        true
+                    } else {
+                        callBack.oldClickImg(column.src)
+                    }
+                } else false
+            }
+
+            "3" -> false //关闭
+
+            "4" -> { //双击
+                if (doubleClick) {
+                    val click = column.click
+                    if (!click.isNullOrBlank()) {
+                        callBack.clickImg(click, column.src)
+                        true
+                    } else false
+                } else true
+            }
+
+            else -> { //默认点击
+                if (!debounceClick) {
+                    val click = column.click
+                    if (!click.isNullOrBlank()) {
+                        callBack.clickImg(click, column.src)
+                        true
+                    } else false
+                } else false
+            }
+        }
+    }
+
+    /**
+     * P4-40：找「离手指最近、且带动作」的图片列，作为精确命中失败后的兜底。
+     *
+     * 只认**当前页**：跨页兜底会把下一页的图标当成这一页的，翻页时就会莫名其妙弹东西。
+     *
+     * 竖直容差不对称 —— 向下给满一行（[DOWN_FACTOR]），向上只给 0.4 行：
+     * - 向下：真机上手指落点系统性偏低（拇指接触面重心），这是拇指用户的物理事实；
+     * - 向上：上一行的正文/图标就在那里，放太松会把「点上一行文字」抢成「点这里的气泡」。
+     *
+     * 水平容差沿用 [ImageColumn.isTouch] 的口径（右边界多给 20dp），左边只多给 8dp。
+     */
+    private fun findNearbyClickableImage(x: Float, y: Float): ImageColumn? {
+        val page = relativePage(0)
+        if (page.lines.isEmpty()) return null
+        val leftSlack = 8.dpToPx().toFloat()
+        val rightSlack = 20.dpToPx().toFloat()
+        val minTarget = 48.dpToPx().toFloat()
+        var best: ImageColumn? = null
+        var bestDy = Float.MAX_VALUE
+        for (line in page.lines) {
+            val lineHeight = line.lineBottom - line.lineTop
+            if (lineHeight <= 0f) continue
+            if (!line.columns.any { it is ImageColumn }) continue
+            val inBand = ImageTapSlop.accept(
+                line.lineTop, line.lineBottom, y,
+                UP_FACTOR, DOWN_FACTOR, minTarget
+            )
+            if (!inBand) continue
+            for (column in line.columns) {
+                if (column !is ImageColumn) continue
+                if (column.click.isNullOrBlank()) continue
+                if (x < column.start - leftSlack || x > column.end + rightSlack) continue
+                val dy = ImageTapSlop.verticalDistance(line.lineTop, line.lineBottom, y)
+                if (dy < bestDy) {
+                    bestDy = dy
+                    best = column
+                }
+            }
+        }
+        return best
     }
 
     /* ------------------------- P4-11：图集页交互 ------------------------- */
@@ -708,6 +778,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     /**
      * 触碰位置信息
      * @param touched 回调
+     * @return true = 真的碰到了一列（回调已执行）；false = 落在行间隙/页边距/x 在所有列之外
      */
     private fun touch(
         x: Float,
@@ -719,10 +790,10 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
             textLine: TextLine,
             column: BaseColumn
         ) -> Unit
-    ) {
+    ): Boolean {
         if (!visibleRect.contains(x, y)) {
             FqProbe.log("落点 超出可见区 x=${x.toInt()} y=${y.toInt()} vis=$visibleRect")
-            return
+            return false
         }
         var relativeOffset: Float
         for (relativePos in 0..2) {
@@ -742,7 +813,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                                 TextPos(relativePos, lineIndex, charIndex),
                                 textPage, textLine, textColumn
                             )
-                            return
+                            return true
                         }
                     }
                     /* P4-39 诊断：行命中了，但 x 掉在所有列之外。
@@ -754,7 +825,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                             " 行x=[${textLine.lineStart.toInt()},${textLine.lineEnd.toInt()}]" +
                             " ${probeLineColumns(textLine, x)}"
                     )
-                    return
+                    return false
                 }
             }
         }
@@ -763,6 +834,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
             "落点 无行命中 x=${x.toInt()} y=${y.toInt()} pageOffset=${pageOffset.toInt()}" +
                 " ${probePageGeometry(y)}"
         )
+        return false
     }
 
     /** 诊断用：这一行里 x 附近有哪些列、图列都在哪 */
@@ -1153,6 +1225,17 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     }
 
     companion object {
+        /**
+         * P4-40：兜底命中时，图片列**向下**多给的行高倍数。
+         *
+         * 1.0 = 一整行。取值来自真机取证：6 次点空气泡，落点比行带下沿低 48~77px，
+         * 而行高 86px ⇒ 一行刚好能把「拇指偏低」这一档全包住。
+         */
+        private const val DOWN_FACTOR = 1.0f
+
+        /** P4-40：向上只给 0.4 行 —— 上一行的正文就在那里，再放宽就会抢点击。 */
+        private const val UP_FACTOR = 0.4f
+
         private val renderThread by lazy {
             Executors.newSingleThreadExecutor {
                 Thread(it, "TextPageRender")

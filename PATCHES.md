@@ -2688,6 +2688,72 @@ imageClicks=[fqTap(...,"menu")]`；纯文本 + `\n` + 裸 img 会并进同一段
   （`行命中但无列` / `无行命中` / `图列行数`），其余 dex 为 0 ⇒ 探针确实进了正式包
 - 签名：`CN=legado local build`，SHA-256 `0e80dd0c…`, 与历史包一致
 
+### 69. `P4-40` 气泡点不动的**真正形态**：手指落在行带外（不是没装列），改成「放大命中区」+ 章末菜单主线程弹层
+
+10082 的几何诊断（`appLog-26-11-14_15-18-38`，第 152 章）终于把坐标摆出来了：
+
+```
+click x=818 y=879  落点 无行命中 行数=14 页高=1823 行带=[12..1785]
+      最近行y=[888,975] x=[60,672] 图列行数=1 |L6 y=[745,831] [803,875]*
+```
+
+连点 6 次（15:18:49~57）：x = 818 / 836 / 843 / 853 / 858 / 865，y = 879~908。
+**x 每次都落在图列区间 [803,875] 里，y 每次都在行带下沿 831 之外 48~77px。**
+
+结论（推翻前几轮的三个假设）：
+
+1. click 数据一直都在（`装列` 每次都打出来了），**派发也没问题** —— 问题是**没命中**；
+2. 气泡是行内小图：`fqChipSrc` 的 SVG 是 44×44，按「一个文字宽」缩放成 72×72，
+   居中画在 86px 高的行里 ⇒ 视觉上一颗 24dp 的气泡，命中区只有它所在的那一行；
+3. `TextLine.isTouch` 只认 `lineTop..lineBottom`，**落在行间的空隙 = 连行都没命中**，
+   `touch()` 不回调 ⇒ `click()` 返回 false ⇒ 穿透九宫格 ⇒ 用户看到「弹进度同步」。
+   （用户原话「点最后一个段评会弹进度同步、真点三个点又不弹」正是这一支。）
+
+拇指接触面的重心天生偏低（x 准、y 系统性偏 50~80px），这不是用户没点准 —— 是命中区太小。
+
+#### 改动一：气泡/图标命中区放大（`ContentTextView` + 新增纯函数 `ImageTapSlop`）
+
+- `touch()` 改为返回 `Boolean`（是否真的碰到一列），`click()` 据此判断「这一下是空的」；
+- 空的时候走 `findNearbyClickableImage(x, y)`：只在**当前页**、只在**带 click 的 ImageColumn**
+  里挑「离手指最近」的一颗，容差写在 `provider/ImageTapSlop.kt`（纯函数，可单测）：
+  - **向下 = 一整行高**（`max(行高, 48dp − 行高)`）：真机取证 48~77px 全落在这一档里，
+    且气泡下面通常是段间距/空白，抢不到别的东西；
+  - **向上 = 0.4 行**：上一行的正文就在那儿，再放宽就会把「点上一行文字」变成「点这个气泡」；
+  - 水平沿用 `ImageColumn.isTouch` 口径（右 +20dp、左 +8dp）；
+  - 最小目标 48dp 是**总高**口径（`48dp − 行高`），不是「再多给 48dp」——
+    否则 86px 高的行会向下多吃 144px，把下一行的正文一起吞掉。
+- 命中优先级不变：文字/链接/章末菜单卡走原来的精确命中，兜底只在「一个列都没碰到」时介入；
+- `is ImageColumn` 那一大段派发逻辑提成 `handleImageColumnClick()`，精确命中与兜底共用
+  （脚注优先、`clickImgWay` 1/2/3/4 四档语义逐条保持原样）。
+
+#### 改动二：章末三个点「JS 跑了但什么都不弹」——`showBrowser` 必须在主线程
+
+10082 日志里 `menu` 这条链是**通的**：
+`落点 ImageColumn` → `clickImg 进入 click=…"menu"` → `evalJS 返回（未抛错）`，然后什么都没有。
+
+根因在调用线程：`clickImg` 的 evalJS 跑在 `Coroutine.async(lifecycleScope, IO)` 上，
+而 `SourceLoginJsExtensions.showBrowser` 直接 `showDialogFragment` → `FragmentTransaction.commit()`
+在主线程以外会抛 `IllegalStateException("Must be called from main thread of fragment host")`；
+书源那边写的是 `try { j.showBrowser(...); ok = true } catch (eSB) {}` —— **异常被吞掉**，
+`ok` 还是 false，接着 fallback 去 `startBrowser`（另一条路，用户也没看到，见下）。
+
+改成：`Looper.myLooper() == mainLooper` 才直接 show，否则 `runOnUiThread`；
+两条静默 `?: return`（activity 已回收 / source 为空）与显示失败都补探针
+（`showBrowser 请求 / 已提交显示 / 显示失败`），下次真机一眼能看出停在哪一步。
+
+> 记一条：**书源里的 `catch {}` 会把 App 侧的线程违规吞成「点了没反应」。**
+> 凡是书源能调到的入口（`showBrowser`/`startBrowser`/`copyText`/`toast`…），
+> 线程/生命周期前置条件都要在 App 侧自己摆平，不能指望脚本作者写对。
+
+#### 未做（等真机确认后再决定）
+
+- 若兜底仍点不中（用户可能瞄的是气泡**下方那一行**的什么东西），下一轮把
+  `findNearbyClickableImage` 的候选行也打出来（目前只打命中那一颗），一眼就能看出偏差方向。
+
+### 出包校验（`3.26.111410` / versionCode 10084，P4-40）
+
+- 单测：debug **667 / 0 / 0**（新增 `ImageTapSlopTest` 8 条，含真机 6 个坐标的回归）
+
 ## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批
