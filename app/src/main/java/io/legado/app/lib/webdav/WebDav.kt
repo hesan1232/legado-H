@@ -258,17 +258,51 @@ open class WebDav(
     /**
      * 检查用户名密码是否有效
      */
-    suspend fun check(): Boolean {
+    suspend fun check(): Boolean = checkDetail().ok
+
+    /**
+     * 检查用户名密码是否有效，并带上失败原因。
+     *
+     * 老实现只看 `code != 401`：403 会被当成成功（坚果云/群晖在「应用未授权」时回 403），
+     * 而真正的失败原因（状态码、WWW-Authenticate）全被丢掉，用户界面只剩一句
+     * 「webDav应用验证失败」，无法区分「密码错」「应用没授权」「路径不对」。
+     *
+     * 注意：这里只把 **401/403** 判为失败，404 等仍放行 —— 校验会打在服务器根上，
+     * 而用户填的 `webDavDir` 目录可能还没建，不能因此判失败。
+     */
+    suspend fun checkDetail(): CheckResult {
+        val url = httpUrl ?: return CheckResult(false, -1, null)
         return kotlin.runCatching {
             webDavClient.newCallResponse {
                 url(url)
                 addHeader("Depth", "0")
                 val requestBody = EXISTS.toRequestBody("application/xml".toMediaType())
                 method("PROPFIND", requestBody)
-            }.use { it.code != 401 }
+            }.use {
+                val code = it.code
+                CheckResult(
+                    ok = code != 401 && code != 403,
+                    code = code,
+                    authHeader = it.header("WWW-Authenticate")
+                )
+            }
         }.onFailure {
             currentCoroutineContext().ensureActive()
-        }.getOrDefault(true)
+        }.getOrDefault(CheckResult(true, 0, null))
+    }
+
+    /**
+     * 校验结果。[ok] 为 false 时 [code] 是服务端返回的状态码（-1 表示 url 不合法）。
+     */
+    data class CheckResult(
+        val ok: Boolean,
+        val code: Int,
+        val authHeader: String?
+    ) {
+        /** 明确的「账号密码错」：只有这种才值得清掉已保存的密码 */
+        val unauthorized get() = code == 401
+        /** 有身份但没权限（坚果云未授权应用、目录只读） */
+        val forbidden get() = code == 403
     }
 
     /**

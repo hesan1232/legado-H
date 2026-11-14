@@ -50,7 +50,7 @@ object AppWebDav {
 
     val isOk get() = authorization != null
 
-    val isJianGuoYun get() = rootWebDavUrl.startsWith(defaultWebDavUrl, true)
+    val isJianGuoYun get() = baseWebDavUrl.startsWith(defaultWebDavUrl, true)
 
     init {
         runBlocking {
@@ -58,46 +58,109 @@ object AppWebDav {
         }
     }
 
-    private val rootWebDavUrl: String
+    /**
+     * 用户填的服务器地址，只做「补尾部斜杠」这一个归一化，**不含 webDavDir**。
+     *
+     * 校验必须打在服务器根上：`webDavDir` 指向的目录多半还没建，很多服务端（群晖、
+     * 部分 nginx-dav 网关）对不存在路径回 401/403 而不是 404，于是「密码明明是对的，
+     * 却永远提示验证失败」。
+     */
+    private val baseWebDavUrl: String
         get() {
             val configUrl = appCtx.getPrefString(PreferKey.webDavUrl)?.trim()
             var url = if (configUrl.isNullOrEmpty()) defaultWebDavUrl else configUrl
             if (!url.endsWith("/")) url = "${url}/"
-            AppConfig.webDavDir?.trim()?.let {
-                if (it.isNotEmpty()) {
-                    url = "${url}${it}/"
-                }
-            }
             return url
+        }
+
+    /** 归一化后的子目录，去掉首尾斜杠、去掉空段；没配就是 null */
+    private val webDavDirSegments: List<String>
+        get() = AppConfig.webDavDir?.trim()
+            ?.split('/')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+
+    private val rootWebDavUrl: String
+        get() {
+            val segments = webDavDirSegments
+            if (segments.isEmpty()) return baseWebDavUrl
+            return baseWebDavUrl + segments.joinToString("/") + "/"
         }
 
     suspend fun upConfig() {
         kotlin.runCatching {
             authorization = null
             defaultBookWebDav = null
-            val account = appCtx.getPrefString(PreferKey.webDavAccount)
-            val password = appCtx.getPrefString(PreferKey.webDavPassword)
-            if (!account.isNullOrEmpty() && !password.isNullOrEmpty()) {
-                val mAuthorization = Authorization(account, password)
-                checkAuthorization(mAuthorization)
-                WebDav(rootWebDavUrl, mAuthorization).makeAsDir()
-                WebDav(bookProgressUrl, mAuthorization).makeAsDir()
-                WebDav(exportsWebDavUrl, mAuthorization).makeAsDir()
-                WebDav(bgWebDavUrl, mAuthorization).makeAsDir()
-                val rootBooksUrl = "${rootWebDavUrl}books/"
-                defaultBookWebDav = RemoteBookWebDav(rootBooksUrl, mAuthorization)
+            val account = Authorization.sanitize(appCtx.getPrefString(PreferKey.webDavAccount))
+            val password = Authorization.sanitize(appCtx.getPrefString(PreferKey.webDavPassword))
+            if (account.isNotEmpty() && password.isNotEmpty()) {
+                val mAuthorization = checkAuthorization(Authorization(account, password))
+                makeDirs(mAuthorization)
+                defaultBookWebDav = RemoteBookWebDav(exportsWebDavUrl, mAuthorization)
                 authorization = mAuthorization
+            }
+        }.onFailure {
+            currentCoroutineContext().ensureActive()
+            // 校验失败已经在 checkAuthorization 里记过带状态码的明细，这里不重复刷屏
+            if (it !is WebDavException) {
+                AppLog.put("WebDav 配置失败\n${it.localizedMessage}", it)
             }
         }
     }
 
+    /**
+     * 校验账号密码，返回**真正能通过认证的那个** Authorization。
+     *
+     * 密码/账号含非 ASCII 字符时，Latin-1 版 Basic 头会被服务端解成乱码 → 恒定 401。
+     * 这时换 UTF-8 再试一次（纯 ASCII 密码两种编码字节完全一致，不会走到重试）。
+     */
     @Throws(WebDavException::class)
-    private suspend fun checkAuthorization(authorization: Authorization) {
-        if (!WebDav(rootWebDavUrl, authorization).check()) {
-            appCtx.removePref(PreferKey.webDavPassword)
-            appCtx.toastOnUi(R.string.webdav_application_authorization_error)
-            throw WebDavException(appCtx.getString(R.string.webdav_application_authorization_error))
+    private suspend fun checkAuthorization(authorization: Authorization): Authorization {
+        var auth = authorization
+        var result = WebDav(baseWebDavUrl, auth).checkDetail()
+        if (result.unauthorized && auth.hasNonAscii) {
+            val utf8Auth = auth.withCharset(Charsets.UTF_8)
+            val retry = WebDav(baseWebDavUrl, utf8Auth).checkDetail()
+            if (retry.ok) {
+                auth = utf8Auth
+                result = retry
+            }
         }
+        if (result.ok) return auth
+        if (result.unauthorized) {
+            appCtx.removePref(PreferKey.webDavPassword)
+        }
+        val message = when {
+            result.unauthorized -> appCtx.getString(R.string.webdav_auth_failed_password)
+            result.forbidden -> appCtx.getString(R.string.webdav_auth_failed_forbidden)
+            result.code < 0 -> appCtx.getString(R.string.webdav_auth_failed_url)
+            else -> appCtx.getString(R.string.webdav_auth_failed_code, result.code)
+        }
+        AppLog.put(
+            "WebDav 校验失败\nurl=$baseWebDavUrl\ncode=${result.code}\n" +
+                    "www-authenticate=${result.authHeader}\naccount=${auth.username}"
+        )
+        appCtx.toastOnUi(message)
+        throw WebDavException(message)
+    }
+
+    /**
+     * 逐级创建目录。
+     *
+     * 老实现只 MKCOL 最末一级：`webDavDir` 填了多级（`legado/backup`）时父目录不存在，
+     * MKCOL 直接 409，之后所有上传都失败。这里从服务器根开始逐级建。
+     */
+    private suspend fun makeDirs(authorization: Authorization) {
+        WebDav(baseWebDavUrl, authorization).makeAsDir()
+        var url = baseWebDavUrl
+        for (segment in webDavDirSegments) {
+            url = "$url$segment/"
+            WebDav(url, authorization).makeAsDir()
+        }
+        WebDav(bookProgressUrl, authorization).makeAsDir()
+        WebDav(exportsWebDavUrl, authorization).makeAsDir()
+        WebDav(bgWebDavUrl, authorization).makeAsDir()
     }
 
     @Throws(Exception::class)

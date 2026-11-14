@@ -3222,6 +3222,73 @@ if ((box != null && box.isVisible || keepTogether) &&
 - 🔴 只要一个判据是「猜」出来的（下标、端点标记、章节末页），它就会在某个真实坏书上
   失效；能换成「看下一页有没有它」这种**可观测事实**时就换掉。
 
+### §75. `P4-48` — WebDav 填完密码一直「验证失败」
+
+真机反馈：「webdav同步 填完密码后总是校验失败」。对应「备份与恢复 → WebDav 设置」里
+改完账号密码立即触发的 `AppWebDav.upConfig()` → `checkAuthorization()` 失败，
+提示 `webdav_application_authorization_error`（「webDav应用验证失败」）。
+
+这条提示只能来自**服务端回 401**（老判据 `code != 401`），但客户端从不告诉用户
+「是谁判的、判的是什么」，所以四个可能的根因在界面上完全同构。逐条修：
+
+#### ① 账号/密码里带肉眼看不见的字符（最常见的用户侧元凶）
+
+从网页 / 邮件 / 密码管理器复制「应用密码」时，常把这几类不可见字符一起带进来：
+
+| 字符 | 来源 | `String.trim()` 能去掉吗 |
+|---|---|---|
+| `\u00A0` NBSP | 复制网页文本 | ❌（`Character.isWhitespace(\u00A0)` = false） |
+| `\u200B`-`\u200F` 零宽 | 富文本编辑器、复制中文段落 | ❌ |
+| `\uFEFF` BOM | Windows 记事本另存 | ❌ |
+
+`trim()` 只砍 `<= ' '` 的字符，上表一个都去不掉。带上它们做 Basic 认证 → Basic 头多出
+一段字节 → 服务端 401。而失败分支里 `removePref(webDavPassword)` 会把密码**删掉**，
+用户重进设置、再粘一次同样的脏串 —— 就是「怎么填都失败」的死循环观感。
+
+新增 `Authorization.sanitize()`：去 `[\u00A0\u200B-\u200F\u2028\u2029\uFEFF]` 再
+`trim()`（`\u3000` 全角空格本来就走 `isWhitespace` 分支）。`AppWebDav.upConfig()`
+和 `WebDavConfig` 次级构造都过它。
+
+#### ② Basic 头字符集写死 Latin-1
+
+`Credentials.basic(username, password, ISO_8859_1)`（RFC 7617 的默认）会把编不进去的
+字符换成 `?`。当代服务端（坚果云 / Nextcloud / Apache mod_dav / 自建网关）几乎都按
+**UTF-8** 解 base64 —— 密码里只要有一个中文或全角标点，认证必然失败，且客户端无提示。
+
+改成：401 且 `hasNonAscii` 时换 **UTF-8** 重试一次，成功则后续全部请求都用 UTF-8 版
+`Authorization`。纯 ASCII 密码两种编码字节完全一致，**零回归**（单测
+`asciiPassword_sameBytesForBothCharsets` 锁死这一点）。
+
+#### ③ 校验打在错误的 URL 上，且 403 被当成成功
+
+- 老 `check()` 请求 `rootWebDavUrl`（= 服务器地址 + `webDavDir`）。用户填的子目录
+  **还没建**，而群晖、部分 nginx-dav 网关对不存在路径回 401/403 而不是 404
+  → 「密码是对的，但永远验证失败」。
+  → 拆出 `baseWebDavUrl`（只补尾部斜杠、不含 dir），校验打服务器根。
+- 老判据 `code != 401`：**403 判成成功**，于是「应用未授权」这类真问题反而不报错；
+  而唯一会报的失败又不给原因。
+  → `checkDetail(): CheckResult(ok, code, authHeader)`，401/403 都判失败，其余
+  （404 等）仍放行。提示按状态码分四条：密码错 / 无权限(403) / 地址非法 / 其它 HTTP 码，
+  并把 `url + code + www-authenticate + account` 写进 AppLog（密码不落盘）。
+- `makeAsDir()` 只 MKCOL 最末一级 → `webDavDir` 填 `a/b` 时父目录不存在、MKCOL 409、
+  之后所有上传全废。改成从服务器根**逐级**建。
+- `webDavDir` 去首尾 `/` 与空段（原来直接字符串拼，填 `/legado` 会拼成 `//legado/`）。
+
+#### ④ 顺手：`Authorization.toString()` 泄露明文密码
+
+`WebDavFile` 是 data class，`toString()` 会带上 authorization → `user:password` 进日志。
+改成 `user:***`。
+
+#### ⑤ 判据
+
+- 🔴 **「能连上」与「凭证够用」是两件事**：`check()` 只看一个状态码，等于把「密码错 /
+  应用没授权 / 目录不存在 / 端点写错」四种故障压成同一个布尔值。诊断信息必须带
+  **状态码 + `WWW-Authenticate`** 才能分诊。
+- 🔴 **`trim()` 不等于「去空白」**：NBSP、零宽、BOM 全都不在它的射程内，凡是用户
+  粘贴的凭证都要显式清洗。
+- 🔴 失败分支里**删用户数据**（`removePref`）只适合「确定是凭证错」（401），
+  不能因为一个笼统的 false 就清。
+
 ### 出包校验（`3.26.111500` / versionCode 10098，P4-47）
 
 - commit：`8dad6d3`

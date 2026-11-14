@@ -1116,6 +1116,10 @@
     <string name="only_latest_backup_t">仅保留最新备份</string>
     <string name="only_latest_backup_s">本地备份仅保留最新备份文件</string>
     <string name="webdav_application_authorization_error">webDav应用验证失败</string>
+    <string name="webdav_auth_failed_password">WebDav 驗證失敗：帳號或密碼不對。堅果雲要在「第三方應用管理」裡生成應用密碼，不能用登入密碼。</string>
+    <string name="webdav_auth_failed_forbidden">WebDav 驗證失敗：伺服器拒絕存取（HTTP 403）。請先在伺服器端授權該應用，或確認帳號對該目錄有寫入權限。</string>
+    <string name="webdav_auth_failed_url">WebDav 驗證失敗：伺服器位址不是合法網址，形如 https://dav.jianguoyun.com/dav/</string>
+    <string name="webdav_auth_failed_code">WebDav 驗證失敗：伺服器回傳 HTTP %1$d</string>
     <string name="load_word_count">加載字數</string>
     <string name="replace_exclude_scope">排除范围，选填书名或者书源 URL</string>
     <string name="format_js_rule">格式化规则(formatJs)</string>

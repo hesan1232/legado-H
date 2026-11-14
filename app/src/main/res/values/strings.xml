@@ -1140,6 +1140,10 @@
     <string name="only_latest_backup_t">Keep only the latest backup</string>
     <string name="only_latest_backup_s">Local backup keeps only the latest backup file</string>
     <string name="webdav_application_authorization_error">Fail to authorize WebDav application</string>
+    <string name="webdav_auth_failed_password">WebDav sign-in failed: wrong account or password. Nutstore (Jianguoyun) requires an app password created in third-party app management, not your login password.</string>
+    <string name="webdav_auth_failed_forbidden">WebDav sign-in failed: access denied (HTTP 403). Authorize this app on the server side, or check that the account may write to this path.</string>
+    <string name="webdav_auth_failed_url">WebDav sign-in failed: the server address is not a valid URL. It should look like https://dav.jianguoyun.com/dav/</string>
+    <string name="webdav_auth_failed_code">WebDav sign-in failed: the server returned HTTP %1$d</string>
     <string name="respondTime">respondTime: %1$d ms</string>
     <string name="load_word_count">Load word count</string>
     <string name="replace_exclude_scope">Exclude range, optional title or source URL</string>
