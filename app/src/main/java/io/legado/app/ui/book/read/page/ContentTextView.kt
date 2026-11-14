@@ -400,7 +400,7 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
          * 没有这一行 = 手势被别处吃掉/被 visibleRect 挡掉，跟图片 click 数据无关。
          * 有这一行但没有后续「落点 …」= 手指没落在任何行内（行间隙、页边距）。 */
         FqProbe.log("click x=${x.toInt()} y=${y.toInt()} visible=$visibleRect")
-        val touchedColumn = touch(x, y) { _, textPos, textPage, textLine, column ->
+        touch(x, y) { _, textPos, textPage, textLine, column ->
             FqProbe.log("落点 ${column.javaClass.simpleName} x=${x.toInt()} y=${y.toInt()}")
             when (column) {
                 is ButtonColumn -> {
@@ -469,19 +469,17 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
                 }
             }
         }
-        if (touchedColumn) return handled
-        /* P4-40：**点不到气泡**的兜底。
+        /* P4-41：**点不到气泡**的兜底（修复 P4-40 的提前返回漏洞）。
          *
-         * 真机取证（10082）：段评气泡的图列在 `y=[745,831]`、x=[803,875]（44×44 的 SVG，
-         * 按「文字宽度」缩放成 72×72 居中画在 86px 高的行里）。用户连点 6 次，坐标全部落在
-         * 气泡正下方 48~77px（x 每次都准确压在图列区间内）⇒ 行带之外 ⇒ 连「行」都没命中
-         * ⇒ `click()` 返回 false ⇒ 穿透到九宫格（用户看到的「进度同步弹窗」）。
+         * 真机取证（10082/10084）：段评气泡只有 24dp 见方，拇指落点系统性偏低
+         * 50~80px，恰好落在气泡**下一行的正文**上 ⇒ 命中 `TextColumn`（`handled=false`）。
+         * P4-40 写的是 `if (touchedColumn) return handled` —— 只要碰到**任意**一列
+         * （含纯文字列）就提前返回，兜底永远轮不到 ⇒ 穿透九宫格（用户看到的「进度同步弹窗」）。
          *
-         * 之所以不能靠"手指放准"来解决：气泡只有 24dp 见方，行带又比它高不了多少，
-         * 而拇指的接触面重心天生偏低。工业做法是**把命中区放大**，不是要求用户点准。
-         *
-         * 兜底只在「一个列都没碰到」时启用，命中优先级低于一切正常路径 ——
-         * 文字、链接、菜单卡（章末三个点）走的还是上面的精确命中。 */
+         * 现在只在「确实点中了动作」（图片/链接/脚注，`handled=true`）时才提前返回；
+         * 纯文字命中与「没碰到任何列」一样，继续走 [findNearbyClickableImage] 找最近的
+         * 可点图列，命中优先级仍低于一切正常路径。 */
+        if (handled) return true
         val nearby = findNearbyClickableImage(x, y)
         if (nearby != null) {
             FqProbe.log(
