@@ -35,6 +35,7 @@ import io.legado.app.ui.book.read.page.entities.column.BaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
 import io.legado.app.ui.book.read.page.provider.BoxAlpha
+import io.legado.app.ui.book.read.page.provider.BoxBorderGeometry
 import io.legado.app.ui.book.read.page.provider.BoxGroup
 import io.legado.app.ui.book.read.page.provider.BoxSeam
 import io.legado.app.ui.book.read.page.provider.EpubNightTint
@@ -799,57 +800,61 @@ data class TextLine(
                 paint.alpha = BoxAlpha.of(sideColor, box.opacity)
             }
             val lw = border.leftWidthPx
-            if (lw > 0f) {
-                side(lw, border.leftColor)
-                val x = left + lw / 2f
-                canvas.drawLine(x, top, x, bottom, paint)
-            }
             val rw = border.rightWidthPx
-            if (rw > 0f) {
-                side(rw, border.rightColor)
-                val x = right - rw / 2f
-                canvas.drawLine(x, top, x, bottom, paint)
-            }
             val tw = border.topWidthPx
-            if (tw > 0f && firstLine) {
-                side(tw, border.topColor)
-                val y = top + tw / 2f
-                canvas.drawLine(left + lw / 2f, y, right - rw / 2f, y, paint)
-            }
             val bhw = border.bottomWidthPx
-            if (bhw > 0f && lastLine) {
+            /* 🔴 P4-42：边框几何全部交给 [BoxBorderGeometry]。
+             *
+             * 此前四条边按**整宽/整高**画：上边线从 `left` 直冲 `right`、左右竖线从
+             * `top` 直冲 `bottom`，随后再补一段 90° 圆弧。弧在角落里向内拐弯，直线却
+             * 一路画到角尖 —— 两条直线的端头在圆弧**外侧**相交，四个角各留下一个 L 形
+             * 直角。真机表现就是《道诡异仙》制作说明卡片上的「里面是圆角，外面还有
+             * 一条直角边线」。
+             *
+             * 几何抽成纯函数是为了可测：这类错位只有几像素，靠肉眼看代码发现不了
+             * （判据见 `BoxBorderGeometryTest`：直线端点必须落在圆角圆心）。 */
+            val geo = BoxBorderGeometry.of(
+                left = left,
+                right = right,
+                top = top,
+                bottom = bottom,
+                leftWidth = lw,
+                rightWidth = rw,
+                topWidth = tw,
+                bottomWidth = bhw,
+                rTL = rTL,
+                rTR = rTR,
+                rBL = rBL,
+                rBR = rBR,
+                firstLine = firstLine,
+                lastLine = lastLine
+            )
+            geo.left?.let {
+                side(lw, border.leftColor)
+                canvas.drawLine(it.x1, it.y1, it.x2, it.y2, paint)
+            }
+            geo.right?.let {
+                side(rw, border.rightColor)
+                canvas.drawLine(it.x1, it.y1, it.x2, it.y2, paint)
+            }
+            geo.top?.let {
+                side(tw, border.topColor)
+                canvas.drawLine(it.x1, it.y1, it.x2, it.y2, paint)
+            }
+            geo.bottom?.let {
                 side(bhw, border.bottomColor)
-                val y = bottom - bhw / 2f
-                canvas.drawLine(left + lw / 2f, y, right - rw / 2f, y, paint)
+                canvas.drawLine(it.x1, it.y1, it.x2, it.y2, paint)
             }
-            // 圆角弧：只有「构成这个角的两条边都画了」才有弧可补
-            if (firstLine) {
-                if (rTL > 0f && lw > 0f && tw > 0f) {
-                    side(kotlin.math.max(lw, tw), border.topColor)
-                    canvas.drawArc(
-                        left, top, left + rTL * 2f, top + rTL * 2f, 180f, 90f, false, paint
-                    )
-                }
-                if (rTR > 0f && rw > 0f && tw > 0f) {
-                    side(kotlin.math.max(rw, tw), border.topColor)
-                    canvas.drawArc(
-                        right - rTR * 2f, top, right, top + rTR * 2f, 270f, 90f, false, paint
-                    )
-                }
-            }
-            if (lastLine) {
-                if (rBL > 0f && lw > 0f && bhw > 0f) {
-                    side(kotlin.math.max(lw, bhw), border.bottomColor)
-                    canvas.drawArc(
-                        left, bottom - rBL * 2f, left + rBL * 2f, bottom, 90f, 90f, false, paint
-                    )
-                }
-                if (rBR > 0f && rw > 0f && bhw > 0f) {
-                    side(kotlin.math.max(rw, bhw), border.bottomColor)
-                    canvas.drawArc(
-                        right - rBR * 2f, bottom - rBR * 2f, right, bottom, 0f, 90f, false, paint
-                    )
-                }
+            /* 圆角弧：只有「构成这个角的两条边都画了」才有。按半线宽内缩，
+             * 让弧的中线与直线的中线在端点重合（否则圆角处有半个线宽的错台）。 */
+            geo.corners.forEach { c ->
+                side(c.strokeWidth, if (c.upper) border.topColor else border.bottomColor)
+                val half = c.strokeWidth / 2f
+                canvas.drawArc(
+                    c.cx - c.radius + half, c.cy - c.radius + half,
+                    c.cx + c.radius - half, c.cy + c.radius - half,
+                    c.startAngle, 90f, false, paint
+                )
             }
         }
 
