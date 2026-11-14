@@ -3229,7 +3229,7 @@ if ((box != null && box.isVisible || keepTogether) &&
 提示 `webdav_application_authorization_error`（「webDav应用验证失败」）。
 
 这条提示只能来自**服务端回 401**（老判据 `code != 401`），但客户端从不告诉用户
-「是谁判的、判的是什么」，所以四个可能的根因在界面上完全同构。逐条修：
+「是谁判的、判的是什么」，所以五种可能的根因在界面上完全同构。逐条修：
 
 #### ① 账号/密码里带肉眼看不见的字符（最常见的用户侧元凶）
 
@@ -3259,7 +3259,19 @@ if ((box != null && box.isVisible || keepTogether) &&
 `Authorization`。纯 ASCII 密码两种编码字节完全一致，**零回归**（单测
 `asciiPassword_sameBytesForBothCharsets` 锁死这一点）。
 
-#### ③ 校验打在错误的 URL 上，且 403 被当成成功
+#### ③ 全角 ASCII：看着一模一样，字节差 0xFEE0
+
+中文输入法在全角状态下打出的 `ｐａｓｓ１２３`（U+FF50…）与 `pass123` 在屏幕上几乎无法
+分辨，字节却完全不同 → 服务端必定 401。用户会坚信「我密码填对了」。
+
+- `Authorization.hasFullWidthAscii` / `toHalfWidth()`：全角 `！`-`～` 与 `\u3000` 折半角。
+- 校验改成**候选链** `candidates()`：原样 → 折半角 → UTF-8 → 折半角+UTF-8，401 才继续
+  下一个，命中即止（403/其它码立刻收，换凭证没用）。纯 ASCII 无全角时链上只有一项，
+  不多打请求。
+- 输入框层同步收紧：密码/账号 `inputType` 加 `TYPE_TEXT_FLAG_NO_SUGGESTIONS`，
+  挡住输入法联想/自动补全往框里塞候选词；密码框显式 `setSingleLine`。
+
+#### ④ 校验打在错误的 URL 上，且 403 被当成成功
 
 - 老 `check()` 请求 `rootWebDavUrl`（= 服务器地址 + `webDavDir`）。用户填的子目录
   **还没建**，而群晖、部分 nginx-dav 网关对不存在路径回 401/403 而不是 404
@@ -3269,25 +3281,46 @@ if ((box != null && box.isVisible || keepTogether) &&
   而唯一会报的失败又不给原因。
   → `checkDetail(): CheckResult(ok, code, authHeader)`，401/403 都判失败，其余
   （404 等）仍放行。提示按状态码分四条：密码错 / 无权限(403) / 地址非法 / 其它 HTTP 码，
-  并把 `url + code + www-authenticate + account` 写进 AppLog（密码不落盘）。
+  并把 `url + code + www-authenticate + account + 全角/非ASCII 标志` 写进 AppLog（密码不落盘）。
 - `makeAsDir()` 只 MKCOL 最末一级 → `webDavDir` 填 `a/b` 时父目录不存在、MKCOL 409、
   之后所有上传全废。改成从服务器根**逐级**建。
 - `webDavDir` 去首尾 `/` 与空段（原来直接字符串拼，填 `/legado` 会拼成 `//legado/`）。
 
-#### ④ 顺手：`Authorization.toString()` 泄露明文密码
+#### ⑤ 顺手：`Authorization.toString()` 泄露明文密码
 
 `WebDavFile` 是 data class，`toString()` 会带上 authorization → `user:password` 进日志。
 改成 `user:***`。
 
-#### ⑤ 判据
+#### ⑥ 判据
 
 - 🔴 **「能连上」与「凭证够用」是两件事**：`check()` 只看一个状态码，等于把「密码错 /
   应用没授权 / 目录不存在 / 端点写错」四种故障压成同一个布尔值。诊断信息必须带
   **状态码 + `WWW-Authenticate`** 才能分诊。
 - 🔴 **`trim()` 不等于「去空白」**：NBSP、零宽、BOM 全都不在它的射程内，凡是用户
   粘贴的凭证都要显式清洗。
+- 🔴 **「用户看到的字符」≠「字节」**：全角/半角、Latin-1/UTF-8 这两组差异都会让
+  「密码明明是对的」变成 401，而且都不报错。凭证校验必须允许「形态重试」。
 - 🔴 失败分支里**删用户数据**（`removePref`）只适合「确定是凭证错」（401），
   不能因为一个笼统的 false 就清。
+
+### 出包校验（`3.26.111501` / versionCode 10100，P4-48）
+
+- commit：`1bbded5`（+ 本条 PATCHES 与全角/输入框补丁的后续 commit）
+- 单测：debug **702 / 0 / 0**、release **702 / 0 / 0**（+14 = 新增 `AuthorizationTest`）
+- 包：`legado_app_3.26.111501_10100.apk`（19.5 MiB，release/R8），
+  `versionCode 10100`（> 已装 10098，可覆盖）
+- 签名：`CN=legado local build`，SHA-256 `0e80dd0c…`，与历史包一致
+  （🔴 命令行必须带 `-PRELEASE_STORE_FILE/-STORE_PASSWORD/-KEY_ALIAS/-KEY_PASSWORD`）
+- dex 断言：`WebDav 校验失败` 1、`www-authenticate` 2、`全角=` 1
+- 资源断言：`webdav_auth_failed_password` / `_forbidden` / `_url` / `_code` 四条
+  在 `resources.arsc` 里均有英文 + zh 两版
+- 真机验证口径：
+  1. 重填账号密码 —— 通过则设置页不再弹「验证失败」，随后「备份/恢复」可用；
+  2. 仍失败时提示会**直接写明是哪一类**（密码错 / 403 无权限 / 地址非法 / HTTP 码），
+     不再只有笼统一句；AppLog 搜 `WebDav 校验失败` 可看到 `code=`、
+     `www-authenticate=`、`全角=`、`非ASCII=` 与账号（密码不落盘）；
+  3. 坚果云：账号填**完整邮箱**，密码必须在「账户信息 → 安全选项 → 第三方应用管理」
+     里生成**应用密码**，登录密码必然 401；URL 形如 `https://dav.jianguoyun.com/dav/`。
 
 ### 出包校验（`3.26.111500` / versionCode 10098，P4-47）
 

@@ -96,4 +96,60 @@ class AuthorizationTest {
         assertNotEquals(dirty.data, clean.data)
         assertEquals(Credentials.basic("user", "pass"), clean.data)
     }
+
+    // ---- 全角 ASCII ----
+
+    @Test
+    fun fullWidthAscii_isDetected() {
+        // 中文输入法全角状态下的 "pass123"，肉眼与半角几乎无法分辨
+        val auth = Authorization("user", "ｐａｓｓ１２３")
+        assertTrue(auth.hasFullWidthAscii)
+        assertFalse(Authorization("user", "pass123").hasFullWidthAscii)
+    }
+
+    @Test
+    fun toHalfWidth_foldsFullWidthLetters() {
+        val auth = Authorization("ｕｓｅｒ", "ｐａｓｓ１２３\u3000")
+        val half = auth.toHalfWidth()
+        assertEquals("user", half.username)
+        assertEquals("pass123 ", half.password)
+        assertEquals(Credentials.basic("user", "pass123 ", half.charset), half.data)
+        assertFalse(half.hasFullWidthAscii)
+    }
+
+    @Test
+    fun toHalfWidth_isIdentityWhenAlreadyHalfWidth() {
+        val auth = Authorization("user", "pass123")
+        assertTrue(auth === auth.toHalfWidth())
+    }
+
+    // ---- 尝试顺序 ----
+
+    @Test
+    fun candidates_plainAscii_hasSingleOption() {
+        // 纯 ASCII 且没有全角字符时只试一次，不对现有能连上的用户多打请求
+        val list = Authorization("user", "pass").candidates()
+        assertEquals(1, list.size)
+    }
+
+    @Test
+    fun candidates_fullWidth_triesHalfWidthBeforeUtf8() {
+        val list = Authorization("user", "ｐａｓｓ").candidates()
+        // 原样 → 折半角 → UTF-8 → 折半角+UTF-8
+        assertEquals(4, list.size)
+        assertEquals("ｐａｓｓ", list[0].password)
+        assertEquals("pass", list[1].password)
+        assertEquals(Charsets.UTF_8, list[2].charset)
+        assertEquals("pass", list[3].password)
+    }
+
+    @Test
+    fun candidates_chinesePassword_triesUtf8() {
+        val list = Authorization("user", "密码123").candidates()
+        assertEquals(2, list.size)
+        assertEquals(StandardCharsets.ISO_8859_1, list[0].charset)
+        assertEquals(Charsets.UTF_8, list[1].charset)
+        // 第一条会把中文编成 '?' —— 正是要跳过的那条
+        assertTrue(decode(list[0].data).contains('?'))
+    }
 }

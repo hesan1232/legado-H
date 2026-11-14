@@ -109,8 +109,22 @@ class BackupConfigFragment : PreferenceFragment(),
         addPreferencesFromResource(R.xml.pref_config_backup)
         findPreference<EditTextPreference>(PreferKey.webDavPassword)?.let {
             it.setOnBindEditTextListener { editText ->
+                // NO_SUGGESTIONS：中文输入法的联想/自动补全会把候选词或空格塞进密码框，
+                // 用户看不见却会被服务端算进密码 —— 这是「填了密码一直验证失败」的常见来源
                 editText.inputType =
-                    InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_CLASS_TEXT
+                    InputType.TYPE_TEXT_VARIATION_PASSWORD or
+                            InputType.TYPE_CLASS_TEXT or
+                            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                editText.setSingleLine(true)
+                editText.setSelection(editText.text.length)
+            }
+        }
+        findPreference<EditTextPreference>(PreferKey.webDavAccount)?.let {
+            it.setOnBindEditTextListener { editText ->
+                // 账号同理：不让输入法补全，避免全角字符/首尾空格混进来
+                editText.inputType =
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                editText.setSingleLine(true)
                 editText.setSelection(editText.text.length)
             }
         }

@@ -112,34 +112,35 @@ object AppWebDav {
     /**
      * 校验账号密码，返回**真正能通过认证的那个** Authorization。
      *
-     * 密码/账号含非 ASCII 字符时，Latin-1 版 Basic 头会被服务端解成乱码 → 恒定 401。
-     * 这时换 UTF-8 再试一次（纯 ASCII 密码两种编码字节完全一致，不会走到重试）。
+     * 三种「字面对、字节不对」的凭证形态要逐个试：原样 → 全角折半角 → UTF-8。
+     * 只要 401 才继续换形态（403/其它码换凭证没用，直接收）。
      */
     @Throws(WebDavException::class)
     private suspend fun checkAuthorization(authorization: Authorization): Authorization {
+        var result: WebDav.CheckResult? = null
         var auth = authorization
-        var result = WebDav(baseWebDavUrl, auth).checkDetail()
-        if (result.unauthorized && auth.hasNonAscii) {
-            val utf8Auth = auth.withCharset(Charsets.UTF_8)
-            val retry = WebDav(baseWebDavUrl, utf8Auth).checkDetail()
-            if (retry.ok) {
-                auth = utf8Auth
-                result = retry
-            }
+        for (candidate in authorization.candidates()) {
+            val candidateResult = WebDav(baseWebDavUrl, candidate).checkDetail()
+            if (candidateResult.ok) return candidate
+            result = candidateResult
+            auth = candidate
+            if (!candidateResult.unauthorized) break
         }
-        if (result.ok) return auth
-        if (result.unauthorized) {
+        val failed = result ?: WebDav(baseWebDavUrl, auth).checkDetail()
+        if (failed.ok) return auth
+        if (failed.unauthorized) {
             appCtx.removePref(PreferKey.webDavPassword)
         }
         val message = when {
-            result.unauthorized -> appCtx.getString(R.string.webdav_auth_failed_password)
-            result.forbidden -> appCtx.getString(R.string.webdav_auth_failed_forbidden)
-            result.code < 0 -> appCtx.getString(R.string.webdav_auth_failed_url)
-            else -> appCtx.getString(R.string.webdav_auth_failed_code, result.code)
+            failed.unauthorized -> appCtx.getString(R.string.webdav_auth_failed_password)
+            failed.forbidden -> appCtx.getString(R.string.webdav_auth_failed_forbidden)
+            failed.code < 0 -> appCtx.getString(R.string.webdav_auth_failed_url)
+            else -> appCtx.getString(R.string.webdav_auth_failed_code, failed.code)
         }
         AppLog.put(
-            "WebDav 校验失败\nurl=$baseWebDavUrl\ncode=${result.code}\n" +
-                    "www-authenticate=${result.authHeader}\naccount=${auth.username}"
+            "WebDav 校验失败\nurl=$baseWebDavUrl\ncode=${failed.code}\n" +
+                    "www-authenticate=${failed.authHeader}\naccount=${auth.username}\n" +
+                    "全角=${authorization.hasFullWidthAscii} 非ASCII=${authorization.hasNonAscii}"
         )
         appCtx.toastOnUi(message)
         throw WebDavException(message)

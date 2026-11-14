@@ -35,6 +35,65 @@ data class Authorization(
     val hasNonAscii: Boolean
         get() = (username + password).any { it.code > 0xFF }
 
+    /**
+     * 含全角 ASCII（`Ａ`=U+FF21、`１`=U+FF11）或全角空格（U+3000）。
+     *
+     * 中文输入法在全角状态下打出来的字母/数字，**看起来和半角一模一样**，字节却差
+     * `0xFEE0`。服务端拿它去比对密码必然不等 —— 用户盯着屏幕看一百遍也发现不了。
+     */
+    val hasFullWidthAscii: Boolean
+        get() = (username + password).any { it.isFullWidthAscii() }
+
+    /** 全角 ASCII 折成半角再算一次 Basic 头（密码本来就是全角时由调用方保底回落原样） */
+    fun toHalfWidth(): Authorization {
+        if (!hasFullWidthAscii) return this
+        return Authorization(
+            username.foldToHalfWidth(),
+            password.foldToHalfWidth(),
+            charset
+        )
+    }
+
+    private fun Char.isFullWidthAscii(): Boolean {
+        return this == '\u3000' || this in '\uFF01'..'\uFF5E'
+    }
+
+    /** 全角 `！`-`～` 与全角空格 → 半角 */
+    private fun String.foldToHalfWidth(): String {
+        return buildString(length) {
+            for (c in this@foldToHalfWidth) {
+                append(
+                    when {
+                        c == '\u3000' -> ' '
+                        c in '\uFF01'..'\uFF5E' -> c - 0xFEE0
+                        else -> c
+                    }
+                )
+            }
+        }
+    }
+
+    /**
+     * 校验时的尝试顺序：原样 → 折半角 → UTF-8。
+     *
+     * 三种都是「字面上看是对的、字节上不对」的凭证形态。全角优先于 UTF-8：折半角得到
+     * 的是纯 ASCII，服务端不可能解错；UTF-8 只对「密码真的含中文」才有意义。
+     */
+    fun candidates(): List<Authorization> {
+        val list = ArrayList<Authorization>(3)
+        list.add(this)
+        if (hasFullWidthAscii) {
+            list.add(toHalfWidth())
+        }
+        if (hasNonAscii) {
+            list.add(withCharset(StandardCharsets.UTF_8))
+            if (hasFullWidthAscii) {
+                list.add(toHalfWidth().withCharset(StandardCharsets.UTF_8))
+            }
+        }
+        return list
+    }
+
     override fun toString(): String {
         return "$username:***"
     }
