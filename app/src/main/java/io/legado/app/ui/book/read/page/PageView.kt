@@ -169,25 +169,54 @@ class PageView(context: Context) : FrameLayout(context) {
         binding.vwNavigationBar.isGone = ReadBookConfig.hideNavigationBar
     }
 
+    /**
+     * 「填充刘海区域」（P4-43 重写）。
+     *
+     * 🔴 旧实现给 `vwRoot` 设 padding（左右 = 挖孔宽度），渲染视图跟着变窄，
+     * 于是**页面底色、出血图、全屏背景一起缩小**，左右两条露出阅读器主题底色 ——
+     * 用户报的「背景和出血图跟着一起缩」。
+     *
+     * 语义上刘海只约束**正文**：不该被挖孔压住的是字，不是背景。所以左右改成
+     * 折进版心（[ChapterProvider.setCutoutInsets] → `paddingLeft/Right`），
+     * 渲染视图仍是整屏，背景照旧铺满；出血图的额外宽度本来就按 `paddingLeft/Right`
+     * 算，折进来之后自动画进挖孔那一条 —— 这正是出血该有的样子。
+     *
+     * 垂直方向**保持** `vwRoot` padding：顶部挖孔在沉浸模式下会压住第一行正文，
+     * 而 `headerHeight` 是 `contentTopOffset + vwRoot.paddingTop`，动它会让
+     * 触摸坐标整体错位（P4-4 踩过）。
+     *
+     * 另外补 `requestApplyInsets`：装完监听不主动要一次，开关要等下一次系统分发
+     * （旋转/切后台）才生效，看起来像「开了没反应」。
+     */
     fun upPaddingDisplayCutouts() {
         if (ReadBookConfig.isNineBgImg) {
             ViewCompat.setOnApplyWindowInsetsListener(binding.vwRoot, null)
+            if (ChapterProvider.setCutoutInsets(0, 0)) {
+                binding.contentTextView.applyLayoutInsets(force = true)
+            }
             return
         }
         if (AppConfig.paddingDisplayCutouts) {
             binding.vwRoot.setOnApplyWindowInsetsListenerCompat { _, windowInsets ->
                 val insets = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
                 binding.vwRoot.setPadding(
-                    insets.left,
+                    0,
                     if (binding.vwStatusBar.isGone) insets.top else 0,
-                    insets.right,
+                    0,
                     insets.bottom
                 )
+                if (ChapterProvider.setCutoutInsets(insets.left, insets.right)) {
+                    binding.contentTextView.applyLayoutInsets(force = true)
+                }
                 windowInsets
             }
+            ViewCompat.requestApplyInsets(binding.vwRoot)
         } else {
             ViewCompat.setOnApplyWindowInsetsListener(binding.vwRoot, null)
             binding.vwRoot.setPadding(0, 0, 0, 0)
+            if (ChapterProvider.setCutoutInsets(0, 0)) {
+                binding.contentTextView.applyLayoutInsets(force = true)
+            }
         }
     }
 

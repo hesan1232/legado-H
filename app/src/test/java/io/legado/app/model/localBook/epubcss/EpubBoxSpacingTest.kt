@@ -57,6 +57,58 @@ class EpubBoxSpacingTest {
         assertEquals(1f, paras[1].spaceAfterEm, 0.001f)
     }
 
+    /* ---------------- ①b 首末段自带盒子时，容器仍要闭合（P4-43） ---------------- */
+
+    /**
+     * 用户报《道诡异仙》制作说明页「下面少一部分」。
+     *
+     * 真书的卡片常写成「段自带分隔线」：`div.card > p.line{border-top:1px}`。
+     * 这类段自己就是可见盒子 ⇒ 规则 2 跳过认领；而旧实现把 `containerLast`
+     * 钉在 `i == end - 1`，末段一被跳过，**就没有任何一段带 containerLast** ——
+     * 卡片下边与下内边距整块消失，看起来像被裁掉一截。
+     */
+    @Test
+    fun `末段自带边框时容器下边框落到前一个可认领段`() {
+        val paras = build(
+            """
+            <style>
+              .card { background-color:#f7faf9; border:1px solid #000; padding:1em }
+              .line { border-top:1px solid #000 }
+            </style>
+            <div class="card">
+              <p>正文</p>
+              <p class="line">尾注</p>
+            </div>
+            """.trimIndent()
+        )
+        assertEquals(2, paras.size)
+        assertNull("自带边框的段不认领容器", paras[1].containerBox)
+        assertEquals("卡片上边画在正文段", true, paras[0].containerFirst)
+        assertEquals("卡片下边也必须有人画（不能因为末段自带盒子就丢）", true, paras[0].containerLast)
+        assertEquals("下内边距同样折给这一段", 1f, paras[0].spaceAfterEm, 0.001f)
+    }
+
+    @Test
+    fun `首段自带边框时容器上边框落到下一个可认领段`() {
+        val paras = build(
+            """
+            <style>
+              .card { background-color:#f7faf9; border:1px solid #000; padding:1em }
+              .line { border-top:1px solid #000 }
+            </style>
+            <div class="card">
+              <p class="line">第一章</p>
+              <p>正文</p>
+            </div>
+            """.trimIndent()
+        )
+        assertEquals(2, paras.size)
+        assertNull("自带边框的段不认领容器", paras[0].containerBox)
+        assertEquals("卡片上边不能丢", true, paras[1].containerFirst)
+        assertEquals("卡片下边", true, paras[1].containerLast)
+        assertEquals("上内边距折给这一段", 1f, paras[1].spaceBeforeEm, 0.001f)
+    }
+
     /* ---------------- ② `margin:… auto` 的表格居中 ---------------- */
 
     @Test

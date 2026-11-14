@@ -140,12 +140,14 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
      * 而 `ChapterProvider.upViewSize` 内部还有自己的 300ms 防抖，
      * 不在这里挡一道会一直重置那个防抖计时器）。
      */
-    fun applyLayoutInsets() {
+    fun applyLayoutInsets(force: Boolean = false) {
         if (!isMainView) return
         if (width <= 0 || height <= 0) return
         val top = callBack.contentTopOffset
         val bottom = callBack.contentBottomOffset
-        if (top == lastTopInset && bottom == lastBottomInset) return
+        /* P4-43：刘海开关只改 `ChapterProvider` 的左右 inset，不碰视图尺寸，
+         * 上面的去重判据（top/bottom）挡不住 —— 开关要「立即生效」必须能强制穿透。 */
+        if (!force && top == lastTopInset && bottom == lastBottomInset) return
         lastTopInset = top
         lastBottomInset = bottom
         ChapterProvider.upViewSize(width, height, top, bottom)

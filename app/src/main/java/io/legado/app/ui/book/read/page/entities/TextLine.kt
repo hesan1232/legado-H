@@ -262,7 +262,23 @@ data class TextLine(
     }
 
     fun draw(view: ContentTextView, canvas: Canvas) {
-        if (AppConfig.optimizeRender) {
+        /* 🔴 P4-43：整块盒子的绘制范围**不是一行**，不能塞进「一行高」的录制位图。
+         *
+         * `CanvasRecorder.beginRecording(w, h)` 出来的画布被**裁到 (0,0,w,h)**
+         * （`Picture.beginRecording` 与 `RenderNode.setPosition` 都是这个语义），
+         * 而 [boxSpan] 在 `BoxGroup.Role.WHOLE` 下是「整个卡片相对本行」的矩形 ——
+         * 一张跨 10 段的卡片在 owner 行上的 `bottom` 是好几百像素。
+         *
+         * 于是开启「优化渲染」时，卡片只剩**最上面一行高**的一条背景/边框，
+         * 下面的背景、下边框、下圆角全部被裁掉 —— 真机表现就是
+         * 「制作说明下面少一部分」。关掉优化渲染（默认）时不进录制器，所以看不见。
+         *
+         * 修法：绘制范围越出本行的行直接画到主画布，不进录制器。
+         * 代价是这些行每帧重绘（卡片的数量远小于正文行，可接受）；
+         * 反过来把位图放大到整张卡片高会让每张卡片吃掉一页大小的内存，不划算。
+         * 文字依旧「后画」——整块背景先落盘、后续行的文字再压上去，层级不变。 */
+        val overflowsLine = boxSpan?.let { it.top < -1f || it.bottom > height + 1f } == true
+        if (AppConfig.optimizeRender && !overflowsLine) {
             canvasRecorder.recordIfNeededThenDraw(canvas, view.width, height.toInt()) {
                 drawTextLine(view, this)
             }

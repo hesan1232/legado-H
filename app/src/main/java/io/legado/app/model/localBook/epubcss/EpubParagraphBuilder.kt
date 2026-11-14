@@ -730,28 +730,35 @@ class EpubParagraphBuilder(
             if (result[i].containerBox != null) return
         }
         // 规则 2（P4-9：只有自己真的画了东西才让位给段落盒）
-        var claimed = 0
+        val claimedIdx = ArrayList<Int>(end - start)
         for (i in start until end) {
             val para = result[i]
             if (para.box?.isVisible == true) continue
-            claimed++
+            claimedIdx.add(i)
             result[i] = para.copy(
                 containerBox = box,
-                containerFirst = i == start,
-                containerLast = i == end - 1
+                containerFirst = false,
+                containerLast = false
             )
         }
-        /* 🔴 P4-29：**一段都没认领就整块放弃**，包括规则 3 的段距。
+        /* 🔴 P4-43：首末标记认**真正被认领的段**，不认区间端点。
          *
-         * 「自己是块级 + 自己有可见盒子」在 [walk] 里是同一个条件 —— 于是
-         * `h1.volume-title{background:…;border:…;padding:10px}` 这种**元素自己就是盒子**
-         * 的写法也会走进本函数，区间恰好是它自己那一段。规则 2 因为「自己画了东西」
-         * 跳过认领，规则 3 却照旧把**它自己的 padding** 再加一遍段距 ⇒
-         * 段前距 = 2 × padding-top。真机取证（《诡秘之主》卷首「序列途径」）：
-         * 盒子顶边到第一个字之间空出 1.6 个字高，白条整体上移、像被裁掉一截。
+         * 原来写的是 `containerFirst = (i == start)` / `containerLast = (i == end - 1)`。
+         * 只要区间首段或末段「自己有可见盒子」被规则 2 跳过（真书里极常见：
+         * `div.card > p.line{border-top:1px}` 这种首末行自带分隔线的卡片），
+         * 就**没有任何一段带 containerFirst / containerLast** ⇒ 容器盒的上边/下边
+         * 与上下 padding 全部消失，卡片像一个开口的袋子 —— 视觉上就是
+         * 「卡片少了下面一截 / 下面的文字掉到白底上」（用户报的「制作说明显示不全」）。
          *
-         * 语义上也该放弃：容器没被任何段落认领，就等于它不存在，凭什么还占地方。 */
-        if (claimed == 0) return
+         * 认领列表为空时整块放弃。P4-29 的理由仍然成立：`h1.volume-title{background:…;
+         * border:…;padding:10px}` 这种「元素自己就是盒子」的写法也会走进本函数、
+         * 区间恰好是它自己，规则 2 因「自己画了东西」跳过认领；若照旧加段距，
+         * 段前距就变成 2 × padding-top（真机取证：盒子顶到第一个字空出 1.6 字高）。 */
+        if (claimedIdx.isEmpty()) return
+        val firstIdx = claimedIdx.first()
+        val lastIdx = claimedIdx.last()
+        result[firstIdx] = result[firstIdx].copy(containerFirst = true)
+        result[lastIdx] = result[lastIdx].copy(containerLast = true)
         // 规则 3：垂直 padding/margin 折算成首末段的段距
         val fontPx = baseTextSizePx * result[start].sizeScale.coerceAtLeast(0.01f)
         if (fontPx <= 0f) return
@@ -760,12 +767,12 @@ class EpubParagraphBuilder(
         val afterEm = ((box.margin.bottomPx + box.padding.bottomPx) / fontPx)
             .coerceIn(0f, maxSpaceEm)
         if (beforeEm > 0f) {
-            val para = result[start]
-            result[start] = para.copy(spaceBeforeEm = para.spaceBeforeEm + beforeEm)
+            val para = result[firstIdx]
+            result[firstIdx] = para.copy(spaceBeforeEm = para.spaceBeforeEm + beforeEm)
         }
         if (afterEm > 0f) {
-            val para = result[end - 1]
-            result[end - 1] = para.copy(spaceAfterEm = para.spaceAfterEm + afterEm)
+            val para = result[lastIdx]
+            result[lastIdx] = para.copy(spaceAfterEm = para.spaceAfterEm + afterEm)
         }
     }
 

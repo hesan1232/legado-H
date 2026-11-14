@@ -821,6 +821,18 @@ class TextChapterLayout(
         }
         textPage.text = stringBuilder.toString()
         currentCoroutineContext().ensureActive()
+        /* P4-43：**release 也生效**的成品对账（`checkChapterConservation` 被
+         * `BuildConfig.DEBUG` 短路，正式包一个字节都不打）。
+         *
+         * 用来分辨「这一章被切成几页」—— 用户报「制作说明下面少一部分」时，
+         * `页=1` 说明内容都排在这一页里，缺的就是绘制/裁剪；`页=2` 则可能是
+         * 他只看了第一页（或者第二页被翻页手势跳过）。 */
+        FqProbe.log(
+            "排版对账 页=${textPages.size + 1} 字=$wordCount" +
+                " 可用高=$visibleHeight 版心宽=$visibleWidth" +
+                " 末页高=${pendingTextPage.height.toInt()}" +
+                " 优化渲染=${AppConfig.optimizeRender}"
+        )
         checkChapterConservation(textPages + pendingTextPage)
         LineBreakProbe.report(layoutMode.value)
         onPageCompleted()
@@ -2323,6 +2335,29 @@ class TextChapterLayout(
                 }
             }
         }
+        /* P4-43 取证：把「结构化页显示不全」的三种可能一次分离。
+         *
+         * 用户报《道诡异仙》制作说明页「下面少一部分」，而同一页的解析结果
+         * （8 段全在容器盒内、圆角/边框/内边距都对）在单测里是全绿的 ——
+         * 说明要么段落被排版层跳过、要么这章本来就被切成了两页、要么容器盒没闭合。
+         *
+         * - `段/失败`：解析给了几段、排版跳过几段（失败段另有段级 AppLog）；
+         * - `页`：这章切成几页。**是 1 页还少内容 = 绘制/裁剪问题**；
+         *   大于 1 页就有可能是「只看了第一页」；
+         * - `容器段/首/末`：认领容器盒的段数，以及其中带「首段」「末段」标记的数量。
+         *   首>0 而末=0 就是卡片只开头不封口（P4-43 改的正是这条）。
+         *
+         * 每章一条，不会刷屏。 */
+        FqProbe.log(
+            "结构化对账 段=${paragraphs.size} 失败=$paragraphFailures" +
+                " 页=${textPages.size + 1} 字=$wordCount" +
+                " 容器段=${paragraphs.count { it.containerBox != null }}" +
+                " 首=${paragraphs.count { it.containerFirst }}" +
+                " 末=${paragraphs.count { it.containerLast }}" +
+                " 可用高=$visibleHeight 版心宽=$visibleWidth" +
+                " 优化渲染=${AppConfig.optimizeRender}" +
+                " 刘海=${ChapterProvider.contentLeftInset}/${ChapterProvider.contentRightInset}"
+        )
         return wordCount
     }
 

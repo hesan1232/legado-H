@@ -85,6 +85,46 @@ object ChapterProvider {
     var contentBottomInset = 0
         private set
 
+    /**
+     * 屏幕左右两侧被刘海/挖孔占掉的宽度（px，P4-43）。
+     *
+     * 🔴 它**不是**渲染视图的 padding，而是**版心的额外内缩**。
+     *
+     * 旧实现（`PageView.upPaddingDisplayCutouts`）给 `vwRoot` 设 padding ——
+     * 渲染视图跟着变窄，页面底色、出血图、全屏背景**一起缩小**，左右两条露出
+     * 阅读器的主题底色（用户报的「背景和出血图跟着一起缩」）。
+     *
+     * 正确语义：刘海只是「正文不该被挖孔遮住」，不该影响背景。所以这里把
+     * inset 折进 [paddingLeft]/[paddingRight]，只收窄正文版心；渲染视图仍是整屏，
+     * 背景与出血图照旧铺满（出血图的额外宽度本来就按 `paddingLeft/Right` 算，
+     * 折进来之后自动画进挖孔那一条）。
+     */
+    var contentLeftInset = 0
+        private set
+
+    /** 右侧刘海宽度（px，P4-43），语义同 [contentLeftInset] */
+    var contentRightInset = 0
+        private set
+
+    /** 上一次**真正参与排版**的刘海 inset（用于判断「只改 inset」也要重排） */
+    private var appliedLeftInset = -1
+    private var appliedRightInset = -1
+
+    /**
+     * 设置刘海左右 inset，返回是否发生变化。
+     *
+     * 变化时必须让 [upViewSize] 走一次重排 —— 尺寸（宽高）没变，但版心变了，
+     * 光靠 `width/height` 的判据挡不住。
+     */
+    fun setCutoutInsets(left: Int, right: Int): Boolean {
+        val l = left.coerceAtLeast(0)
+        val r = right.coerceAtLeast(0)
+        if (l == contentLeftInset && r == contentRightInset) return false
+        contentLeftInset = l
+        contentRightInset = r
+        return true
+    }
+
     @JvmStatic
     var visibleHeight = 0
         private set
@@ -310,7 +350,11 @@ object ChapterProvider {
         /* 逻辑高度：扣掉页眉页脚。`viewHeight` 是「正文排版可用高度」的唯一来源，
          * 保持它与 P4-4 之前完全一致 ⇒ 分页结果一个字都不变。 */
         val logicHeight = (height - contentTopInset - contentBottomInset).coerceAtLeast(1)
-        if (width != viewWidth || logicHeight != viewHeight) {
+        /* P4-43：刘海 inset 变了也要重排 —— 宽高一个字没动，但版心窄了，
+         * 只比 `width/height` 会漏掉这种情况（开关一拨「没反应」）。 */
+        val insetChanged = contentLeftInset != appliedLeftInset ||
+            contentRightInset != appliedRightInset
+        if (width != viewWidth || logicHeight != viewHeight || insetChanged) {
             if (width == viewWidth) {
                 upViewSizeRunnable = handler.postDelayed(300) {
                     upViewSizeRunnable = null
@@ -354,9 +398,9 @@ object ChapterProvider {
             return
         }
 
-        paddingLeft = ReadBookConfig.paddingLeft.dpToPx()
+        paddingLeft = ReadBookConfig.paddingLeft.dpToPx() + contentLeftInset
         paddingTop = ReadBookConfig.paddingTop.dpToPx()
-        paddingRight = ReadBookConfig.paddingRight.dpToPx()
+        paddingRight = ReadBookConfig.paddingRight.dpToPx() + contentRightInset
         paddingBottom = ReadBookConfig.paddingBottom.dpToPx()
         visibleWidth = if (doublePage) {
             viewWidth / 2 - paddingLeft - paddingRight
@@ -367,6 +411,8 @@ object ChapterProvider {
         visibleHeight = viewHeight - paddingTop - paddingBottom
         visibleRight = viewWidth - paddingRight
         visibleBottom = paddingTop + visibleHeight
+        appliedLeftInset = contentLeftInset
+        appliedRightInset = contentRightInset
 
         if (paddingLeft >= visibleRight || paddingTop >= visibleBottom) {
             AppLog.put("边距设置过大，请重新设置", toast = true)
@@ -383,9 +429,9 @@ object ChapterProvider {
     }
 
     private fun setFallbackLayout() {
-        paddingLeft = 20.dpToPx()
+        paddingLeft = 20.dpToPx() + contentLeftInset
         paddingTop = 5.dpToPx()
-        paddingRight = 20.dpToPx()
+        paddingRight = 20.dpToPx() + contentRightInset
         paddingBottom = 5.dpToPx()
         visibleWidth = if (doublePage) {
             viewWidth / 2 - paddingLeft - paddingRight

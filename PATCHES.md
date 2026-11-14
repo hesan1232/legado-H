@@ -2852,8 +2852,85 @@ div.zzsm { margin:-1em 1em 0em 1em; padding:1em; border:1px solid rgba(0,0,0,.8)
 - 真机验证：道诡异仙「制作说明」卡片四个角只剩弧线，外侧不再有直角短边；
   `radius=0` 的直角卡片（绝大多数正文盒子）应与上一版逐像素一致
 
+### §72. `P4-43` — 制作说明卡片「下面少一截」+「填充刘海」把背景一起缩小
 
+**触发**（同一轮用户反馈的两件事）：
 
+1. 《道诡异仙》制作说明页「下面少一部分」；
+2. 「填充刘海区域」打开后「背景和出血图跟着一起缩」。
+
+#### ① 卡片下边与下内边距没人画
+
+真书 `Text/banquan.xhtml` 的卡片是 `div.zzsm > h2 + p + p…`，其中两段 `<p class="fg">`
+自带 `border-top:1px solid`（分隔线）。这类段**自己就是可见盒子**
+（`EpubBox.isVisible` 只认背景色/背景图/边框），所以 `applyContainerBox` 的规则 2
+会跳过它们、不让它们认领容器 —— 这是对的（P4-9）。
+
+错的是首末标记的写法：
+
+```kotlin
+containerFirst = i == start
+containerLast  = i == end - 1
+```
+
+它把「首/末」钉在**区间端点**上。端点一旦被规则 2 跳过，就**没有任何一段**
+带 `containerFirst` / `containerLast` ⇒ 容器盒的上边（或下边）、上下圆角、
+上下内边距整块消失。视觉上就是「卡片少了一截 / 下面的字掉到白底上」，
+用户看到的就是「制作说明显示不全」。
+
+修法：先收集**真正被认领**的下标，首末标记与规则 3 的段距都落到
+`claimedIdx.first()` / `claimedIdx.last()`。认领为空仍整块放弃（P4-29 不变）。
+
+> 🔴 判据：**「盒子从哪开始/到哪结束」要看「谁真的画这个盒子」，不能看「区间端点」**。
+> 端点可以因为「自己有更具体的盒子」被让出去，而让出去的那一段不负责画容器。
+
+#### ② 填充刘海把页面背景一起缩小
+
+旧实现给 `vwRoot` 设 padding（左右 = 挖孔宽度）。渲染视图跟着变窄 ⇒ 页面底色、
+出血图、全屏背景**一起缩小**，左右两条露出阅读器主题底色。
+
+语义上刘海只约束**正文**：不该被挖孔压住的是字，不是背景。改法是把左右 inset
+折进版心（`ChapterProvider.contentLeftInset/RightInset` → `paddingLeft/Right`），
+渲染视图仍是整屏：
+
+- `ChapterProvider.setCutoutInsets(l, r)` 返回是否变化；
+- `upViewSize` 的重排判据加上 `insetChanged` —— 宽高一个字没动、只有版心变了，
+  只比 `width/height` 会漏（这就是「开关拨了没反应」）；
+- `ContentTextView.applyLayoutInsets(force = true)` 让开关立即穿透 top/bottom 去重；
+- 装完监听补 `ViewCompat.requestApplyInsets(vwRoot)`，不等下一次系统分发；
+- 垂直方向**保持** `vwRoot` padding：顶部挖孔在沉浸模式下会压住第一行正文，
+  而 `headerHeight = contentTopOffset + vwRoot.paddingTop`，动它会让触摸坐标整体错位（P4-4 踩过）。
+- 出血图的额外宽度本来就按 `paddingLeft/Right` 算，折进来之后自动画进挖孔那一条 —— 正是出血该有的样子。
+
+#### ③ 开启「优化渲染」时，整块卡片被裁成一行高
+
+`TextLine.draw` 用 `recordIfNeededThenDraw(canvas, view.width, height)` 把每一行录进
+`Picture`/`RenderNode`，而 `beginRecording(w, h)` 出来的画布被**裁到 `(0,0,w,h)`**。
+
+但 `BoxGroup.Role.WHOLE`（P4-26「一个盒子只画一次」）让 owner 行一次画完**整个卡片**，
+`boxSpan.bottom` 是「组末行底 − owner 行顶」—— 一张跨 10 段的卡片有几百像素。
+于是超过一行高的部分被 Skia 直接剔除：卡片只剩最上面一条背景，下边框、下圆角、
+下半截背景全部消失 ⇒ **「制作说明下面少一部分」**。
+
+这条只在「优化渲染」开启时出现（默认关，关着就不进录制器）。
+
+修法：绘制范围越出本行的行（`boxSpan.top < -1 || boxSpan.bottom > height + 1`）
+直接画到主画布。不放大录制位图 —— 那会让每张卡片吃掉一页大小的内存，
+而这些行每帧重绘的代价远小于此（卡片数量远少于正文行）。
+
+> 🔴 判据：**「按行缓存」只对「一行之内画完的东西」成立**。
+> 一旦某层决定「跨多行一次画完」，就必须同时退出按行缓存，否则缓存边界会变成裁剪边界。
+
+#### ④ 取证探针（release 也生效）
+
+`checkChapterConservation` 被 `BuildConfig.DEBUG` 短路，正式包一个字节都不打，所以另加两条
+走 `FqProbe`（`Log.println` 存活 + 写 AppLog）：
+
+- `结构化对账 段=N 失败=K 页=P 容器段=C 首=X 末=Y 可用高=H 版心宽=W`
+  —— `首>0 而 末=0` 就是卡片只开口不封口（①的症状）；`页=1` 还少内容 = 绘制/裁剪问题；
+- `排版对账 页=P 字=W 可用高=H 版心宽=W 末页高=…` —— 两条路径共用，分辨「是不是本来就两页」。
+
+## 大改守则（新增补丁时）
 
 1. 改动落 commit 后**立即**在本文件登记，不攒批
 2. 书源端有配套改动的，在对应条目写明联动键/函数名，两边一起发
