@@ -2930,6 +2930,85 @@ containerLast  = i == end - 1
   —— `首>0 而 末=0` 就是卡片只开口不封口（①的症状）；`页=1` 还少内容 = 绘制/裁剪问题；
 - `排版对账 页=P 字=W 可用高=H 版心宽=W 末页高=…` —— 两条路径共用，分辨「是不是本来就两页」。
 
+### §73. `P4-44` — 排版尺寸与视图尺寸脱钩：整章按旧高度分页（制作说明「下面不显示」的真凶）
+
+P4-43 判「卡片不闭合/按行裁剪」，真机重测仍然少一截。用户截图给出了新线索：
+同一页上正文只排到屏幕**约四成**，卡片正好在「参考：鬼鬼……」之后被拦腰截断，
+卡片没有下边框 ⇒ 盒子没闭合 ⇒ **这一页是「排满了」才换页的，不是画漏了**。
+而这一章（`banquan.xhtml`）解析出来只有 8 段，怎么都排不满一屏 ⇒ **排版用的高度
+远小于视图高度**。两条独立的断链都指向同一个方向：
+
+#### ① `applyLayoutInsets` 的去重判据漏掉「视图尺寸」
+
+```kotlin
+if (top == lastTopInset && bottom == lastBottomInset) return   // 旧
+```
+
+只比页眉页脚 offset。「视图变高/变矮、但页眉页脚高度没变」这一整类变化
+（刘海填充开关改 `vwRoot` padding、窗口从分屏/浮窗还原、折叠屏展开、
+沉浸模式切换）全部被挡在门外 —— `ChapterProvider.upViewSize` 一次都不调，
+`viewHeight` 停在上一次，整章按旧高度分页。
+
+修法：判据里加 `width/height`。`upViewSize` 内部本来就有自己的去重
+（`width/logicHeight/insetChanged`），这里多放行几次不会造成重排风暴
+（页眉 padding 变高 10px 时，`height` 少 10、`top` 多 10，`logicHeight` 不变 ⇒
+`upViewSize` 依旧不通知）。
+
+#### ② `TextChapterLayout` 把尺寸量**快照**在构造时
+
+```kotlin
+private val visibleHeight = ChapterProvider.visibleHeight   // 旧：构造时抓一次
+```
+
+`TextChapterLayout` 在「视图还是小尺寸」的那一刻被创建，整章就按那个小高度分页，
+后面尺寸变了也不回头。真机表现：页脚写着 `2/x`，屏幕上只排到三分之一，
+剩下的段落在**这一页之外**，看起来就是「下面不显示」。
+
+修法：`paddingTop/Bottom/Left/Right`、`visibleWidth/Height`、`viewWidth` 一律改成
+`get()` 取用时读。尺寸变化本身会触发 `notifyViewSizeChange` → `UP_CONFIG` →
+`ReadBook` 重载本章（旧 job 被取消），所以「中途读到新值」只存在于被取消的那次
+排版里，不会产出前后不一致的正式分页。`doublePage`/字体度量等**非尺寸**量
+保持快照（同一章内不该前后变化）。
+
+> 🔴 判据：**「布局结果依赖的每个输入」都要么每帧重读，要么有变化通知。**
+> 快照 + 无通知 = 静默用过时数据，而且症状长得像绘制 bug（少一块、错位），
+> 会把人往渲染层带偏 —— P4-43 就是被带偏的那一次。
+
+#### ③ 顺带：卡片被页边界切开时，D-10 块原子性会「假阳性」提前换页
+
+`setTypeText` 的块原子性（`total > remaining` 就把整段挪到下一页）在 ① 的旧高度下
+必然触发（剩余空间按旧高度算，已经"不够"了），于是 `版权声明` 那段整段跳页 ——
+这正是截图里「参考」之后戛然而止的位置。① 修好之后它按真实高度重算，
+卡片自然整块留在本页；**原子性逻辑本身不改**。
+
+#### ④ `P4-44`：「填充刘海」垂直方向也改成正文内缩
+
+P4-43 只把左右折进版心，垂直仍给 `vwRoot` 设 padding ⇒ 渲染视图整体下移，
+顶上留一条主题底色，**背景/出血图看起来被挤下来了**（本次截图即此）。
+四条边统一走内缩：
+
+- 左右：`ChapterProvider.setCutoutInsets` → `paddingLeft/Right`（不变）；
+- 上下：折进**页眉/页脚自己的 padding**（`PageView.applyCutoutPadding`），
+  `contentTopOffset` 自动含上挖孔 ⇒ 正文从挖孔下方起、触摸换算口径一个字不用改，
+  而渲染视图仍是整屏 ⇒ 背景/出血图/全屏图铺到物理边缘；
+- `vwRoot` padding 恒为 0；
+- 基准值取 `ReadBookConfig.headerPadding*/footerPadding*` 而不是「当前 padding」——
+  insets 会反复分发，累加式写法每分发一次胀一倍；`upStyle()` 里配置变了也走
+  同一个函数补回来（`force = true`）。
+
+#### ⑤ 取证探针（release 也生效）
+
+`结构化对账` 增补 `视图高`（= `viewHeight + contentTopInset + contentBottomInset`）、
+`视图宽`、`顶让`、`边距`；小章节（页数 ≤ 3）逐页追加
+
+- `页i/N 行=K 高=H 首=… 末=…` —— `行` 很少而 `高` 远小于 `可用高` ⇒ 这一页被提前截断；
+  行数正常而真机只显示一半 ⇒ 才是绘制/裁剪问题。
+
+**判读顺序**（下次真机仍不对时）：
+1. `视图高` 是否 ≈ 屏幕高？明显小 ⇒ 尺寸链还有断点（看 `边距`/`顶让` 有没有吃大头）；
+2. `可用高` 与 `视图高` 之差是否 ≈ 页眉+页脚+边距？差太多 ⇒ `contentTopInset/BottomInset` 算错；
+3. `页i` 行数与高度分布 ⇒ 是「页面真满」还是「画漏」。
+
 ### 出包校验（`3.26.111418` / versionCode 10090，P4-43）
 
 - commit：`43e0388`

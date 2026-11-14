@@ -136,23 +136,35 @@ class ContentTextView(context: Context, attrs: AttributeSet?) : View(context, at
     /**
      * 按「页眉页脚当前实际高度」更新排版尺寸（P4-4）。
      *
-     * 幂等：offset 没变就什么都不做（`PageView.onLayout` 会频繁调到这里，
-     * 而 `ChapterProvider.upViewSize` 内部还有自己的 300ms 防抖，
-     * 不在这里挡一道会一直重置那个防抖计时器）。
+     * 幂等：**尺寸与 offset 都没变**才什么都不做（`PageView.onLayout` 会频繁调到这里，
+     * 而 `ChapterProvider.upViewSize` 内部还有自己的 300ms 防抖，不在这里挡一道会
+     * 一直重置那个防抖计时器）。
+     *
+     * 🔴 P4-44：去重判据里**必须包含视图尺寸**。此前只比 `top/bottom`
+     * （页眉页脚 offset），于是「视图变高变矮、但页眉页脚高度没变」这一整类变化
+     * （刘海填充开关改 `vwRoot` padding、窗口从分屏/浮窗还原、进入沉浸模式……）
+     * 都被挡在这里 —— 排版尺寸停在上一次，整章按旧高度分页：
+     * 真机表现就是「一页只排到屏幕小半截，下面空一大片 / 卡片被拦腰切断」。
      */
     fun applyLayoutInsets(force: Boolean = false) {
         if (!isMainView) return
         if (width <= 0 || height <= 0) return
         val top = callBack.contentTopOffset
         val bottom = callBack.contentBottomOffset
-        /* P4-43：刘海开关只改 `ChapterProvider` 的左右 inset，不碰视图尺寸，
-         * 上面的去重判据（top/bottom）挡不住 —— 开关要「立即生效」必须能强制穿透。 */
-        if (!force && top == lastTopInset && bottom == lastBottomInset) return
+        val unchanged = width == lastWidth && height == lastHeight &&
+            top == lastTopInset && bottom == lastBottomInset
+        /* P4-43：刘海左右 inset 只进 `ChapterProvider`，不碰视图尺寸也不碰 offset，
+         * 上面的判据挡不住 —— 开关要「立即生效」必须能强制穿透。 */
+        if (!force && unchanged) return
+        lastWidth = width
+        lastHeight = height
         lastTopInset = top
         lastBottomInset = bottom
         ChapterProvider.upViewSize(width, height, top, bottom)
     }
 
+    private var lastWidth = -1
+    private var lastHeight = -1
     private var lastTopInset = -1
     private var lastBottomInset = -1
 

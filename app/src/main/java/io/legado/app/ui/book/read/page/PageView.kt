@@ -137,19 +137,10 @@ class PageView(context: Context) : FrameLayout(context) {
             vwBottomDivider.backgroundColor = tipDividerColor
             upStatusBar()
             upNavigationBar()
+            /* P4-44：页眉/页脚 padding 改由 [applyCutoutPadding] 统一落笔 ——
+             * 它写的就是「配置值 + 挖孔内缩」。这里再单独 setPadding 一次会在开关
+             * 打开时把挖孔那一份抹掉（调用顺序上它就在前面）。 */
             upPaddingDisplayCutouts()
-            llHeader.setPadding(
-                it.headerPaddingLeft.dpToPx(),
-                it.headerPaddingTop.dpToPx(),
-                it.headerPaddingRight.dpToPx(),
-                it.headerPaddingBottom.dpToPx()
-            )
-            llFooter.setPadding(
-                it.footerPaddingLeft.dpToPx(),
-                it.footerPaddingTop.dpToPx(),
-                it.footerPaddingRight.dpToPx(),
-                it.footerPaddingBottom.dpToPx()
-            )
             vwTopDivider.gone(llHeader.isGone || !it.showHeaderLine)
             vwBottomDivider.gone(llFooter.isGone || !it.showFooterLine)
         }
@@ -170,20 +161,27 @@ class PageView(context: Context) : FrameLayout(context) {
     }
 
     /**
-     * 「填充刘海区域」（P4-43 重写）。
+     * 「填充刘海区域」（P4-44 重写：四条边都走**正文内缩**，一格都不碰 `vwRoot` padding）。
      *
-     * 🔴 旧实现给 `vwRoot` 设 padding（左右 = 挖孔宽度），渲染视图跟着变窄，
-     * 于是**页面底色、出血图、全屏背景一起缩小**，左右两条露出阅读器主题底色 ——
-     * 用户报的「背景和出血图跟着一起缩」。
+     * 🔴 旧实现（含 P4-43）给 `vwRoot` 设 padding，渲染视图跟着缩小并整体位移：
+     * - 左右 padding ⇒ 页面底色、出血图、全屏背景一起变窄（P4-43 已改）；
+     * - **上下 padding ⇒ 渲染视图整体下移**，顶上留出一条主题底色，背景与出血图
+     *   看起来「被挤下来了」（真机截图）。
      *
-     * 语义上刘海只约束**正文**：不该被挖孔压住的是字，不是背景。所以左右改成
-     * 折进版心（[ChapterProvider.setCutoutInsets] → `paddingLeft/Right`），
-     * 渲染视图仍是整屏，背景照旧铺满；出血图的额外宽度本来就按 `paddingLeft/Right`
-     * 算，折进来之后自动画进挖孔那一条 —— 这正是出血该有的样子。
+     * 语义上刘海只约束**正文**：不该被挖孔压住的是字，不是背景。所以四条边都不动
+     * 视图几何：
+     * - 左右折进版心（[ChapterProvider.setCutoutInsets] → `paddingLeft/Right`），
+     *   出血图的额外宽度本来就按 `paddingLeft/Right` 算，折进来之后自动画进挖孔那条；
+     * - 上下折进**页眉/页脚自己的 padding**。这样 `contentTopOffset`
+     *   （= 状态栏 + 页眉高度）自动含上挖孔 ⇒ 正文从挖孔下方开始、
+     *   触摸坐标的换算口径完全不用改（P4-4 那条红线就是不碰 `headerHeight` 的算法，
+     *   碰的是它的**输入**），而渲染视图仍是整屏 —— 背景、出血图、全屏图都铺到
+     *   物理边缘。
      *
-     * 垂直方向**保持** `vwRoot` padding：顶部挖孔在沉浸模式下会压住第一行正文，
-     * 而 `headerHeight` 是 `contentTopOffset + vwRoot.paddingTop`，动它会让
-     * 触摸坐标整体错位（P4-4 踩过）。
+     * 🔴 绝不能再往 `vwRoot` 上写 padding：它一改，渲染视图的高度就变了，
+     * 而 [`io.legado.app.ui.book.read.page.ContentTextView.applyLayoutInsets`]
+     * 过去只比「页眉页脚 offset」去重 —— 高度变了 offset 没变 ⇒ 排版尺寸不更新，
+     * 整章按旧高度分页，看起来就是「下面少一大截」。
      *
      * 另外补 `requestApplyInsets`：装完监听不主动要一次，开关要等下一次系统分发
      * （旋转/切后台）才生效，看起来像「开了没反应」。
@@ -191,6 +189,7 @@ class PageView(context: Context) : FrameLayout(context) {
     fun upPaddingDisplayCutouts() {
         if (ReadBookConfig.isNineBgImg) {
             ViewCompat.setOnApplyWindowInsetsListener(binding.vwRoot, null)
+            applyCutoutPadding(0, 0, force = true)
             if (ChapterProvider.setCutoutInsets(0, 0)) {
                 binding.contentTextView.applyLayoutInsets(force = true)
             }
@@ -199,11 +198,10 @@ class PageView(context: Context) : FrameLayout(context) {
         if (AppConfig.paddingDisplayCutouts) {
             binding.vwRoot.setOnApplyWindowInsetsListenerCompat { _, windowInsets ->
                 val insets = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
-                binding.vwRoot.setPadding(
-                    0,
-                    if (binding.vwStatusBar.isGone) insets.top else 0,
-                    0,
-                    insets.bottom
+                /* 状态栏可见时顶部已经有一条状态栏把字让开了，再让就是双份。 */
+                applyCutoutPadding(
+                    top = if (binding.vwStatusBar.isGone) insets.top else 0,
+                    bottom = insets.bottom
                 )
                 if (ChapterProvider.setCutoutInsets(insets.left, insets.right)) {
                     binding.contentTextView.applyLayoutInsets(force = true)
@@ -211,13 +209,50 @@ class PageView(context: Context) : FrameLayout(context) {
                 windowInsets
             }
             ViewCompat.requestApplyInsets(binding.vwRoot)
+            /* 分发是异步的：先把「配置值 + 已记住的挖孔量」写一遍，
+             * 否则这一帧页眉 padding 是空的（用户配置的页眉边距会短暂消失）。 */
+            applyCutoutPadding(
+                cutoutTopPx.coerceAtLeast(0), cutoutBottomPx.coerceAtLeast(0), force = true
+            )
         } else {
             ViewCompat.setOnApplyWindowInsetsListener(binding.vwRoot, null)
-            binding.vwRoot.setPadding(0, 0, 0, 0)
+            applyCutoutPadding(0, 0, force = true)
             if (ChapterProvider.setCutoutInsets(0, 0)) {
                 binding.contentTextView.applyLayoutInsets(force = true)
             }
         }
+    }
+
+    /** 上一次真正落到页眉/页脚上的挖孔内缩（px，P4-44），用于幂等判断 */
+    private var cutoutTopPx = -1
+    private var cutoutBottomPx = -1
+
+    /**
+     * 把挖孔上下内缩折进页眉/页脚 padding（P4-44）。
+     *
+     * 基准值必须取 [ReadBookConfig] 而不是「当前 padding」：这个函数会被 insets 分发
+     * 反复调用，累加式写法每分发一次就胀一倍。`upStyle()` 里配置变了也会重设
+     * padding 并调这里（`force = true`）把挖孔那份补回去。
+     */
+    private fun applyCutoutPadding(top: Int, bottom: Int, force: Boolean = false) {
+        val t = top.coerceAtLeast(0)
+        val b = bottom.coerceAtLeast(0)
+        if (!force && t == cutoutTopPx && b == cutoutBottomPx) return
+        cutoutTopPx = t
+        cutoutBottomPx = b
+        binding.vwRoot.setPadding(0, 0, 0, 0)
+        binding.llHeader.setPadding(
+            ReadBookConfig.headerPaddingLeft.dpToPx(),
+            ReadBookConfig.headerPaddingTop.dpToPx() + t,
+            ReadBookConfig.headerPaddingRight.dpToPx(),
+            ReadBookConfig.headerPaddingBottom.dpToPx()
+        )
+        binding.llFooter.setPadding(
+            ReadBookConfig.footerPaddingLeft.dpToPx(),
+            ReadBookConfig.footerPaddingTop.dpToPx(),
+            ReadBookConfig.footerPaddingRight.dpToPx(),
+            ReadBookConfig.footerPaddingBottom.dpToPx() + b
+        )
     }
 
     /**

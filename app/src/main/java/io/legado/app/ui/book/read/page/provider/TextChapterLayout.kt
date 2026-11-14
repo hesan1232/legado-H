@@ -108,10 +108,22 @@ class TextChapterLayout(
     @Volatile
     private var listener: LayoutProgressListener? = textChapter
 
-    private val paddingLeft = ChapterProvider.paddingLeft
-    private val paddingRight = ChapterProvider.paddingRight
-    private val paddingTop = ChapterProvider.paddingTop
-    private val paddingBottom = ChapterProvider.paddingBottom
+    /* 🔴 P4-44：几何量一律**取用时读**，不再在构造时快照。
+     *
+     * 快照的代价真机可见（《道诡异仙》制作说明页）：`TextChapterLayout` 在
+     * 「视图还是小尺寸」的那一刻被创建（窗口从分屏/浮窗还原、折叠屏展开、
+     * 沉浸模式切换、刘海填充开关改 `vwRoot` padding……），整章就按那个小高度
+     * 分页 —— 页脚写着 `2/10`，而屏幕上只排到三分之一，卡片被拦腰截断，
+     * 剩下的段落在**这一页之外**，看起来就是「下面不显示」。
+     *
+     * 尺寸变化本身会触发 `notifyViewSizeChange` → `UP_CONFIG` → `ReadBook`
+     * 重载本章（旧 job 被取消），所以「中途读到新值」的窗口只存在于被取消的
+     * 那次排版里，不会产出前后不一致的正式分页。
+     * `doublePage`/字体度量等**非尺寸**量仍保持快照语义：同一章内不该前后变化。 */
+    private val paddingLeft: Int get() = ChapterProvider.paddingLeft
+    private val paddingRight: Int get() = ChapterProvider.paddingRight
+    private val paddingTop: Int get() = ChapterProvider.paddingTop
+    private val paddingBottom: Int get() = ChapterProvider.paddingBottom
 
     private val titlePaint = ChapterProvider.titlePaint
     private val titlePaintTextHeight = ChapterProvider.titlePaintTextHeight
@@ -127,10 +139,11 @@ class TextChapterLayout(
     private val lineSpacingExtra = ChapterProvider.lineSpacingExtra
     private val paragraphSpacing = ChapterProvider.paragraphSpacing
 
-    private val visibleHeight = ChapterProvider.visibleHeight
-    private val visibleWidth = ChapterProvider.visibleWidth
+    /** 见 [paddingLeft] 的注释（P4-44：尺寸量取用时读，不快照） */
+    private val visibleHeight: Int get() = ChapterProvider.visibleHeight
+    private val visibleWidth: Int get() = ChapterProvider.visibleWidth
 
-    private val viewWidth = ChapterProvider.viewWidth
+    private val viewWidth: Int get() = ChapterProvider.viewWidth
     private val doublePage = ChapterProvider.doublePage
     private val indentCharWidth = ChapterProvider.indentCharWidth
     private val stringBuilder = StringBuilder()
@@ -2355,9 +2368,29 @@ class TextChapterLayout(
                 " 首=${paragraphs.count { it.containerFirst }}" +
                 " 末=${paragraphs.count { it.containerLast }}" +
                 " 可用高=$visibleHeight 版心宽=$visibleWidth" +
+                /* P4-44：排版用的「渲染视图高」必须等于屏幕高。若这里明显小于
+                 * 屏幕（例如只有 1/3），就是排版尺寸没跟上视图尺寸 ——
+                 * 真机表现正是「一页排到屏幕小半截、下面空一大片」。 */
+                " 视图高=${ChapterProvider.viewHeight + ChapterProvider.contentTopInset +
+                    ChapterProvider.contentBottomInset}" +
+                " 视图宽=${ChapterProvider.viewWidth}" +
+                " 顶让=${ChapterProvider.contentTopInset}/${ChapterProvider.contentBottomInset}" +
+                " 边距=$paddingTop/$paddingBottom" +
                 " 优化渲染=${AppConfig.optimizeRender}" +
                 " 刘海=${ChapterProvider.contentLeftInset}/${ChapterProvider.contentRightInset}"
         )
+        /* P4-44 取证：小章节（制作说明/版权页这种）逐页 dump 行数与占用高度。
+         * 判读：某页 `行` 很少而 `高` 远小于可用高 ⇒ 这一页被提前截断
+         * （下一页还有内容）；行数正常但真机只显示一半 ⇒ 绘制/裁剪问题。 */
+        if (textPages.size <= 3) {
+            (textPages + pendingTextPage).forEachIndexed { i, p ->
+                FqProbe.log(
+                    "页${i + 1}/${textPages.size + 1} 行=${p.lineSize} 高=${p.height.toInt()}" +
+                        " 首=${p.lines.firstOrNull()?.text?.take(10)}" +
+                        " 末=${p.lines.lastOrNull()?.text?.take(10)}"
+                )
+            }
+        }
         return wordCount
     }
 
