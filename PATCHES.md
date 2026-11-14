@@ -2841,6 +2841,17 @@ div.zzsm { margin:-1em 1em 0em 1em; padding:1em; border:1px solid rgba(0,0,0,.8)
 **取舍**：`radius` 大于盒子半边长时（极小盒子 + 大圆角）CSS 会按比例缩小，这里**没做** ——
 两类端点已用 `max(...)` 兜住不会反向，视觉上是个更方的角，不会缺边。
 
+### 出包校验（`3.26.111417` / versionCode 10088，P4-42）
+
+- commit：`7585541`
+- 单测：debug **679 / 0 / 0**、release **679 / 0 / 0**（新增 `BoxBorderGeometryTest` 12 条）
+- 包：`legado_app_3.26.111417.apk`（20.5 MB，release/R8），`versionCode 10088`（> 已装 10086，可覆盖）
+- 签名：`CN=legado local build`，SHA-256 `0e80dd0c…`，与历史包一致
+- dex 断言：R8 混淆后类名不保留（`BoxBorderGeometry` 在 dex 里查不到是**预期**，
+  旧版按字符串查探针的那套不适用），几何正确性由 12 条单测兜住
+- 真机验证：道诡异仙「制作说明」卡片四个角只剩弧线，外侧不再有直角短边；
+  `radius=0` 的直角卡片（绝大多数正文盒子）应与上一版逐像素一致
+
 
 
 
