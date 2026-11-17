@@ -733,7 +733,16 @@ class EpubParagraphBuilder(
         val claimedIdx = ArrayList<Int>(end - start)
         for (i in start until end) {
             val para = result[i]
-            if (para.box?.isVisible == true) continue
+            val own = para.box
+            if (own?.isVisible == true) {
+                /* 🔴 P4-49：「不被认领」只影响**绘制归属**，不影响**几何**。
+                 * 这一段仍然在容器内容区里，它的 box 必须把容器的 margin+border+padding
+                 * 折进自己的水平 margin —— 否则 boxLeft 回到版心左边缘，分隔线伸出
+                 * 卡片外，而且左右边界与容器行差 1em ⇒ 整张卡片退回逐行绘制
+                 * （《道诡异仙》`p.fg` 那条 border-top 就是这样把卡片打成横带的）。 */
+                result[i] = para.copy(box = own.nestedIn(box))
+                continue
+            }
             claimedIdx.add(i)
             result[i] = para.copy(
                 containerBox = box,

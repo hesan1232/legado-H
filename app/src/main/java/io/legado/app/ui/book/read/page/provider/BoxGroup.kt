@@ -60,7 +60,24 @@ object BoxGroup {
         WHOLE,
 
         /** 退回逐行画（盒子不是矩形） */
-        PER_LINE
+        PER_LINE,
+
+        /**
+         * 本行在容器组**内部**，但手里是**自己的**盒子（不是容器的）。
+         *
+         * 真书样本：《道诡异仙》制作说明
+         * ```html
+         * <div class="zzsm">            <!-- 容器：底色 + 1px 边 + 28px 圆角 -->
+         *   <p class="fg"></p>          <!-- 自带 border-top:1px，一条分隔线 -->
+         *   <p class="zzsm3">版权声明…</p>
+         * ```
+         * `p.fg` 有自己的可见盒子 ⇒ 按 P4-9 不被容器认领（它的边框比容器底更具体）。
+         * 但它**仍然在容器矩形内部**：容器背景要越过它，它自己那条线要画在容器上面。
+         *
+         * 老实现把这种行当成「矩形被破坏」的证据 ⇒ 整张卡片退回 [PER_LINE]，
+         * 真机表现是卡片变成一条条横带（半透明底色逐行叠印 + 段距露白）。
+         */
+        SELF
     }
 
     /**
@@ -70,6 +87,9 @@ object BoxGroup {
      * @param top/bottom 页坐标（即 `TextLine.lineTop/lineBottom`）
      * @param gapBefore/gapAfter 与上下相邻行的净空，[BoxSeam.NO_NEIGHBOR] 表示没有同背景邻居
      * @param seam [BoxSeam.overlapPx] 的结果
+     * @param boxKey 本行 `boxFrame.box` 的**身份**（`===` 比较）。同一容器组里混进来的
+     *   子盒子行（[Role.SELF]）靠它区分 —— 不能用 `equals`：两张 CSS 相同的独立卡片
+     *   值相等，会被误判成同一个盒子。
      */
     data class LineGeom(
         val left: Float,
@@ -82,7 +102,8 @@ object BoxGroup {
         val gapAfter: Float,
         val seam: Float,
         val firstLine: Boolean,
-        val lastLine: Boolean
+        val lastLine: Boolean,
+        val boxKey: Any? = null
     )
 
     /**
@@ -162,10 +183,11 @@ object BoxGroup {
      * @return 与输入等长的决策列表
      */
     fun plan(geoms: List<LineGeom?>): List<Plan> {
-        val out = MutableList(geoms.size) { Plan(Role.NONE, null) }
+        val fixed = normalizeEdges(geoms)
+        val out = MutableList(fixed.size) { Plan(Role.NONE, null) }
         var i = 0
-        while (i < geoms.size) {
-            val owner = geoms[i]
+        while (i < fixed.size) {
+            val owner = fixed[i]
             if (owner == null) {
                 i++
                 continue
@@ -175,20 +197,26 @@ object BoxGroup {
              * - 遇到 `lastLine` ⇒ 本组闭合。 */
             var last = i
             var j = i
-            while (j < geoms.size) {
-                val cur = geoms[j]
+            while (j < fixed.size) {
+                val cur = fixed[j]
                 if (cur == null) break
                 if (j > i && cur.firstLine) break
                 last = j
                 if (cur.lastLine) break
                 j++
             }
-            val tail = geoms[last] ?: owner
+            val tail = fixed[last] ?: owner
 
-            /* 矩形性检查：任一行的左右边界与 owner 差太多 ⇒ 这个盒子不是矩形 */
+            /* 组内混进来的子盒子行（`p.fg` 这种自带一条边框的空段）：
+             * 它们**不参与**容器矩形的左右一致性检查，也不并把容器矩形拉偏；
+             * 容器背景由 owner 整块画、越过它们，它们自己那一个盒子单独画。 */
+            val sameBox = BooleanArray(last - i + 1) { sameBoxKey(owner, fixed[i + it]) }
+
+            /* 矩形性检查：任一**同盒子**行的左右边界与 owner 差太多 ⇒ 这个盒子不是矩形 */
             var uniform = true
             for (k in i..last) {
-                val gk = geoms[k]
+                if (!sameBox[k - i]) continue
+                val gk = fixed[k]
                 if (gk == null) {
                     uniform = false
                     break
@@ -201,21 +229,35 @@ object BoxGroup {
                 }
             }
 
+            /* 容器矩形的下沿取「组内最后一个同盒子行」，不能被中间的子盒子行拉走
+             * —— `p.fg` 的左右边界与容器不同，但它的上下位置仍由容器覆盖。 */
+            val lastSame = (last downTo i).firstOrNull { sameBox[it - i] } ?: i
+            val tailSame = fixed[lastSame] ?: tail
+
             val span = Span(
                 ownerIndex = i,
                 left = owner.left,
                 right = owner.right,
                 top = owner.top -
                     BoxSeam.extendPx(owner.extendTop, owner.gapBefore, owner.seam),
-                bottom = tail.bottom +
-                    BoxSeam.extendPx(tail.extendBottom, tail.gapAfter, tail.seam),
+                bottom = tailSame.bottom +
+                    BoxSeam.extendPx(tailSame.extendBottom, tailSame.gapAfter, tailSame.seam),
                 firstLine = owner.firstLine,
-                lastLine = tail.lastLine
+                lastLine = tailSame.lastLine
             )
 
             if (uniform) {
                 out[i] = Plan(Role.WHOLE, span)
-                for (k in i + 1..last) out[k] = Plan(Role.NONE, null)
+                for (k in i + 1..last) {
+                    val gk = fixed[k] ?: continue
+                    out[k] = if (sameBox[k - i]) {
+                        /* 同一容器：盒子由 owner 一次画完，本行不再落笔 */
+                        Plan(Role.NONE, null)
+                    } else {
+                        /* 子盒子行：容器背景已越过它，它自己那一个盒子单行画 */
+                        Plan(Role.SELF, selfSpan(gk, k))
+                    }
+                }
             } else {
                 /* 退回逐行：每一行照旧画自己那一段，span 只用来挑阴影 owner */
                 for (k in i..last) out[k] = Plan(Role.PER_LINE, span)
@@ -223,5 +265,75 @@ object BoxGroup {
             i = last + 1
         }
         return out
+    }
+
+    /**
+     * 同一个盒子实例**只能有一个首行、一个末行**（P4-50）。
+     *
+     * ## 为什么需要这一步
+     *
+     * `firstLine` / `lastLine` 是排版层按「段首/段末 + 容器首末段」三个来源钉的
+     * （`EpubBoxFrame` 构造、[stampContainerEdges] 补标、章尾收口）。任何一处把标记
+     * 落到了错误的行上，[plan] 就会把**一个盒子切成几块**：每块各自画一次整盒，
+     * 真机表现是卡片变成「一条条横带」（《道诡异仙》制作说明页，每段一条）。
+     *
+     * 而「同一个盒子对象在页内出现两次首行」是**自相矛盾**的 —— 这是可观测事实，
+     * 不需要猜哪一处标记对：**只有第一次出现的那行能开组**，后续重复的首行一律降级；
+     * 同理，如果同一个盒子后面还有行，前面那些「末行」就不可能真结束（末行只保留
+     * 最后一次）。
+     *
+     * 跨页不受影响：本页第一行若属于上一页开始的盒子，它的 `firstLine` 本来就是 false。
+     */
+    private fun normalizeEdges(geoms: List<LineGeom?>): List<LineGeom?> {
+        if (geoms.isEmpty()) return geoms
+        val firstSeen = java.util.IdentityHashMap<Any, Boolean>()
+        val lastSeen = java.util.IdentityHashMap<Any, Int>()
+        for (i in geoms.indices) {
+            val key = geoms[i]?.boxKey ?: continue
+            lastSeen[key] = i
+        }
+        var changed = false
+        val out = ArrayList<LineGeom?>(geoms.size)
+        for (i in geoms.indices) {
+            val g = geoms[i]
+            if (g == null || g.boxKey == null) {
+                out.add(g)
+                continue
+            }
+            var cur = g
+            if (cur.firstLine) {
+                if (firstSeen.containsKey(g.boxKey)) {
+                    cur = cur.copy(firstLine = false)
+                    changed = true
+                } else {
+                    firstSeen[g.boxKey] = true
+                }
+            }
+            if (cur.lastLine && lastSeen[g.boxKey] != i) {
+                cur = cur.copy(lastLine = false)
+                changed = true
+            }
+            out.add(cur)
+        }
+        return if (changed) out else geoms
+    }
+
+    /** 盒子身份比较：必须是 `===`，值相等只说明 CSS 相同（见 [LineGeom.boxKey]） */
+    private fun sameBoxKey(a: LineGeom, b: LineGeom?): Boolean {
+        if (b == null) return false
+        return a.boxKey === b.boxKey
+    }
+
+    /** 单行自成一盒时的矩形（[Role.SELF]）：本行上下沿各自吃自己的延伸量 */
+    private fun selfSpan(g: LineGeom, index: Int): Span {
+        return Span(
+            ownerIndex = index,
+            left = g.left,
+            right = g.right,
+            top = g.top - BoxSeam.extendPx(g.extendTop, g.gapBefore, g.seam),
+            bottom = g.bottom + BoxSeam.extendPx(g.extendBottom, g.gapAfter, g.seam),
+            firstLine = g.firstLine,
+            lastLine = g.lastLine
+        )
     }
 }

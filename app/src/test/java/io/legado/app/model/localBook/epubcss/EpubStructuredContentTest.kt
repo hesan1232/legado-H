@@ -269,8 +269,12 @@ class EpubStructuredContentTest {
          *
          * P4-43 `K|` 的 `first|last` 改认「真正被认领的段」（格式没变、语义变了）
          * ⇒ `#EPUBP24` → `#EPUBP25`。不升版 = 老缓存里那些「整章没有端点标记」
-         * 的卡片永远开口（有底色、没上下边框与容器留白）。 */
-        assertEquals("#EPUBP25", EpubStructuredContent.HEADER)
+         * 的卡片永远开口（有底色、没上下边框与容器留白）。
+         *
+         * P4-49 容器内「自带可见盒子」的段落把容器外沿折进自己的 margin
+         * （`B|` 里的左右 margin 变了）⇒ `#EPUBP25` → `#EPUBP26`。
+         * 不升版 = 老缓存里分隔线伸出卡片、宽度与容器行不一致。 */
+        assertEquals("#EPUBP26", EpubStructuredContent.HEADER)
     }
 
     @Test

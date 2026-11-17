@@ -160,10 +160,15 @@ class StructuredChapter(
  *   格式没变、**语义变了**：老缓存里那一章的 `K|` 行可能整章没有 `first`/`last`
  *   （两个端点都被跳过时），也可能落在没被认领的段上。不升版 = 这些章节永远
  *   画成「开口的卡片」（有底色，没有上下边框/圆角，也没有容器 padding 那截留白）。
+ * P4-49 容器内「自带可见盒子」的段落（`p.fg` 那条 `border-top`）把容器的
+ *   margin+border+padding 折进自己的水平 margin（[EpubBox.nestedIn]）
+ *   ⇒ `#EPUBP25` → `#EPUBP26`。
+ *   不升版 = 老缓存里这些段的 `B|` 行左右边界还是「版心左/右」，分隔线伸出卡片，
+ *   且与容器行差 1em ⇒ 整张卡片退回逐行绘制（真机：制作说明变成一条条横带）。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP25"
+    const val HEADER = "#EPUBP26"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
@@ -561,6 +566,24 @@ object EpubStructuredContent {
             if (start != null && bg != null) backgrounds += EpubChapterBackground(start, bg)
             i++
         }
+        /* P4-50：容器盒子的**实例复用**（同一容器的 N 段共用同一个 `EpubBox`）。
+         *
+         * `K|` 行是每段各写一份的（一个 `div` 覆盖 N 段就有 N 行）。老 decode 每行都
+         * `parseBox` 出一个**新实例** ⇒ 落盘还原后「同一个容器」变成 N 个值相等、
+         * 身份（`===`）不同的盒子。而下游大量判据是按身份写的：
+         *
+         * - `BoxGroup.closingRows` 按身份找连续段 ⇒ 每段都被当成独立盒子，**每段各收一次口**
+         *   （每段都带 `lastLine`）⇒ 每段各画一次整盒，真机表现就是制作说明卡片变成
+         *   「一条条横带」（2026-11-17 用户反馈）；
+         * - `BoxGroup.plan` 的 `boxKey` 分组同理，一张卡片被切成 N 块。
+         *
+         * 身份按**容器端点标记**重建：`containerFirst` 开新实例、中间段复用、
+         * `containerLast` 关闭。不能只按字段串缓存 —— 两张 CSS 完全相同但相互独立的
+         * 卡片（`<div class="box">A</div><div class="box">B</div>`）字段串一样，
+         * 合并后中间那道边框就没了。字段串只在「标记丢了」时做兜底比对。
+         */
+        var openContainerBox: EpubBox? = null
+        var openContainerKey: String? = null
         while (i < lines.size) {
             val line = lines[i]
             if (!line.startsWith("$KIND_META|")) {
@@ -589,11 +612,28 @@ object EpubStructuredContent {
             var containerFirst = false
             var containerLast = false
             if (i < lines.size && lines[i].startsWith("$KIND_CONTAINER|")) {
-                val f = lines[i].split('|')
+                val raw = lines[i]
+                val f = raw.split('|')
                 if (f.size >= 3) {
                     containerFirst = f[1] == "1"
                     containerLast = f[2] == "1"
-                    containerBox = parseBox(lines[i], offset = 2)
+                    /* P4-50：同一容器的多段必须共享同一个 EpubBox 实例（见循环外的说明） */
+                    val key = f.drop(3).joinToString("|")
+                    val reusable = openContainerBox
+                    containerBox = if (!containerFirst && reusable != null &&
+                        openContainerKey == key
+                    ) {
+                        reusable
+                    } else {
+                        parseBox(raw, offset = 2)?.also {
+                            openContainerBox = it
+                            openContainerKey = key
+                        }
+                    }
+                    if (containerLast) {
+                        openContainerBox = null
+                        openContainerKey = null
+                    }
                 }
                 i++
             }

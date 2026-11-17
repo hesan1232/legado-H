@@ -9,6 +9,7 @@ import androidx.annotation.Keep
 import androidx.core.graphics.withTranslation
 import io.legado.app.R
 import io.legado.app.help.PaintPool
+import io.legado.app.help.book.FqProbe
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.ui.book.read.page.ContentTextView
@@ -451,7 +452,10 @@ data class TextPage(
                 gapAfter = line.boxGapAfter,
                 seam = boxSeam(f.box),
                 firstLine = f.firstLine,
-                lastLine = f.lastLine
+                lastLine = f.lastLine,
+                /* P4-49：盒子身份。容器组里可能混进「自带小盒子」的行
+                 * （`p.fg` 的 border-top），它们不该把容器矩形判成「不矩形」。 */
+                boxKey = f.box
             )
         }
         val plans = BoxGroup.plan(geoms)
@@ -476,6 +480,96 @@ data class TextPage(
              * 若阴影归别的行，它的矩形与背景矩形就会不一致。
              * P4-26 之前这里用 `===` 判据，与背景分组可能是两套 ⇒ 一并统一。 */
             line.boxShadowOwner = span.ownerIndex == i && box?.shadow != null
+        }
+        probeSplitCard(plans)
+        probePageBoxes(plans)
+    }
+
+    /** 上一次输出的分组签名（同一页重复绘制时不再刷日志） */
+    private var lastBoxProbe: String? = null
+
+    /**
+     * P4-50 诊断：把本页「盒子怎么分组」原样写进日志。
+     *
+     * 只在这一页有 ≥3 行带盒子时输出 —— 卡片页才需要，普通正文页零日志。
+     * 一条日志里带齐判读所需的全部事实：每行的角色、盒子身份、左右边界、
+     * 首末行标记、段距延伸量。真机上一眼就能看出是「被切成多块」还是「逐行退回」。
+     */
+    private fun probePageBoxes(plans: List<BoxGroup.Plan>) {
+        val boxed = plans.count { it.role != BoxGroup.Role.NONE }
+        if (boxed < 3) return
+        val sb = StringBuilder()
+        sb.append("盒页 行=").append(lines.size).append(" 盒行=").append(boxed)
+        val counts = plans.groupingBy { it.role }.eachCount()
+        sb.append(" 角色=").append(counts)
+        for (i in plans.indices) {
+            val f = lines[i].boxFrame ?: continue
+            val p = plans[i]
+            val s = p.span
+            sb.append("\n  [").append(i).append(']')
+                .append(lines[i].text.take(6))
+                .append(" role=").append(p.role)
+                .append(" 盒=").append(System.identityHashCode(f.box))
+                .append(" 首=").append(f.firstLine)
+                .append(" 末=").append(f.lastLine)
+                .append(" 左右=").append(f.left.toInt()).append('/').append(f.right.toInt())
+                .append(" 顶底=").append(lines[i].lineTop.toInt()).append('/')
+                .append(lines[i].lineBottom.toInt())
+                .append(" ext=").append(f.extendTop.toInt()).append('/')
+                .append(f.extendBottom.toInt())
+            if (s != null) {
+                sb.append(" span=").append(s.left.toInt()).append('/').append(s.right.toInt())
+                    .append(' ').append(s.top.toInt()).append('/').append(s.bottom.toInt())
+                    .append(" 首").append(if (s.firstLine) 1 else 0)
+                    .append("末").append(if (s.lastLine) 1 else 0)
+            }
+            sb.append(" 底=").append(
+                f.box.backgroundColor?.let { Integer.toHexString(it) } ?: "null"
+            )
+        }
+        val key = sb.toString()
+        if (key == lastBoxProbe) return
+        lastBoxProbe = key
+        FqProbe.log(key)
+    }
+
+    /**
+     * P4-50 诊断：同一张卡片被切成多块时留一条日志。
+     *
+     * 判据是**几何签名**而不是「组数」：两个相邻的整块盒子如果上下相接（gap < 3px）
+     * 且左右边界相同，那它们在视觉上就是一张卡片的上下两截 —— 正常书里两个独立
+     * 卡片之间永远隔着段距，不会紧贴。命中即说明 `firstLine` 标记落错了行
+     * （[BoxGroup.normalizeEdges] 会尝试降级重复首行，这里记录改写后的真实结果）。
+     */
+    private fun probeSplitCard(plans: List<BoxGroup.Plan>) {
+        var prev: BoxGroup.Span? = null
+        var split = 0
+        var samples = StringBuilder()
+        for (index in plans.indices) {
+            val plan = plans[index]
+            if (plan.role != BoxGroup.Role.WHOLE) continue
+            val span = plan.span ?: continue
+            val p = prev
+            if (p != null &&
+                kotlin.math.abs(span.top - p.bottom) < 3f &&
+                kotlin.math.abs(span.left - p.left) < 1f &&
+                kotlin.math.abs(span.right - p.right) < 1f
+            ) {
+                split++
+                if (split <= 3) {
+                    samples.append(" 行").append(index)
+                        .append('[').append(lines[index].text.take(6)).append(']')
+                        .append(" 首=").append(span.firstLine)
+                        .append(" 顶=").append(span.top.toInt())
+                        .append(" 底=").append(span.bottom.toInt())
+                        .append(" 左=").append(span.left.toInt())
+                        .append(" 右=").append(span.right.toInt())
+                }
+            }
+            prev = span
+        }
+        if (split > 0) {
+            FqProbe.log("盒组拆卡 页行=${lines.size} 切分=$split$samples")
         }
     }
 

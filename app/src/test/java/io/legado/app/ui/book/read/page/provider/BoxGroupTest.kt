@@ -27,12 +27,13 @@ class BoxGroupTest {
         gapAfter: Float = BoxSeam.NO_NEIGHBOR,
         seam: Float = 0.5f,
         firstLine: Boolean = false,
-        lastLine: Boolean = false
+        lastLine: Boolean = false,
+        boxKey: Any? = null
     ) = BoxGroup.LineGeom(
         left = left, right = right, top = top, bottom = bottom,
         extendTop = extendTop, extendBottom = extendBottom,
         gapBefore = gapBefore, gapAfter = gapAfter, seam = seam,
-        firstLine = firstLine, lastLine = lastLine
+        firstLine = firstLine, lastLine = lastLine, boxKey = boxKey
     )
 
     /* ---------------- 基本分组 ---------------- */
@@ -255,5 +256,141 @@ class BoxGroupTest {
     @Test
     fun closingRows_noBoxNoRow() {
         assertTrue(BoxGroup.closingRows(listOf(null, null)) { false }.isEmpty())
+    }
+
+    /* ---------------- P4-49：容器组里的子盒子行 ---------------- */
+
+    @Test
+    fun childBoxRow_doesNotBreakContainerIntoPerLine() {
+        /* 《道诡异仙》制作说明：`div.zzsm` 容器里夹着 `p.fg`（自带 border-top 的分隔线）。
+         * 子盒子行的左右边界与容器不同（差 1em），**不能**因此把整张卡片判成
+         * 「不是矩形」—— 那会让卡片退回逐行绘制，真机表现是一道道横带。 */
+        val container = Any()
+        val child = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, left = 20f, right = 580f, firstLine = true, boxKey = container),
+                geom(top = 130f, left = 45f, right = 555f, boxKey = child),
+                geom(top = 160f, left = 20f, right = 580f, lastLine = true, boxKey = container)
+            )
+        )
+        assertEquals(BoxGroup.Role.WHOLE, plans[0].role)
+        assertEquals(BoxGroup.Role.SELF, plans[1].role)
+        assertEquals(BoxGroup.Role.NONE, plans[2].role)
+    }
+
+    @Test
+    fun childBoxRow_spanStaysOnItsOwnLine() {
+        val container = Any()
+        val child = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, firstLine = true, boxKey = container),
+                geom(top = 130f, left = 45f, right = 555f,
+                    firstLine = true, lastLine = true, boxKey = child),
+                geom(top = 160f, lastLine = true, boxKey = container)
+            )
+        )
+        val self = plans[1].span
+        assertNotNull(self)
+        assertEquals(45f, self!!.left, 0.01f)
+        assertEquals(555f, self.right, 0.01f)
+        assertEquals(130f, self.top, 0.01f)
+        assertEquals(160f, self.bottom, 0.01f)
+        // 子盒子是单行盒，四个角都要画
+        assertTrue(self.firstLine)
+        assertTrue(self.lastLine)
+    }
+
+    @Test
+    fun containerSpanIgnoresChildRowEdges() {
+        /* 容器矩形必须由**同盒子行**决定：子盒子行既不拉左/右边，也不拉下沿 */
+        val container = Any()
+        val child = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, bottom = 130f, left = 20f, right = 580f,
+                    firstLine = true, boxKey = container),
+                geom(top = 130f, bottom = 260f, left = 45f, right = 555f, boxKey = child),
+                geom(top = 260f, bottom = 290f, left = 20f, right = 580f,
+                    lastLine = true, boxKey = container)
+            )
+        )
+        val span = plans[0].span!!
+        assertEquals(20f, span.left, 0.01f)
+        assertEquals(580f, span.right, 0.01f)
+        // 下沿落在容器自己的末行（290），不是子盒子行的 260
+        assertEquals(290f, span.bottom, 0.01f)
+        assertTrue(span.lastLine)
+    }
+
+    @Test
+    fun floatWrappedRows_stillFallBackToPerLine() {
+        /* 同盒子行宽度不一致（float 绕排）仍然必须退回逐行 —— 不能因为「有子盒子行」
+         * 就放过这条检查，否则整块背景会盖住绕排图。 */
+        val container = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, left = 20f, right = 580f, firstLine = true, boxKey = container),
+                geom(top = 130f, left = 200f, right = 580f, boxKey = container),
+                geom(top = 160f, left = 20f, right = 580f, lastLine = true, boxKey = container)
+            )
+        )
+        plans.forEach { assertEquals(BoxGroup.Role.PER_LINE, it.role) }
+    }
+
+    /* ---------------- P4-50：同一个盒子不能有多个首行 ---------------- */
+
+    @Test
+    fun duplicatedFirstLineOnSameBox_mergedIntoOneGroup() {
+        /* 真机症状：卡片变成一条条横带。成因是每一段都被标成「首行 + 末行」
+         * （标记落在错误的行上），于是每段各自画一次整盒。
+         * 同一个盒子对象不可能有两个首行 —— 后续重复的首行必须降级。 */
+        val card = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, firstLine = true, lastLine = true, boxKey = card),
+                geom(top = 130f, firstLine = true, lastLine = true, boxKey = card),
+                geom(top = 160f, firstLine = true, lastLine = true, boxKey = card)
+            )
+        )
+        assertEquals(BoxGroup.Role.WHOLE, plans[0].role)
+        assertEquals(BoxGroup.Role.NONE, plans[1].role)
+        assertEquals(BoxGroup.Role.NONE, plans[2].role)
+        // 整块矩形从第一行顶到最后一行底
+        assertEquals(100f, plans[0].span!!.top, 0.01f)
+        assertEquals(190f, plans[0].span!!.bottom, 0.01f)
+    }
+
+    @Test
+    fun duplicatedLastLineOnSameBox_droppedUntilRealEnd() {
+        val card = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, firstLine = true, boxKey = card),
+                geom(top = 130f, lastLine = true, boxKey = card),
+                geom(top = 160f, lastLine = true, boxKey = card)
+            )
+        )
+        // 中间那个「末行」被降级 ⇒ 组一直延伸到真正最后一行
+        assertEquals(BoxGroup.Role.NONE, plans[1].role)
+        assertEquals(BoxGroup.Role.NONE, plans[2].role)
+        assertEquals(190f, plans[0].span!!.bottom, 0.01f)
+        assertTrue(plans[0].span!!.lastLine)
+    }
+
+    @Test
+    fun twoDistinctCardsWithSameCss_staySeparate() {
+        /* 两张 CSS 相同的独立卡片（不同实例）不能被合并 —— 各自 had 首末行 */
+        val a = Any()
+        val b = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, firstLine = true, lastLine = true, boxKey = a),
+                geom(top = 200f, firstLine = true, lastLine = true, boxKey = b)
+            )
+        )
+        assertEquals(BoxGroup.Role.WHOLE, plans[0].role)
+        assertEquals(BoxGroup.Role.WHOLE, plans[1].role)
     }
 }

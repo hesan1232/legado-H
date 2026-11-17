@@ -258,6 +258,49 @@ data class EpubBox(
             border.leftWidthPx + border.rightWidthPx
 
     /**
+     * 本盒子位于 [container] 盒子**内部**时，把容器的水平外沿折进自己的 margin（P4-49）。
+     *
+     * ## 为什么需要
+     *
+     * `div.zzsm{padding:1em;margin:0 1em;border:1px} > p.fg{margin:1em 0 .5em auto;
+     * border-top:1px}` —— 子段自带一条可见边框，按 P4-9 不会被容器认领（它自己的盒子
+     * 更具体）。但「不被认领」只该影响**绘制归属**，不该影响**几何**：这段照样在容器
+     * 内容区里，分隔线必须缩进到卡片内。
+     *
+     * 老实现两件事一起丢了：排版的 `absStartX` 是版心左边缘，容器偏移只由
+     * `box.margin`（容器自己的 margin）带进来。未认领段的 box 是自己的 ⇒ `boxLeft`
+     * 回到版心左，分隔线**伸出卡片外** 1em；同时 `BoxGroup` 的矩形一致性检查被这
+     * 一行打断（左右差 1em ≫ 0.5px）⇒ 整张卡片退回逐行绘制，真机表现是
+     * 「制作说明卡片变成一条条横带」。
+     *
+     * 垂直方向不在这里处理：容器的上下 margin/padding 已折进段距
+     * （[EpubParagraphBuilder.applyContainerBox] 规则 3）。
+     */
+    fun nestedIn(container: EpubBox): EpubBox {
+        val pxLeft = container.margin.leftPx +
+            container.border.leftWidthPx + container.padding.leftPx
+        val pxRight = container.margin.rightPx +
+            container.border.rightWidthPx + container.padding.rightPx
+        val ratioLeft = container.marginRatio.left + container.paddingRatio.left
+        val ratioRight = container.marginRatio.right + container.paddingRatio.right
+        if (pxLeft == 0f && pxRight == 0f && ratioLeft == 0f && ratioRight == 0f) return this
+        return copy(
+            margin = EpubEdgeValue(
+                leftPx = margin.leftPx + pxLeft,
+                topPx = margin.topPx,
+                rightPx = margin.rightPx + pxRight,
+                bottomPx = margin.bottomPx
+            ),
+            marginRatio = EpubEdgeRatio(
+                left = marginRatio.left + ratioLeft,
+                top = marginRatio.top,
+                right = marginRatio.right + ratioRight,
+                bottom = marginRatio.bottom
+            )
+        )
+    }
+
+    /**
      * 垂直方向吃掉多少高度 —— **只含上下边框**。
      *
      * margin 已折进段距；padding 垂直部分在 builder 里同样折进段距
