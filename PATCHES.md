@@ -3442,6 +3442,16 @@ BoxGroup.closingRows(page.lines.map { it.boxFrame?.box }) { key -> … }
   而不是文本。
 - 🔴 落盘格式没变、**段落条数**变了，同样必须升缓存版本。
 
+### 出包校验（`3.26.111801` / versionCode 10104，P4-51 / P4-52）
+
+- commit：`27606ec`
+- 单测：debug **725 / 0 / 0**、release **725 / 0 / 0**
+  （+5：`BoxGroupTest` 的 `chapterEdges` 4 条、`EpubStructuredContentTest` 空盒子段往返 1 条；
+  `EpubContainerNestedBoxTest` 的分隔线样本改成**真空段落** `<p class="fg"></p>`）
+- 签名 SHA-256 `0e80dd0c…`（与历史包一致）
+- dex 断言：`盒账本` ✓、`#EPUBP27` ✓、`盒尾收口` = 0（旧收口已移除，确认新码进包）
+- 包：`legado_app_3.26.111801_10104.apk`（20.5 MB）
+
 ### 出包校验（`3.26.111800` / versionCode 10102，P4-49 / P4-50）
 
 - commit：`3d8c142`
