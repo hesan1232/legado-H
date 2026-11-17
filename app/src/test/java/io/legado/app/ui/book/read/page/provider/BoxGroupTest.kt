@@ -393,4 +393,55 @@ class BoxGroupTest {
         assertEquals(BoxGroup.Role.WHOLE, plans[0].role)
         assertEquals(BoxGroup.Role.WHOLE, plans[1].role)
     }
+
+    /* ---------------- P4-51：章级账本（不猜、只看实例） ---------------- */
+
+    @Test
+    fun chapterEdges_firstAndLastByInstance() {
+        val card = Any()
+        val edges = BoxGroup.chapterEdges(listOf(null, card, card, card, null))
+        assertEquals(BoxGroup.Edge(false, false), edges[0])
+        assertEquals(BoxGroup.Edge(true, false), edges[1])
+        assertEquals(BoxGroup.Edge(false, false), edges[2])
+        assertEquals(BoxGroup.Edge(false, true), edges[3])
+        assertEquals(BoxGroup.Edge(false, false), edges[4])
+    }
+
+    @Test
+    fun chapterEdges_nestedOwnBoxDoesNotBreakCard() {
+        /* 容器中间夹一条「自带 border-top 的空段」：它的盒子是**另一个实例**，
+         * 不能把卡片的首末行搅乱（卡片仍以自己第一次/最后一次出现的行端点）。 */
+        val card = Any()
+        val rule = Any()
+        val edges = BoxGroup.chapterEdges(listOf(card, card, rule, card, card))
+        assertTrue(edges[0].isFirst)
+        assertTrue(edges[4].isLast)
+        // 分隔线自己单行成盒 ⇒ 同时是首和末
+        assertEquals(BoxGroup.Edge(true, true), edges[2])
+        // 卡片第三行之后还有内容 ⇒ 它不是末行
+        assertTrue(!edges[1].isLast)
+    }
+
+    @Test
+    fun chapterEdges_crossPageBoxOnlyEndsOnce() {
+        /* 跨页时两页的行是**摊平**传进来的：盒子的末行只出现在整章最后一行，
+         * 中间页的最后一行不是末行（否则每页底都会画一条横线）。 */
+        val card = Any()
+        val page1 = listOf<Any?>(card, card)
+        val page2 = listOf<Any?>(card, card)
+        val edges = BoxGroup.chapterEdges(page1 + page2)
+        assertTrue(edges[0].isFirst)
+        assertTrue(!edges[1].isLast)
+        assertTrue(!edges[2].isFirst)
+        assertTrue(edges[3].isLast)
+    }
+
+    @Test
+    fun chapterEdges_twoCardsWithSameCss_stayIndependent() {
+        val a = Any()
+        val b = Any()
+        val edges = BoxGroup.chapterEdges(listOf(a, a, b, b))
+        assertTrue(edges[1].isLast)
+        assertTrue(edges[2].isFirst)
+    }
 }

@@ -177,6 +177,62 @@ object BoxGroup {
     }
 
     /**
+     * 盒子在章内的端点标记。
+     *
+     * @param isFirst 这一行是它所属盒子在**整章**的第一行
+     * @param isLast 这一行是它所属盒子在整章的**最后一行**
+     */
+    data class Edge(val isFirst: Boolean, val isLast: Boolean)
+
+    /**
+     * 章级账本（P4-51）：按**盒子实例**算它在整章的首行/末行。
+     *
+     * ## 为什么还要这一步
+     *
+     * 画不画下边框/下圆角，只看行上的 `lastLine`。这个标记此前有四条来源
+     * （断行下标 `lineIndex == specs.lastIndex`、`stampContainerEdges` 按段补标、
+     * [closingRows] 按页收口、`containerLast` 直接透传），四条**都在猜**
+     * 「哪一行是这个盒子的最后一行」，《道诡异仙》制作说明页连查五轮，
+     * 每一轮都能找到一个让某条来源失效的边界情况：
+     *
+     * - 断行下标：段落里只要有一行没落地（段尾空白 spec、块原子性提前 return、
+     *   逐段兜底吞异常），末行就永远等不到；
+     * - `stampContainerEdges`：认的是「本段实际产出的最后一行」，可它相信
+     *   `para.containerLast` 这块解析层的标记；标记本身错了就一起错；
+     * - [closingRows]：只按**页内连续段**收口，还要求「下一页有没有同一个盒子」
+     *   能给答案；
+     * - `containerLast`：解析层认领时用的是「区间端点」，空段被丢弃、首末段自带
+     *   可见盒子都会让端点偏移。
+     *
+     * 这一条换掉全部前提：把整章所有行按顺序摊平，**同一个盒子实例第一次出现的行
+     * 就是首行、最后一次出现的就是末行** —— 这是可观测事实，不依赖任何标记，
+     * 也不需要「下一页」这种额外输入。
+     *
+     * 跨页天然正确：盒子跨两页时，第二页那些行既不是首行也不是末行，
+     * 中间不会多出横线。容器中间夹着「自带小盒子」的段（`p.fg` 的 `border-top`）
+     * 也不影响 —— 它的盒子是另一个实例，不会更新容器的「最后一次出现」。
+     *
+     * @param boxKeys 与行一一对应（**跨页摊平成一个列表**）；`null` = 这一行不参与
+     *   （没有盒子，或盒子不可见）。按身份比较，理由同 [closingRows]。
+     */
+    fun chapterEdges(boxKeys: List<Any?>): List<Edge> {
+        val firstSeen = java.util.IdentityHashMap<Any, Int>()
+        val lastSeen = java.util.IdentityHashMap<Any, Int>()
+        for (i in boxKeys.indices) {
+            val key = boxKeys[i] ?: continue
+            firstSeen.putIfAbsent(key, i)
+            lastSeen[key] = i
+        }
+        return boxKeys.mapIndexed { i, key ->
+            if (key == null) {
+                Edge(false, false)
+            } else {
+                Edge(firstSeen[key] == i, lastSeen[key] == i)
+            }
+        }
+    }
+
+    /**
      * 对本页所有行做分组。
      *
      * @param geoms 与页内行列表等长，`null` = 这一行没有盒子

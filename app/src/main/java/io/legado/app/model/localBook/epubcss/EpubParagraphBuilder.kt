@@ -537,9 +537,13 @@ class EpubParagraphBuilder(
         /* P4-7：本块（若是块级）覆盖的段落区间与它的可见盒子。非块级时保持 -1/null。 */
         var containerStart = -1
         var containerBox: EpubBox? = null
+        /* P4-52：本块开始时的段落数。块结束时若一个段落都没产出、而块自己带着
+         * 可见盒子，就说明这是一条「只有边框、没有文字」的元素（见 [emitEmptyBoxParagraph]）。 */
+        var blockStart = -1
         if (isBlock) {
             // 父块里已经累积的文本先落地（它属于父块的样式）
             flush()
+            blockStart = result.size
             /* P4-7：容器的可见盒子（背景色/背景图/边框/圆角）先记下位置，
              * 等子树走完再回填到它覆盖的段落上（见 [applyContainerBox]）。
              *
@@ -591,10 +595,65 @@ class EpubParagraphBuilder(
         if (isBlock) {
             flush()
             stack.removeLast()
+            /* P4-52：空块但自带可见盒子 ⇒ 它是一条分隔线（`<p class="fg"></p>`）。
+             * 必须在 [applyContainerBox] **之前**产出：那一步会把容器的
+             * margin/border/padding 折进子盒子的水平 margin（`p.fg` 的线要落在
+             * 卡片内容区里，不能顶到版心边）。 */
+            if (containerBox != null && result.size == blockStart) {
+                emitEmptyBoxParagraph(element, style, containerBox!!)
+            }
             if (containerBox != null) {
                 applyContainerBox(containerStart, result.size, containerBox!!)
             }
         }
+    }
+
+    /**
+     * P4-52：空元素但**自带可见盒子**的段落（`<p class="fg"></p>`）。
+     *
+     * ## 为什么要为「空」产段
+     *
+     * 多看制书的版权页/制作说明页用空段落画分隔线：
+     *
+     * ```html
+     * <p class="fg"></p>   <!-- .fg{border-top:1px solid #000; margin:1em 0 .5em auto} -->
+     * ```
+     *
+     * 这类元素的**全部视觉内容就是它自己的边框** —— 没有文字。而 [flush] 遇到
+     * 空文本一律丢弃（那是必须的：源码缩进 `</div>\n<p>` 之间会冒出无数空白段），
+     * 于是这条分隔线从来没被画出来过（用户真机反馈「版权声明上下两条线一直不显示」）。
+     *
+     * ## 判据
+     *
+     * 只认「块内**一个段落都没产出**」+ 「本块自己有可见盒子」：
+     * - 有子块时由子块自己产段，父块不掺和（否则 `div.zzsm` 这种卡片会在每段前
+     *   多出几条空行）；
+     * - 盒子不可见（只有 margin/padding）时也不产 —— 那就是普通的空段落。
+     *
+     * ## 间距口径
+     *
+     * 这里的 `spaceBefore/AfterEm` **不看** [layoutSource] 的「使用书籍段落间距」：
+     * 它不是段落间距，是盒子几何 —— 是这条线唯一的高度来源。若被清成 0，
+     * 线上下的留白（`margin:1em 0 .5em`）就整块消失，几个元素的线会挤在一起。
+     */
+    private fun emitEmptyBoxParagraph(
+        element: Element,
+        style: EpubComputedStyle,
+        box: EpubBox
+    ) {
+        val fontPx = style.fontSizePx ?: baseTextSizePx
+        if (fontPx <= 0f) return
+        result += EpubParagraph(
+            type = typeOf(element.normalName()),
+            text = "",
+            align = alignOf(style),
+            spaceBeforeEm = ((style.margin.topPx + style.padding.topPx) / fontPx)
+                .coerceIn(0f, maxSpaceEm),
+            spaceAfterEm = ((style.margin.bottomPx + style.padding.bottomPx) / fontPx)
+                .coerceIn(0f, maxSpaceEm),
+            box = box,
+            className = element.className().ifBlank { null }
+        )
     }
 
     /**

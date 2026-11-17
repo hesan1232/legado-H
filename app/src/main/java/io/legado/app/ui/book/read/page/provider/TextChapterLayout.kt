@@ -2385,6 +2385,13 @@ class TextChapterLayout(
                 }
 
                 else -> {
+                    /* P4-52：空盒子段 —— `<p class="fg"></p>` 这种「只有边框、没有字」
+                     * 的分隔线。它不占字符，所以**不 append `\n`**（解析层也没给它
+                     * 记字符，守恒口径一致：进度/选中偏移不变）。 */
+                    if (para.text.isEmpty() && para.box?.isVisible == true) {
+                        setTypeStructuredEmptyBox(para)
+                        pendingTextPage.lines.lastOrNull()?.isParagraphEnd = true
+                    } else {
                     /* `fullText` 而不是 `text`：首字下沉的字符被摘到 floats 里，
                      * 用 text 会让本书字数统计少一个字/段（P4-3）。 */
                     wordCount += para.fullText.replace(noWordCountRegex, "").length
@@ -2396,6 +2403,7 @@ class TextChapterLayout(
                     }
                     pendingTextPage.lines.lastOrNull()?.isParagraphEnd = true
                     stringBuilder.append("\n")
+                    }
                 }
                 }
             } catch (e: CancellationException) {
@@ -2470,31 +2478,10 @@ class TextChapterLayout(
             addAll(textPages)
             add(pendingTextPage)
         }
-        var closedCount = 0
-        allPages.forEachIndexed { pageIndex, page ->
-            if (page.lines.isEmpty()) return@forEachIndexed
-            val nextLines = allPages.getOrNull(pageIndex + 1)?.lines
-            val closing = BoxGroup.closingRows(page.lines.map { it.boxFrame?.box }) { key ->
-                nextLines?.any { it.boxFrame?.box === key } == true
-            }
-            for (rowIndex in closing) {
-                val line = page.lines[rowIndex]
-                val frame = line.boxFrame ?: continue
-                if (!frame.box.isVisible) continue
-                /* 容器内边距那截留白也要补 —— 与 `spaceAfterEm` 的口径同源 */
-                val boxExt = (frame.box.margin.bottomPx + frame.box.padding.bottomPx)
-                    .coerceAtLeast(0f)
-                if (frame.lastLine && frame.extendBottom >= boxExt) continue
-                val ext = maxOf(frame.extendBottom, boxExt)
-                line.boxFrame = frame.copy(lastLine = true, extendBottom = ext)
-                closedCount++
-                FqProbe.log(
-                    "盒尾收口 页=${pageIndex + 1} 行=${line.text.take(10)}" +
-                        " 末=${frame.lastLine} ext=${frame.extendBottom.toInt()}→${ext.toInt()}"
-                )
-            }
-        }
-        if (closedCount > 0) FqProbe.log("盒尾收口 共补 $closedCount 行")
+        /* P4-51：章级账本，把「盒子实例在整章的第一行/最后一行」一次性钉死。
+         * 取代此前的「按页 + 看下一页」收口 —— 那条判据依赖页序与连续段，
+         * 真机上仍有漏网（《道诡异仙》制作说明页连着五轮「底部直角硬切」）。 */
+        finalizeBoxEdges(allPages)
         FqProbe.log(
             "结构化对账 段=${paragraphs.size} 失败=$paragraphFailures" +
                 " 页=${textPages.size + 1} 字=$wordCount" +
@@ -3008,6 +2995,88 @@ class TextChapterLayout(
      * 补标是**幂等**的：标记已经对了就什么都不做，只在「标记丢了」或
      * 「延伸量还是 0 而本段有段后距」时改写，重复调用不会把值越叠越大。
      */
+    /**
+     * P4-51：章级盒子账本 —— 按「盒子实例在整章的第一行/最后一行」重钉端点标记。
+     *
+     * ## 为什么取代了原来的「按页收口」
+     *
+     * 老实现（P4-47）对每一页取「盒子在本页连续出现的最后一行」，再看下一页有没有
+     * 同一个盒子。它依赖两个前提：页序可得、页内连续。真机上仍然漏：
+     * 《道诡异仙》制作说明页连着五轮都是「文字排完了，卡片在最后一个字下面直角硬切」
+     * —— 没有下边框、没有下圆角、也没有容器 `padding:1em` 那截留白；
+     * 而同一页的**上边框和上圆角是对的**，说明盒子实例、分组、矩形、绘制都没问题，
+     * 只是「哪一行是最后一行」这一件事一直被算错。
+     *
+     * 这里换掉全部前提：把整章所有行按顺序摊平，同一个盒子实例**第一次**出现的行
+     * 就是首行、**最后一次**出现的就是末行。这是可观测事实，不需要任何上游标记
+     * （断行下标、`containerLast`、上一轮的 `lastLine`）为真 —— 那些标记错得再多，
+     * 也不影响「它在章内最后出现在哪一行」。
+     *
+     * ## 为什么连延伸量也一起重钉
+     *
+     * 端点要画下边框与下圆角，**还要有画在那里的背景**。容器 `padding-bottom`
+     * 那截留白原本靠解析层折进末段 `spaceAfterEm`（[EpubParagraphBuilder] 规则 3），
+     * 再由 [boxExtendPx] 折成 `extendBottom`。这条链任何一环失手（末段不是
+     * `containerLast`、用户关掉书籍段落间距、`maxSpaceEm` 夹持），卡片底部就少了
+     * 一截，而且**没有下边框** —— 两个症状同时出现，正是真机截图的样子。
+     *
+     * 所以这里直接用盒子自己的 `margin + padding` 兜底（`maxOf`，不叠加）：
+     * 上游给够了就不动，给少了按 CSS 补齐。
+     *
+     * 🔴 只对**可见盒子**生效：绝大多数段落的 `box` 只有 margin/padding
+     * （`isVisible=false`），它们共用「空盒子」实例，掺进账本会把首末算到不相干的行上。
+     */
+    private fun finalizeBoxEdges(allPages: List<TextPage>) {
+        val total = allPages.sumOf { it.lines.size }
+        if (total == 0) return
+        val keys = ArrayList<Any?>(total)
+        allPages.forEach { page ->
+            page.lines.forEach { line ->
+                keys.add(line.boxFrame?.box?.takeIf { it.isVisible })
+            }
+        }
+        val edges = BoxGroup.chapterEdges(keys)
+        var changed = 0
+        var cursor = 0
+        allPages.forEachIndexed { pageIndex, page ->
+            page.lines.forEachIndexed { _, line ->
+                val edge = edges[cursor++]
+                val frame = line.boxFrame ?: return@forEachIndexed
+                val box = frame.box
+                if (!box.isVisible) return@forEachIndexed
+                val wantTop = if (edge.isFirst) {
+                    (box.margin.topPx + box.padding.topPx).coerceAtLeast(0f)
+                } else 0f
+                val wantBottom = if (edge.isLast) {
+                    (box.margin.bottomPx + box.padding.bottomPx).coerceAtLeast(0f)
+                } else 0f
+                val newTop = maxOf(frame.extendTop, wantTop)
+                val newBottom = maxOf(frame.extendBottom, wantBottom)
+                if (frame.firstLine == edge.isFirst && frame.lastLine == edge.isLast &&
+                    newTop == frame.extendTop && newBottom == frame.extendBottom
+                ) return@forEachIndexed
+                line.boxFrame = frame.copy(
+                    firstLine = edge.isFirst,
+                    lastLine = edge.isLast,
+                    extendTop = newTop,
+                    extendBottom = newBottom
+                )
+                changed++
+                if (edge.isFirst || edge.isLast) {
+                    FqProbe.log(
+                        "盒账本 页=${pageIndex + 1} 行=${line.text.take(10)}" +
+                            " 首=${edge.isFirst} 末=${edge.isLast}" +
+                            " ext=${newTop.toInt()}/${newBottom.toInt()}" +
+                            " 底色=${box.backgroundColor?.let { Integer.toHexString(it) } ?: "null"}"
+                    )
+                }
+            }
+        }
+        if (changed > 0) {
+            FqProbe.log("盒账本 重钉 $changed 行 / 盒子=${keys.filterNotNull().size}")
+        }
+    }
+
     private fun stampContainerEdges(
         para: EpubParagraph,
         extendTopPx: Float,
@@ -3088,6 +3157,48 @@ class TextChapterLayout(
      * 是按「行文本在章节里的偏移」累加的，行里一个字符都没有会让后续所有行的位置少 1，
      * 表现是进度条与跳转略微偏移、选中复制取不到这一行。
      */
+    /**
+     * P4-52：空盒子段（`<p class="fg"></p>`）—— 没有文字，全部内容就是它自己的边框。
+     *
+     * ## 为什么不复用 [setTypeStructuredRule]
+     *
+     * `<hr>` 那条路径假设「一行文字高 + 一条横线」：`hr` 的高度本来就是一行，
+     * 线画在行里。而空段落的高度在 CSS 里是 **0 + border**（`p.fg` 就是 1px），
+     * 上下留白全在 `margin` 里（已折进 `spaceBefore/AfterEm`）。
+     * 按一整行排会在线上方白多出 1em，几条线叠起来就明显了。
+     *
+     * 所以这里把行高设成元素真实高度（border 之和，至少 1px），文字为空、
+     * 不加列 —— 绘制时只剩 `drawParagraphBox` 画那一条线。
+     */
+    private suspend fun setTypeStructuredEmptyBox(para: EpubParagraph) {
+        val box = para.box ?: return
+        val textHeight = contentPaintTextHeight
+        if (para.spaceBeforeEm > 0f) {
+            durY += textHeight * para.spaceBeforeEm
+        }
+        /* 元素高度 = 上下边框。padding 不在这里加：它已经折进 `spaceBefore/AfterEm`
+         * （与 [setTypeStyledText] 的段距口径同源），再加一次就是双倍留白。 */
+        val own = (box.border.topWidthPx + box.border.bottomWidthPx).coerceAtLeast(1f)
+        prepareNextPageIfNeed(durY + own)
+        val textLine = TextLine()
+        textLine.boxFrame = EpubBoxFrame(
+            box = box,
+            left = absStartX + box.margin.leftPx,
+            right = absStartX + visibleWidth - box.margin.rightPx,
+            firstLine = true,
+            lastLine = true,
+            extendTop = 0f,
+            extendBottom = 0f
+        )
+        calcTextLinePosition(textPages, textLine, stringBuilder.length)
+        textLine.upTopBottom(durY, own, contentPaintFontMetrics)
+        pendingTextPage.addLine(textLine)
+        durY += own
+        if (para.spaceAfterEm > 0f) {
+            durY += textHeight * para.spaceAfterEm
+        }
+    }
+
     private suspend fun setTypeStructuredRule(para: EpubParagraph) {
         val textHeight = contentPaintTextHeight
         if (para.spaceBeforeEm > 0f) {

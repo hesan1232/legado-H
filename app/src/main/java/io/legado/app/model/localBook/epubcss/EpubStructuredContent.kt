@@ -165,10 +165,14 @@ class StructuredChapter(
  *   ⇒ `#EPUBP25` → `#EPUBP26`。
  *   不升版 = 老缓存里这些段的 `B|` 行左右边界还是「版心左/右」，分隔线伸出卡片，
  *   且与容器行差 1em ⇒ 整张卡片退回逐行绘制（真机：制作说明变成一条条横带）。
+ * P4-52 空元素但自带可见盒子的段落（`<p class="fg"></p>` 的 `border-top` 分隔线）
+ *   开始产出段落 ⇒ `#EPUBP26` → `#EPUBP27`。
+ *   不升版 = 老缓存里根本没有这些段，分隔线永远不出现（用户报「版权声明上下两条线
+ *   一直没显示」）。段落集合变了，不是字段语义变了 —— 但同样必须重算。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP26"
+    const val HEADER = "#EPUBP27"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"

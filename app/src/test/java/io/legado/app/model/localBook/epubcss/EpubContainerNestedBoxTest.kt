@@ -61,7 +61,7 @@ class EpubContainerNestedBoxTest {
             <p class="zzsm1"><b>道诡异仙</b></p>
             <p class="zzsm2">狐尾的笔·著</p>
             <p class="zzsm2">制作排版：如若北音</p>
-            <p class="fg">—</p>
+            <p class="fg"></p>
             <p class="zzsm3">版权声明：本书仅作个人排版参考学习之用。</p>
             <p class="zzsm4">注：为获得最佳阅读效果。</p>
         </div>
@@ -92,9 +92,13 @@ class EpubContainerNestedBoxTest {
         assertTrue(paras.last { it.text.contains("注：") }.containerLast)
     }
 
+    /** P4-52：空段落（只有 `border-top`）也必须产段，否则分隔线永远不出现 */
+    private fun separator(): EpubParagraph =
+        build().first { it.text.isEmpty() && it.box?.isVisible == true }
+
     @Test
     fun separatorLine_keepsItsOwnBox() {
-        val fg = build().first { it.text.contains("—") }
+        val fg = separator()
         // 自带可见盒子 ⇒ 不被容器认领（P4-9 的让位规则）
         assertNull("分隔线段不应被容器认领", fg.containerBox)
         assertNotNull(fg.box)
@@ -106,7 +110,7 @@ class EpubContainerNestedBoxTest {
         /* 分隔线的左右必须**对称**地缩进到容器内容区（`p` 的左右 margin 都是 0.5%，
          * 而 `div.zzsm` 是 1em：折进容器外沿后两侧都不该再顶到版心边）。
          * 具体像素由 CSS 解析决定（px 有 base/16 缩放），这里只钉「两侧相等且明显内缩」。*/
-        val fg = build().first { it.text.contains("—") }
+        val fg = separator()
         val margin = fg.box!!.margin
         assertEquals(margin.leftPx, margin.rightPx, 0.01f)
         val container = build().first { it.text.contains("制作说明") }.containerBox!!

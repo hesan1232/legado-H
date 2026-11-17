@@ -52,9 +52,40 @@ class EpubStructuredContentTest {
         )
     )
 
+    /**
+     * P4-52：分隔线段（`<p class="fg"></p>`）的 `text` 为空，全部内容都在盒子上。
+     * 落盘必须保住这条段 —— 否则「第一次打开有线、第二次打开线没了」
+     * （内存里有段落，缓存还原后段落消失）。
+     */
     @Test
-    fun roundTrip_keepsEveryField() {
-        val raw = EpubStructuredContent.encode(sample(), 20f)
+    fun emptyTextBox_roundTripKeepsBox() {
+        val rule = EpubParagraph(
+            type = EpubParaType.BODY,
+            text = "",
+            align = EpubParaAlign.START,
+            spaceBeforeEm = 1f,
+            spaceAfterEm = 0.5f,
+            box = EpubBox(
+                border = EpubBorderValue(
+                    widthPx = 1f,
+                    top = EpubBorderSide(widthPx = 1f, color = 0xFF000000.toInt())
+                )
+            )
+        )
+        val back = EpubStructuredContent.decode(
+            EpubStructuredContent.encode(listOf(rule), 20f)
+        )
+        assertEquals(1, back.size)
+        assertEquals("", back[0].text)
+        assertEquals(1f, back[0].spaceBeforeEm, 0.001f)
+        assertEquals(0.5f, back[0].spaceAfterEm, 0.001f)
+        val box = back[0].box
+        assertTrue("空盒子段必须保住自己的盒子", box != null && box.isVisible)
+        assertEquals(1f, box!!.border.topWidthPx, 0.001f)
+    }
+
+    @Test
+    fun roundTrip_keepsEveryField() {        val raw = EpubStructuredContent.encode(sample(), 20f)
         val back = EpubStructuredContent.decode(raw)
         assertEquals(3, back.size)
 
@@ -273,8 +304,12 @@ class EpubStructuredContentTest {
          *
          * P4-49 容器内「自带可见盒子」的段落把容器外沿折进自己的 margin
          * （`B|` 里的左右 margin 变了）⇒ `#EPUBP25` → `#EPUBP26`。
-         * 不升版 = 老缓存里分隔线伸出卡片、宽度与容器行不一致。 */
-        assertEquals("#EPUBP26", EpubStructuredContent.HEADER)
+         * 不升版 = 老缓存里分隔线伸出卡片、宽度与容器行不一致。
+         *
+         * P4-52 空元素但自带可见盒子的段落（`<p class="fg"></p>`）开始产段
+         * ⇒ `#EPUBP26` → `#EPUBP27`。段落**集合**变了：不升版 = 老缓存里
+         * 根本没有这些段，分隔线永远不出现。 */
+        assertEquals("#EPUBP27", EpubStructuredContent.HEADER)
     }
 
     @Test
