@@ -3369,6 +3369,24 @@ BoxGroup.closingRows(page.lines.map { it.boxFrame?.box }) { key -> … }
   背景外扩），不是同一个说明**边界**不同（不能合并的收口/分组）。
 - 🔴 一个盒子有两个首行是**自相矛盾**，可以直接降级；这比「猜哪一处标记对」稳。
 
+### 出包校验（`3.26.111800` / versionCode 10102，P4-49 / P4-50）
+
+- commit：`3d8c142`
+- 单测：debug **720 / 0 / 0**、release **720 / 0 / 0**
+  （+18：`BoxGroupTest` 5 条、`EpubContainerNestedBoxTest` 7 条、
+  `EpubContainerIdentityTest` 4 条、`EpubStructuredContentTest` 版本断言 1 条）
+- 包：`legado_app_3.26.111800_10102.apk`（19.5 MiB，release/R8），
+  `versionCode 10102`（> 已装 10100，可覆盖）
+- 签名：`CN=legado local build`，SHA-256 `0e80dd0c…`，与历史包一致
+- dex 断言：`盒组拆卡` / `盒页` / `#EPUBP26` 各 1
+- 真机验证口径：
+  1. 道诡异仙「制作说明」—— 卡片应是**一整块**（上下一体、四角圆角、段间不露底图），
+     不再是每段一条横带；
+  2. 缓存版本升到 `#EPUBP26`，第一次打开会重算这一章（**不需要**清缓存）；
+  3. 若仍不对，AppLog 搜 `盒页`：正常应是 `角色={WHOLE=1, NONE=N}`；
+     `WHOLE` 有多个且伴随 `盒组拆卡` ⇒ 分组仍被切碎，日志里每行的
+     `盒=`（身份）、`首=/末=`、`左右=` 就是判据；一条都没有说明这一页的行没挂盒子。
+
 ### 出包校验（`3.26.111501` / versionCode 10100，P4-48）
 
 - commit：`1bbded5`（+ 本条 PATCHES 与全角/输入框补丁的后续 commit）
