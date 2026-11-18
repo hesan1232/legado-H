@@ -394,6 +394,106 @@ class BoxGroupTest {
         assertEquals(BoxGroup.Role.WHOLE, plans[1].role)
     }
 
+    /* ---------------- P4-53：容器里夹着自带首行的分隔线 ---------------- */
+
+    @Test
+    fun separatorWithOwnFirstLine_doesNotSplitContainer() {
+        /* 真机症状（第六轮）：卡片被切成「上半张 / 版权声明 / 注」几段横带。
+         * 成因是 `p.fg`（分隔线，自带 border-top）**自己是单行盒 ⇒ firstLine=true**，
+         * 老规则「遇到 firstLine 就结束上一组」于是在它前面把卡片切开。
+         * 判据必须看「owner 在这段之后还有没有行」，而不是看对方自报了什么。 */
+        val card = Any()
+        val rule = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, firstLine = true, boxKey = card),
+                geom(top = 130f, boxKey = card),
+                geom(top = 160f, firstLine = true, lastLine = true, boxKey = rule),
+                geom(top = 170f, boxKey = card),
+                geom(top = 200f, lastLine = true, boxKey = card)
+            )
+        )
+        assertEquals(BoxGroup.Role.WHOLE, plans[0].role)
+        assertEquals(BoxGroup.Role.NONE, plans[1].role)
+        assertEquals(BoxGroup.Role.SELF, plans[2].role)
+        assertEquals(BoxGroup.Role.NONE, plans[3].role)
+        assertEquals(BoxGroup.Role.NONE, plans[4].role)
+        /* 关键：卡片是一整块，从首行顶到末行底，中间的缝也被盖住 */
+        val span = plans[0].span!!
+        assertEquals(100f, span.top, 0.01f)
+        assertEquals(230f, span.bottom, 0.01f)
+        assertTrue(span.firstLine)
+        assertTrue(span.lastLine)
+    }
+
+    @Test
+    fun separatorWithOwnFirstLine_keepsItsOwnGeometry() {
+        val card = Any()
+        val rule = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, firstLine = true, boxKey = card),
+                geom(top = 130f, left = 45f, right = 555f,
+                    firstLine = true, lastLine = true, boxKey = rule),
+                geom(top = 160f, lastLine = true, boxKey = card)
+            )
+        )
+        val self = plans[1].span!!
+        assertEquals(45f, self.left, 0.01f)
+        assertEquals(555f, self.right, 0.01f)
+        assertEquals(130f, self.top, 0.01f)
+        assertEquals(160f, self.bottom, 0.01f)
+    }
+
+    @Test
+    fun multiRowForeignBoxInsideContainer_isGroupedByItself() {
+        /* 容器里夹着一个**多行**的外来盒子（嵌套 div）：容器仍是一整块，
+         * 外来盒子自己在内部按自己的行分组（递归），不是逐行乱画。 */
+        val card = Any()
+        val inner = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, firstLine = true, boxKey = card),
+                geom(top = 130f, left = 45f, right = 555f, firstLine = true, boxKey = inner),
+                geom(top = 160f, left = 45f, right = 555f, boxKey = inner),
+                geom(top = 190f, left = 45f, right = 555f, lastLine = true, boxKey = inner),
+                geom(top = 220f, lastLine = true, boxKey = card)
+            )
+        )
+        assertEquals(BoxGroup.Role.WHOLE, plans[0].role)
+        assertEquals(BoxGroup.Role.WHOLE, plans[1].role)
+        assertEquals(BoxGroup.Role.NONE, plans[2].role)
+        assertEquals(BoxGroup.Role.NONE, plans[3].role)
+        assertEquals(BoxGroup.Role.NONE, plans[4].role)
+        assertEquals(250f, plans[0].span!!.bottom, 0.01f)
+        // 外层照样画满上下边；内层是完整的盒子
+        assertTrue(plans[0].span!!.firstLine)
+        assertTrue(plans[0].span!!.lastLine)
+        assertTrue(plans[1].span!!.firstLine)
+        assertTrue(plans[1].span!!.lastLine)
+        assertEquals(220f, plans[1].span!!.bottom, 0.01f)
+    }
+
+    @Test
+    fun foreignBoxEscapingContainer_endsTheGroup() {
+        /* 外来盒子的行一直延续到容器之后 ⇒ 它不是嵌在里面的，本组必须收手
+         *（否则会把下一块当成自己的背景画进去） */
+        val card = Any()
+        val next = Any()
+        val plans = BoxGroup.plan(
+            listOf(
+                geom(top = 100f, firstLine = true, lastLine = true, boxKey = card),
+                geom(top = 130f, firstLine = true, boxKey = next),
+                geom(top = 160f, lastLine = true, boxKey = next)
+            )
+        )
+        assertEquals(BoxGroup.Role.WHOLE, plans[0].role)
+        assertEquals(BoxGroup.Role.WHOLE, plans[1].role)
+        assertEquals(BoxGroup.Role.NONE, plans[2].role)
+        assertEquals(130f, plans[0].span!!.bottom, 0.01f)
+        assertEquals(190f, plans[1].span!!.bottom, 0.01f)
+    }
+
     /* ---------------- P4-51：章级账本（不猜、只看实例） ---------------- */
 
     @Test

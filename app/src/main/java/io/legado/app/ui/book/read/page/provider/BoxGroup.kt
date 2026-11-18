@@ -238,45 +238,85 @@ object BoxGroup {
      * @param geoms 与页内行列表等长，`null` = 这一行没有盒子
      * @return 与输入等长的决策列表
      */
-    fun plan(geoms: List<LineGeom?>): List<Plan> {
-        val fixed = normalizeEdges(geoms)
-        val out = MutableList(fixed.size) { Plan(Role.NONE, null) }
+    fun plan(geoms: List<LineGeom?>): List<Plan> = planRange(normalizeEdges(geoms))
+
+    /**
+     * 分组本体（P4-53：递归，允许「容器内部夹着别的盒子」）。
+     *
+     * ## 判据从「首行/末行」换成「盒子身份 + 包含关系」
+     *
+     * 老实现靠 `firstLine` 开组、`lastLine` 闭组，并把**任何**一个 `firstLine`
+     * 都当成「上一组到此结束」。这在 `div.zzsm` 这种容器里会致命：
+     *
+     * ```html
+     * <div class="zzsm">          <!-- 卡片 -->
+     *   <p class="fg"></p>        <!-- 分隔线：自带 border-top，firstLine=true -->
+     *   <p class="zzsm3">版权声明…</p>
+     * ```
+     *
+     * 分隔线那一行是**另一个**盒子实例，而且它自己是单行盒 ⇒ `firstLine=true`。
+     * 于是老规则在它前面就把卡片切开：卡片被切成「上半张 / 版权声明 / 注」几段，
+     * 每段各画一块背景、都不带上下边框和圆角，段与段之间露出底图 ——
+     * 真机表现就是「卡片变成一条条横带」。
+     *
+     * 新判据：一组 = 同一个盒子实例在本页的**全部行**（从第一次出现到最后一次出现），
+     * 中间夹着的**别的**盒子只要「完全落在 owner 还在延续的区间里」就吞进来，
+     * 单独画它自己（[Role.SELF] 或递归）；只有**逃出** owner 区间的外来行才真的
+     * 结束本组（那才是「下一个块开始了」）。
+     *
+     * 「是否逃出去」用可观测事实判断：owner 在那段外来行**之后**还有没有行。
+     */
+    private fun planRange(rows: List<LineGeom?>): List<Plan> {
+        val n = rows.size
+        val out = MutableList(n) { Plan(Role.NONE, null) }
         var i = 0
-        while (i < fixed.size) {
-            val owner = fixed[i]
+        while (i < n) {
+            val owner = rows[i]
             if (owner == null) {
                 i++
                 continue
             }
-            /* 组 = [i, last]。
-             * - 遇到下一个 `firstLine`（且不是自己）⇒ 上一个盒子结束；
-             * - 遇到 `lastLine` ⇒ 本组闭合。 */
-            var last = i
-            var j = i
-            while (j < fixed.size) {
-                val cur = fixed[j]
-                if (cur == null) break
-                if (j > i && cur.firstLine) break
-                last = j
-                if (cur.lastLine) break
-                j++
-            }
-            val tail = fixed[last] ?: owner
+            val ownerKey = owner.boxKey
 
-            /* 组内混进来的子盒子行（`p.fg` 这种自带一条边框的空段）：
-             * 它们**不参与**容器矩形的左右一致性检查，也不并把容器矩形拉偏；
-             * 容器背景由 owner 整块画、越过它们，它们自己那一个盒子单独画。 */
-            val sameBox = BooleanArray(last - i + 1) { sameBoxKey(owner, fixed[i + it]) }
-
-            /* 矩形性检查：任一**同盒子**行的左右边界与 owner 差太多 ⇒ 这个盒子不是矩形 */
-            var uniform = true
-            for (k in i..last) {
-                if (!sameBox[k - i]) continue
-                val gk = fixed[k]
-                if (gk == null) {
-                    uniform = false
-                    break
+            /* ① 找出 owner 在本页的行区间 [i, end]，顺带记下夹在中间的「外来盒子区间」 */
+            var end = i
+            var closed = owner.lastLine
+            val nested = ArrayList<IntArray>(2)
+            var j = i + 1
+            while (!closed && j < n) {
+                val cur = rows[j]
+                if (cur != null && sameKey(ownerKey, cur.boxKey)) {
+                    /* 同一个盒子却又自报首行 ⇒ 无身份信息（`boxKey=null`）时的退化路径：
+                     * 只能按标记开组，否则两张相邻卡片会被并成一块。 */
+                    if (j > i && cur.firstLine) break
+                    end = j
+                    if (cur.lastLine) {
+                        closed = true
+                        break
+                    }
+                    j++
+                    continue
                 }
+                /* 不是 owner 的行：把它连同「同一外来盒子」的连续行看成一个整体 */
+                val foreignKey = cur?.boxKey
+                var k = j
+                if (foreignKey != null) {
+                    while (k + 1 < n && rows[k + 1]?.boxKey === foreignKey) k++
+                }
+                /* owner 之后还有行 ⇒ 这段外来盒子是**嵌在卡片内部**的，吞进来；
+                 * 没有 ⇒ 它逃出了卡片区间，本组到此为止。 */
+                if (!resumesAfter(rows, k, ownerKey)) break
+                if (foreignKey != null) nested.add(intArrayOf(j, k))
+                j = k + 1
+            }
+
+            val tail = rows[end] ?: owner
+
+            /* ② 矩形性检查：只看**同盒子**的行（外来行有自己的矩形） */
+            var uniform = true
+            for (k in i..end) {
+                val gk = rows[k] ?: continue
+                if (!sameKey(ownerKey, gk.boxKey)) continue
                 if (abs(gk.left - owner.left) > EDGE_TOLERANCE ||
                     abs(gk.right - owner.right) > EDGE_TOLERANCE
                 ) {
@@ -285,42 +325,56 @@ object BoxGroup {
                 }
             }
 
-            /* 容器矩形的下沿取「组内最后一个同盒子行」，不能被中间的子盒子行拉走
-             * —— `p.fg` 的左右边界与容器不同，但它的上下位置仍由容器覆盖。 */
-            val lastSame = (last downTo i).firstOrNull { sameBox[it - i] } ?: i
-            val tailSame = fixed[lastSame] ?: tail
-
             val span = Span(
                 ownerIndex = i,
                 left = owner.left,
                 right = owner.right,
                 top = owner.top -
                     BoxSeam.extendPx(owner.extendTop, owner.gapBefore, owner.seam),
-                bottom = tailSame.bottom +
-                    BoxSeam.extendPx(tailSame.extendBottom, tailSame.gapAfter, tailSame.seam),
+                bottom = tail.bottom +
+                    BoxSeam.extendPx(tail.extendBottom, tail.gapAfter, tail.seam),
                 firstLine = owner.firstLine,
-                lastLine = tailSame.lastLine
+                lastLine = tail.lastLine
             )
 
             if (uniform) {
                 out[i] = Plan(Role.WHOLE, span)
-                for (k in i + 1..last) {
-                    val gk = fixed[k] ?: continue
-                    out[k] = if (sameBox[k - i]) {
+                for (k in i + 1..end) {
+                    val gk = rows[k] ?: continue
+                    if (sameKey(ownerKey, gk.boxKey)) {
                         /* 同一容器：盒子由 owner 一次画完，本行不再落笔 */
-                        Plan(Role.NONE, null)
+                        out[k] = Plan(Role.NONE, null)
+                    }
+                }
+                /* 夹在中间的外来盒子：单行盒自己画自己，多行盒递归分组
+                 *（它自己也可能是个容器，里面还夹着东西） */
+                for (r in nested) {
+                    val from = r[0]
+                    val to = r[1]
+                    if (to == from) {
+                        val g = rows[from] ?: continue
+                        out[from] = Plan(Role.SELF, selfSpan(g, from))
                     } else {
-                        /* 子盒子行：容器背景已越过它，它自己那一个盒子单行画 */
-                        Plan(Role.SELF, selfSpan(gk, k))
+                        val sub = planRange(rows.subList(from, to + 1))
+                        for (m in sub.indices) out[from + m] = sub[m]
                     }
                 }
             } else {
                 /* 退回逐行：每一行照旧画自己那一段，span 只用来挑阴影 owner */
-                for (k in i..last) out[k] = Plan(Role.PER_LINE, span)
+                for (k in i..end) out[k] = Plan(Role.PER_LINE, span)
             }
-            i = last + 1
+            i = end + 1
         }
         return out
+    }
+
+    /** `from` 之后还有没有属于 `key` 的行（判断一段外来盒子是不是嵌在 owner 内部） */
+    private fun resumesAfter(rows: List<LineGeom?>, from: Int, key: Any?): Boolean {
+        for (m in from + 1 until rows.size) {
+            val r = rows[m] ?: continue
+            if (sameKey(key, r.boxKey)) return true
+        }
+        return false
     }
 
     /**
@@ -375,10 +429,7 @@ object BoxGroup {
     }
 
     /** 盒子身份比较：必须是 `===`，值相等只说明 CSS 相同（见 [LineGeom.boxKey]） */
-    private fun sameBoxKey(a: LineGeom, b: LineGeom?): Boolean {
-        if (b == null) return false
-        return a.boxKey === b.boxKey
-    }
+    private fun sameKey(a: Any?, b: Any?): Boolean = a === b
 
     /** 单行自成一盒时的矩形（[Role.SELF]）：本行上下沿各自吃自己的延伸量 */
     private fun selfSpan(g: LineGeom, index: Int): Span {

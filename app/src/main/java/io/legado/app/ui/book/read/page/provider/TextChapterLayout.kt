@@ -2960,6 +2960,20 @@ class TextChapterLayout(
         if (para.spaceAfterEm > 0f) {
             durY += textHeight * para.spaceAfterEm
         }
+        /* P4-51：容器末段必须**真的让出**底边那截（margin + padding）。
+         *
+         * 只把背景画过去（`extendBottom`）会让卡片**压住下一段的字**；而如果
+         * `spaceAfterEm` 折算出来的高度不够（用户关掉「书籍段落间距」、`maxSpaceEm`
+         * 夹持、末段不是 `containerLast`），那截留白干脆不存在 —— 真机上就是
+         * 「文字贴着卡片下沿、下面什么也没有」。这里按 CSS 补齐实际占位，
+         * 与 [finalizeBoxEdges] 补的绘制延伸配套：一个管「画到哪」，一个管「占多高」。 */
+        val container = para.containerBox
+        if (container != null && para.containerLast) {
+            val need = (container.margin.bottomPx + container.padding.bottomPx)
+                .coerceAtLeast(0f)
+            val have = if (para.spaceAfterEm > 0f) textHeight * para.spaceAfterEm else 0f
+            if (need > have) durY += need - have
+        }
         /* P4-12：`page-break-after: always` —— 章节/卷尾「本页到此为止」的声明。 */
         if ((para.pageBreak and EpubParagraph.BREAK_AFTER) != 0 &&
             pendingTextPage.lines.isNotEmpty()
