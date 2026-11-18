@@ -3498,6 +3498,74 @@ P4-51/P4-52 装上去之后，制作说明页从「一整块但底部直角」�
   要做**像素剖面**：本案靠「纵向亮度台阶 + 纯白横线位置」确认了「段间是底图、
   线画在没有底色的地方」，才敢断定是分组而不是绘制。
 
+### §79. `P4-54` — 分隔线被画成两个空心白框
+
+真机（第七轮，同一页）：「多了两个白框」—— 卡片已经是一整块（P4-49 身份修复、
+P4-53 分组修复都生效），但「参考」下面和「版权声明」下面各出现一个**空心白框**，
+约 117px 高、四边都有线。像素测量：上沿 y=813、下沿 y=926、左右 x=213/1103，
+描边 4px（= 1px × cssPxScale × 屏幕密度），内部是卡片底色（`.fg` 没有背景色）。
+
+两个独立的根因，叠在同一个症状上：
+
+#### ① 延伸量把 `margin` 当成了「盒子内部」
+
+`finalizeBoxEdges`（P4-51 加的章级账本兜底）写的是
+`box.margin.topPx + box.padding.topPx`。而 `p.fg` 是
+`margin:1em 0 .5em auto; border-top:1px` —— 上下 1.5em（≈ 1em 71px + 0.5em 35px）
+全被当成「盒子内部」，于是 1px 的线被**向上涂 1em、向下涂 0.5em**，
+四边框（当时四边都画）一连就成了 117px 高的空心框。
+
+CSS 语义：margin 在盒子**外面**，背景与边框都不该涂过去。改成只用 `padding`
+—— 与 [`boxExtendPx`] 的 `space - margin` 完全同口径（那处的注释早就写明了
+「延伸的是段距里属于盒子内部的那一半」）。
+
+#### ② `border-width` 管粗细，`border-style` 才管画不画
+
+`.fg` 只写了 `border-top-style: solid`，其余三边 style 是初始值 `none`，
+**计算宽度算作 0** ⇒ 只有上边一条线。老 `borderValue` 只读宽度，四边都拿到
+统一值 1px ⇒ 画成矩形。
+
+改法：任一侧显式声明过 style 时，`style:none/hidden` 或「没声明」（= 初始 none）
+的一侧**显式落成 `EpubBorderSide(0f)`** —— 返回 `null` 会被统一宽度回退掉，等于没关。
+
+🔴 兼容口径：全书**一个 style 都没写**时保持 P2 起的宽容行为（有宽度就画）。
+`border-width:1px` 不写 style 在浏览器里什么都不画，但这么写的作者本意基本都是
+要一条线，收紧会让一批线凭空消失。
+
+#### 判据
+
+- 🔴 **`margin` 是「外面」，`padding` 是「里面」** —— 凡是「把背景/边框延伸到
+  段距里」的地方，只能取 padding。同一个事实（段距 = margin + border + padding）
+  在 `boxExtendPx` 里是对的口径，在 P4-51 的兜底里写错了一格，症状隔了三轮才现形。
+- 🔴 **边框有两个属性**：宽度和 style 各管一件事。只读宽度等于把
+  「作者明确关掉了三边」当成「四边都有」。
+- 🔴 空盒（没有文字、没有背景、只有一条边框）是**最不能容忍几何误差**的形态：
+  同样的 1.5em 误差在卡片上只是「底边多涂了一点」，在 1px 的线上就是 100 倍。
+
+#### 修改
+
+- `EpubStyleComputer.borderValue`：style 感知（含 `border-style` 统一值与单侧
+  `border-*-style`，`none/hidden` 一律 0 宽）
+- `TextChapterLayout.finalizeBoxEdges`：`wantTop/wantBottom` 只取 `padding`
+- `EpubStructuredContent.HEADER`：`#EPUBP27` → `#EPUBP28`
+  （`B|` 里的边框宽度值变了；不升版 = 老缓存四边仍是 1px，白框永远不消失）
+- 单测 +5：`EpubStyleComputerTest` 4 条（style:none 归零 / `border:1px solid`
+  四边仍在 / `border-left:none` 只关一边 / 无 style 时保持宽容）+
+  `EpubContainerNestedBoxTest` 1 条（真实 `.fg` 样本只有上边）
+
+双变体单测 **734 / 0 / 0**。
+
+### 出包校验（`3.26.111813` / versionCode 10108，P4-54）
+
+- commit：`994cb19`
+- 单测：debug **734 / 0 / 0**、release **734 / 0 / 0**（+5）
+- 签名 SHA-256 `0e80dd0c…`（与历史包一致）
+- dex 断言：`#EPUBP28` ✓、`#EPUBP27` = 0、`盒账本` ✓、`盒组拆卡` ✓；
+  `mapping.txt` 里 `borderValue$side(..., boolean, ...)` 多了捕获
+  `anyStyleDeclared` 的形参（确认新逻辑进包，没被内联掉）
+- 包：`legado_app_3.26.111813_10108.apk`（19.5 MB）
+- 注意：与上一包**同名同小时**（`3.26.111813`），只能按 versionCode 区分
+
 ### 出包校验（`3.26.111813` / versionCode 10106，P4-53）
 
 - commit：`cf2286b`
