@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.script.ScriptBindings
 import com.script.rhino.RhinoScriptEngine
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.BookType
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
@@ -57,6 +58,9 @@ class TextFile(private var book: Book) {
         @Synchronized
         fun upBookInfo(book: Book) {
             if (book.author.isNotBlank()) return
+            // WebDAV 书本地没缓存时 getBookInputStream 会触发**整本下载**，
+            // 为一个作者名不值得；等它真被下载到本地后详情页再补
+            if (book.origin.startsWith(BookType.webDavTag)) return
             runCatching {
                 LocalBook.getBookInputStream(book).use { bis ->
                     val buffer = ByteArray(64 * 1024)
