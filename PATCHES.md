@@ -3625,6 +3625,23 @@ TXT 的作者只可能来自文件名，`书名.txt` 这种永远空。
 单测 +20：`BookAuthorScanTest`（clean 7 / pickAuthor 4 / fromLines 5 /
 linesFromHtml 4）。全量 debug **754 / 0 / 0**。
 
+### 出包校验（`3.26.111815` / versionCode 10111，P4-55）
+
+- commit：`88693be`（主）+ `6911e72`（TXT 兜底跳过 WebDAV 书）
+- 单测：debug **754 / 0 / 0**、release **754 / 0 / 0**（+20）
+- 签名：`CN=legado local build`，SHA-256 `0e80dd0c…`，与历史包一致
+- 包：`legado_app_3.26.111815_10111.apk`（20 480 549 B，release/R8），
+  versionCode 10111 > 已装 10108，可覆盖安装
+- dex / mapping 断言：`mapping.txt` 有
+  `io.legado.app.model.localBook.BookAuthorScan -> jm.a`（R8 重命名但**没被删**），
+  `pickAuthor` / `linesFromHtml` / `clean` 都有映射行
+  （🔴 类被混淆后 dex 里搜不到 `BookAuthorScan` 字样，别拿「字符串没命中」当没进包）
+- 真机验证口径：
+  1. 道诡异仙（OPF 无作者）—— 装新包后**进一次书籍详情页**，作者应变「狐尾的笔」，
+     退出再进书架仍在（`BookInfoViewModel` 会落库）；不需要重新导入；
+  2. 另外 4 本有 `dc:creator` 的不能变：江南 / 爱潜水的乌贼 / 蝴蝶蓝 / 忘语；
+  3. TXT：文件名只有书名的，作者应从开头 `作者：xxx` 补出来；WebDAV 书故意跳过。
+
 ### 出包校验（`3.26.111813` / versionCode 10108，P4-54）
 
 - commit：`994cb19`
