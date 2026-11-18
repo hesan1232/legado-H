@@ -106,6 +106,21 @@ class EpubContainerNestedBoxTest {
     }
 
     @Test
+    fun separatorLine_onlyHasTopBorder() {
+        /* P4-54：`.fg{border-width:1px;border-top-style:solid}` 的真实语义是
+         * **只有上边一条线** —— 其余三边的 style 是初始值 `none`，宽度算作 0。
+         * 老实现只读 `border-width` ⇒ 四边都是 1px，这条 1px 高的空段被画成
+         * 一个空心白框（真机：「多了两个白框」）。 */
+        val border = separator().box!!.border
+        assertTrue("上边应有线", border.topWidthPx > 0f)
+        assertEquals("左边不应有线", 0f, border.leftWidthPx, 0.01f)
+        assertEquals("右边不应有线", 0f, border.rightWidthPx, 0.01f)
+        assertEquals("下边不应有线", 0f, border.bottomWidthPx, 0.01f)
+        /* 显式落成 side（宽度 0）而不是 null：null 会回退到统一宽度 1px */
+        assertNotNull(border.left)
+    }
+
+    @Test
     fun separatorLine_geometrySitsInsideContainer() {
         /* 分隔线的左右必须**对称**地缩进到容器内容区（`p` 的左右 margin 都是 0.5%，
          * 而 `div.zzsm` 是 1em：折进容器外沿后两侧都不该再顶到版心边）。

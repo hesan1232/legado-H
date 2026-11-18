@@ -309,7 +309,7 @@ class EpubStructuredContentTest {
          * P4-52 空元素但自带可见盒子的段落（`<p class="fg"></p>`）开始产段
          * ⇒ `#EPUBP26` → `#EPUBP27`。段落**集合**变了：不升版 = 老缓存里
          * 根本没有这些段，分隔线永远不出现。 */
-        assertEquals("#EPUBP27", EpubStructuredContent.HEADER)
+        assertEquals("#EPUBP28", EpubStructuredContent.HEADER)
     }
 
     @Test

@@ -403,4 +403,57 @@ class EpubStyleComputerTest {
         )
     }
 
+    /* ---------------- P4-54：border-style 才是「画不画」的开关 ---------------- */
+
+    @Test
+    fun borderStyleNone_zerosThatSideWidth() {
+        /* 制书模板的分隔线写法（《道诡异仙》`p.fg`）：只给上边 style，
+         * `border-width` 却是统一值。浏览器里只有上边有线，其余三边算 0。 */
+        val doc = compute(
+            "<p class='fg'></p>",
+            ".fg{border-width:1px;border-color:#000;border-top-style:solid}"
+        )
+        val border = doc.style(".fg").border
+        assertTrue("上边应有线", border.topWidthPx > 0f)
+        assertEquals("左边不该有线", 0f, border.leftWidthPx, 0.01f)
+        assertEquals("右边不该有线", 0f, border.rightWidthPx, 0.01f)
+        assertEquals("下边不该有线", 0f, border.bottomWidthPx, 0.01f)
+        /* 显式 0 宽而不是 null：null 会回退到统一宽度，等于没关掉 */
+        assertTrue(border.left != null && border.bottom != null)
+    }
+
+    @Test
+    fun borderShorthand_stillDrawsFourSides() {
+        /* 回归守卫：`border: 1px solid` 展开后四边都有 style，不能被上一条规则误伤 */
+        val doc = compute("<div class='box'></div>", ".box{border:1px solid #123456}")
+        val border = doc.style(".box").border
+        val w = border.topWidthPx
+        assertTrue(w > 0f)
+        assertEquals(w, border.leftWidthPx, 0.01f)
+        assertEquals(w, border.rightWidthPx, 0.01f)
+        assertEquals(w, border.bottomWidthPx, 0.01f)
+    }
+
+    @Test
+    fun borderLeftNoneOnCard_killsThatSideOnly() {
+        val doc = compute(
+            "<div class='card'></div>",
+            ".card{border:2px solid #000;border-left:none}"
+        )
+        val border = doc.style(".card").border
+        assertTrue(border.topWidthPx > 0f)
+        assertEquals(0f, border.leftWidthPx, 0.01f)
+    }
+
+    @Test
+    fun borderWidthWithoutAnyStyle_keepsLegacyBehaviour() {
+        /* 全书一个 style 都没写：保持 P2 起的宽容口径（有宽度就画）。
+         * 在浏览器里这是「什么都不画」，但书里这么写的作者本意基本都是要一条线，
+         * 收紧会凭空让一批线消失。 */
+        val doc = compute("<div class='x'></div>", ".x{border-width:2px;border-color:#000}")
+        val border = doc.style(".x").border
+        assertTrue(border.leftWidthPx > 0f)
+        assertEquals(border.leftWidthPx, border.topWidthPx, 0.01f)
+    }
+
 }

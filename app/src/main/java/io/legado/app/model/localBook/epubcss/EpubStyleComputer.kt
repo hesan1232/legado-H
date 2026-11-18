@@ -344,7 +344,7 @@ class EpubStyleComputer(
     }
 
     /**
-     * 边框：统一值 + 四边覆盖（P4-10）。
+     * 边框：统一值 + 四边覆盖（P4-10）+ **style 关掉的那一侧宽度为 0**（P4-54）。
      *
      * `border-left-width` 这类 key 由 [io.legado.app.model.localBook.epubcss.EpubCss]
      * 的简写展开产生 —— `border-left: 2px solid gray` 会拆成 width/style/color 三份，
@@ -353,26 +353,57 @@ class EpubStyleComputer(
      * 🔴 **单边必须单独下限为 0**：CSS 的 `border-left:none`（或只写 `border-left-width:0`）
      * 在有统一 `border` 时表示「这一侧不画」。如果判断写成 `leftPx > 0f || width > 0f`
      * 就会把作者的取消意图盖掉。
+     *
+     * 🔴 **P4-54：style 才是「画不画」的开关，宽度只决定画多粗。**
+     * CSS 的 `border-width` 与 `border-style` 是两个独立属性，`style` 的计算值是
+     * `none` 时该侧宽度**算作 0**。制书模板里的分隔线正是这么写的：
+     *
+     * ```css
+     * .fg { border-width: 1px; border-top-style: solid; }   /* 只有上边有线 */
+     * ```
+     *
+     * 老实现只读宽度 ⇒ 四边都拿到统一值 1px，空段被画成一个**空心矩形**
+     * （真机症状：「多了两个白框」）。显式写 `none/hidden` 或「有 style 声明但这一侧
+     * 没写」（CSS 初始值就是 `none`）都归零，并**显式落成 `EpubBorderSide(0f)`** ——
+     * 返回 null 会回退到统一宽度，等于没关掉。
+     *
+     * 🔴 兼容口径：全书**一个 style 都没写**时按老行为（有宽度就画）。
+     * `border-width:1px` 不写 style 在浏览器里什么都不画，但这么写的作者本意
+     * 基本都是要一条线（P2 起就按这个口径渲染），收紧会让一批线凭空消失。
      */
     private fun Map<String, EpubStyleValue>.borderValue(fontSizePx: Float): EpubBorderValue {
         fun widthOf(vararg names: String): Float? =
             names.firstNotNullOfOrNull { this[it]?.value.toLengthPx(fontSizePx, fontSizePx) }
         fun colorOf(vararg names: String): Int? =
             names.firstNotNullOfOrNull { this[it]?.value.toColorInt() }
+        fun styleOf(name: String): String? = this[name]?.value
+            ?.trim()?.lowercase()?.substringBefore(' ')?.takeIf { it.isNotEmpty() }
+
         val width = widthOf("border-width", "border-top-width") ?: 0f
         val color = colorOf("border-color", "border-top-color")
-        fun side(px: String, cx: String): EpubBorderSide? {
+
+        val sides = listOf("top", "right", "bottom", "left")
+        val unifiedStyle = styleOf("border-style")
+        val anyStyleDeclared = unifiedStyle != null ||
+            sides.any { styleOf("border-$it-style") != null }
+        fun suppressed(name: String): Boolean {
+            if (!anyStyleDeclared) return false
+            val style = styleOf("border-$name-style") ?: unifiedStyle ?: return true
+            return style == "none" || style == "hidden"
+        }
+        fun side(px: String, cx: String, name: String): EpubBorderSide? {
             val w = this[px]?.value.toLengthPx(fontSizePx, fontSizePx)
             val c = this[cx]?.value.toColorInt()
+            if (suppressed(name)) return EpubBorderSide(0f, c)
             return if (w == null && c == null) null else EpubBorderSide(w ?: 0f, c)
         }
         return EpubBorderValue(
             color = color,
             widthPx = width,
-            left = side("border-left-width", "border-left-color"),
-            top = side("border-top-width", "border-top-color"),
-            right = side("border-right-width", "border-right-color"),
-            bottom = side("border-bottom-width", "border-bottom-color")
+            left = side("border-left-width", "border-left-color", "left"),
+            top = side("border-top-width", "border-top-color", "top"),
+            right = side("border-right-width", "border-right-color", "right"),
+            bottom = side("border-bottom-width", "border-bottom-color", "bottom")
         )
     }
 

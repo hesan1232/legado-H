@@ -3034,8 +3034,14 @@ class TextChapterLayout(
      * `containerLast`、用户关掉书籍段落间距、`maxSpaceEm` 夹持），卡片底部就少了
      * 一截，而且**没有下边框** —— 两个症状同时出现，正是真机截图的样子。
      *
-     * 所以这里直接用盒子自己的 `margin + padding` 兜底（`maxOf`，不叠加）：
+     * 所以这里直接用盒子自己的 `padding` 兜底（`maxOf`，不叠加）：
      * 上游给够了就不动，给少了按 CSS 补齐。
+     *
+     * 🔴 **P4-54：只能用 `padding`，绝不能加 `margin`。**
+     * CSS 里 margin 在盒子**外面**，背景与边框都不该涂过去。把 margin 也算进来时，
+     * `<p class="fg"></p>`（`margin:1em 0 .5em; border-top:1px`）的上下 1.5em
+     * 全被当成「盒子内部」⇒ 一条 1px 的分隔线被画成 **117px 高的空心白框**
+     * （真机上就是「多了两个白框」）。[boxExtendPx] 的 `space - margin` 也是同一口径。
      *
      * 🔴 只对**可见盒子**生效：绝大多数段落的 `box` 只有 margin/padding
      * （`isVisible=false`），它们共用「空盒子」实例，掺进账本会把首末算到不相干的行上。
@@ -3059,10 +3065,10 @@ class TextChapterLayout(
                 val box = frame.box
                 if (!box.isVisible) return@forEachIndexed
                 val wantTop = if (edge.isFirst) {
-                    (box.margin.topPx + box.padding.topPx).coerceAtLeast(0f)
+                    box.padding.topPx.coerceAtLeast(0f)
                 } else 0f
                 val wantBottom = if (edge.isLast) {
-                    (box.margin.bottomPx + box.padding.bottomPx).coerceAtLeast(0f)
+                    box.padding.bottomPx.coerceAtLeast(0f)
                 } else 0f
                 val newTop = maxOf(frame.extendTop, wantTop)
                 val newBottom = maxOf(frame.extendBottom, wantBottom)

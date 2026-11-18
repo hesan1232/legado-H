@@ -169,10 +169,14 @@ class StructuredChapter(
  *   开始产出段落 ⇒ `#EPUBP26` → `#EPUBP27`。
  *   不升版 = 老缓存里根本没有这些段，分隔线永远不出现（用户报「版权声明上下两条线
  *   一直没显示」）。段落集合变了，不是字段语义变了 —— 但同样必须重算。
+ * P4-54 边框按 `border-style` 关掉的那一侧宽度归零（`.fg{border-width:1px;
+ *   border-top-style:solid}` 只剩上边）⇒ `#EPUBP27` → `#EPUBP28`。
+ *   不升版 = 老缓存的 `B|` 里四边宽度都还是 1px，分隔线永远被画成空心白框
+ *   （用户报「多了两个白框」）。**宽度值变了**，必须重算。
  */
 object EpubStructuredContent {
 
-    const val HEADER = "#EPUBP27"
+    const val HEADER = "#EPUBP28"
 
     private const val KIND_META = "P"
     private const val KIND_RUN = "R"
