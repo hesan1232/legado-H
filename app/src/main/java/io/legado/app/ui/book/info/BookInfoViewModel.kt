@@ -182,7 +182,23 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
         scope: CoroutineScope = viewModelScope
     ) {
         if (book.isLocal) {
+            val oldName = book.name
+            val oldAuthor = book.author
+            val oldIntro = book.intro
             LocalBook.upBookInfo(book)
+            if (book.name != oldName || book.author != oldAuthor || book.intro != oldIntro) {
+                /* 本地书的元数据是打开详情页时才解析的（EPUB 读 OPF、TXT 扫正文开头），
+                 * 解析出的作者/简介必须落库，否则退出去书架还是只剩书名 */
+                execute(scope) {
+                    appDb.bookDao.getBook(book.bookUrl)?.apply {
+                        name = book.name
+                        author = book.author
+                        intro = book.intro
+                        coverUrl = book.coverUrl ?: coverUrl
+                        save()
+                    }
+                }
+            }
             bookData.postValue(book)
             loadChapter(book)
         } else {

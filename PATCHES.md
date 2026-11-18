@@ -3555,6 +3555,76 @@ CSS 语义：margin 在盒子**外面**，背景与边框都不该涂过去。�
 
 双变体单测 **734 / 0 / 0**。
 
+### §80. `P4-55` — 本地书只读到书名，作者恒为空
+
+真机：「本地书籍只读取了书名 没有读取作者」。用仓库里 5 本样本 + OPF 探针定位，
+是**三条独立缺口**叠在一起，不是解析库不认作者。
+
+#### ① OPF 里根本没有作者字段（《道诡异仙》）
+
+`content.opf` 的 `<metadata>` 全文只有：
+
+```xml
+<meta name="duokan-body-font" content="DK-SONGTI"/>
+<dc:language>zh-CN</dc:language>
+<dc:title>道诡异仙</dc:title>
+<meta name="Sigil version" content="1.9.30.X3"/>
+```
+
+`metadata.authors` 为空 ⇒ `upBookInfo` 里那个 `if (metadata.authors.isNotEmpty())`
+整段跳过 ⇒ `book.author` 保留 `analyzeNameAuthor(文件名)` 的结果。而文件名是
+`道诡异仙【完本+番外】 - 27464167`，里面没有作者 ⇒ 空。
+
+作者其实在版权页 `OEBPS/Text/banquan.xhtml`（spine 第 2 项）：
+
+```html
+<p class="zzsm2">狐尾的笔·著</p>
+```
+
+对比另外 4 本（`dc:creator` 齐全：江南 / 爱潜水的乌贼 / 蝴蝶蓝 / 忘语）——所以
+不是所有 epub 都坏，坏的是多看/自制这一类。
+
+#### ② TXT 压根没有元数据通道
+
+`LocalBook.upBookInfo` 的 `when` 里只有 epub / umd / pdf / mobi，**没有 txt**。
+TXT 的作者只可能来自文件名，`书名.txt` 这种永远空。
+
+#### ③ 解析出来的作者没有落库
+
+本地书走 `BookInfoViewModel.loadBookInfo` 的本地分支：`LocalBook.upBookInfo(book)`
+改的是传进来的实体，**没有 `save()`**。所以即使解析对了，退出详情页后书架还是旧值。
+
+#### 改法
+
+1. 新增 `BookAuthorScan`（纯函数，可单测）：`clean` / `pickAuthor` / `fromLines` /
+   `linesFromHtml` / `fromHtml`
+2. `EpubFile.resolveAuthor(metadata)`：`dc:creator` → `dc:contributor` →
+   `meta name="author"` → `property=*creator*` → **正文前 6 页兜底**
+3. `TextFile.upBookInfo`：`author` 为空时读前 64KB，扫 `作者：xxx` / `xxx 著`
+4. `LocalBook.upBookInfo` 接 `book.isLocalTxt`
+5. `BookInfoViewModel.loadBookInfo` 本地分支：`name/author/intro` 有变化就 `save()`
+
+#### 判据
+
+- 🔴 **Jsoup 的 `Element.select()` 包含元素自身** —— `p.select("p")` 返回 `[p]`。
+  「这个块还有没有块级后代」必须写成 `block.select(SEL).any { it !== block }`，
+  否则每个块都以为自己有子块、全被跳过 ⇒ 整页塌成一行，
+  `lines.first()` 直接是 `div.zzsm` 的全文，作者和「制作排版」糊在一起（实测：第一版
+  20 条里 2 条就是这么红的）。
+- 🔴 epublib `Author.toString()` = `lastname + ", " + firstname`；中文作者没有
+  firstname ⇒ 拿到 `"狐尾的笔, "`，必须剥掉尾部逗号（老代码靠 `^, |, $` 正则，
+  现在统一在 `clean()` 里做）。
+- 🔴 版权页噪声必须过滤：`制作排版：如若北音` / `文本校对：阳方十月` /
+  `版权声明：…` 里都带冒号或「著」的邻居，一旦命中，作者就变成制作人 ——
+  比空着更糟。噪声词表 + 「作者名不得等于书名」两道闸。
+- 🔴 兜底**只在 OPF 完全没作者时才跑**：多解压 6 页 xhtml 有成本，OPF 才是权威；
+  有 `dc:creator` 的书一个字节都不多读。
+- 🔴 `clean` 里表示「没有作者」的词只能**整串相等**才算（`无衣` 是合法笔名，
+  用 `contains("无")` 会误杀）。
+
+单测 +20：`BookAuthorScanTest`（clean 7 / pickAuthor 4 / fromLines 5 /
+linesFromHtml 4）。全量 debug **754 / 0 / 0**。
+
 ### 出包校验（`3.26.111813` / versionCode 10108，P4-54）
 
 - commit：`994cb19`

@@ -32,6 +32,7 @@ import io.legado.app.utils.encodeURI
 import io.legado.app.utils.isXml
 import io.legado.app.utils.printOnDebug
 import me.ag2s.epublib.domain.EpubBook
+import me.ag2s.epublib.domain.Metadata
 import me.ag2s.epublib.domain.Resource
 import me.ag2s.epublib.domain.TOCReference
 import me.ag2s.epublib.epub.EpubReader
@@ -841,9 +842,8 @@ class EpubFile(var book: Book) {
                 book.name = book.originName.replace(".epub", "")
             }
 
-            if (metadata.authors.isNotEmpty()) {
-                val author =
-                    metadata.authors[0].toString().replace("^, |, $".toRegex(), "")
+            val author = resolveAuthor(metadata)
+            if (author.isNotEmpty()) {
                 book.author = author
             }
             if (metadata.descriptions.isNotEmpty()) {
@@ -855,6 +855,44 @@ class EpubFile(var book: Book) {
                 }
             }
         }
+    }
+
+    /**
+     * 作者解析：OPF 元数据优先，元数据完全没作者时读前几页正文兜底。
+     *
+     * 多看/自制书经常整份 `metadata` 里连一个 `dc:creator` 都没有（道诡异仙就是），
+     * 作者只写在版权页正文（`<p>狐尾的笔·著</p>`），以前这种书在书架上只剩书名。
+     *
+     * 返回空串表示两路都没找到 —— 由调用方保留文件名分析出来的作者。
+     */
+    private fun resolveAuthor(metadata: Metadata): String {
+        val candidates = ArrayList<String?>(8)
+        metadata.authors.forEach { candidates.add(it.toString()) }
+        metadata.contributors.forEach { candidates.add(it.toString()) }
+        candidates.add(metadata.getMetaAttribute("author"))
+        for ((qName, value) in metadata.otherProperties) {
+            if (qName.toString().contains("creator", true)) candidates.add(value)
+        }
+        BookAuthorScan.pickAuthor(candidates, book.name)?.let { return it }
+        return BookAuthorScan.fromLines(probeFrontLines(), book.name) ?: ""
+    }
+
+    /**
+     * 书的前几页拆成行，供作者兜底扫描。
+     *
+     * 版权页/扉页通常在 spine 第 2~3 项，取 6 项足够；单页文本超 400KB 直接跳过，
+     * 避免为了一个作者名去解压几十兆的图册页。
+     */
+    private fun probeFrontLines(limit: Int = 6): List<String> {
+        val eBook = epubBook ?: return emptyList()
+        val lines = ArrayList<String>(64)
+        for (ref in eBook.spine.spineReferences.take(limit)) {
+            val resource = ref.resource ?: continue
+            val html = runCatching { String(resource.data, mCharset) }.getOrNull() ?: continue
+            lines.addAll(BookAuthorScan.linesFromHtml(html, maxLines = 40))
+            if (lines.size >= 80) break
+        }
+        return lines
     }
 
     private fun getChapterList(): ArrayList<BookChapter> {

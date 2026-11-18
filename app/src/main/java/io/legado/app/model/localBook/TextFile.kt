@@ -16,6 +16,7 @@ import io.legado.app.utils.EncodingDetect
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.Utf8BomUtils
+import io.legado.app.utils.printOnDebug
 import java.io.FileNotFoundException
 import java.nio.charset.Charset
 import java.util.regex.Matcher
@@ -45,6 +46,34 @@ class TextFile(private var book: Book) {
         @Throws(FileNotFoundException::class)
         fun getChapterList(book: Book): ArrayList<BookChapter> {
             return getTextFile(book).getChapterList()
+        }
+
+        /**
+         * TXT 没有内嵌元数据，作者只能来自文件名或正文开头。
+         * 文件名只有书名时（`道诡异仙.txt`），扫一下开头 64KB 里的 `作者：xxx` / `xxx 著`。
+         *
+         * 只有当前作者为空才扫，已经填过（用户在编辑页手改、或文件名里带作者）就不动。
+         */
+        @Synchronized
+        fun upBookInfo(book: Book) {
+            if (book.author.isNotBlank()) return
+            runCatching {
+                LocalBook.getBookInputStream(book).use { bis ->
+                    val buffer = ByteArray(64 * 1024)
+                    val length = bis.read(buffer)
+                    if (length <= 0) return@use
+                    val charset = if (book.charset.isNullOrBlank()) {
+                        Charset.forName(EncodingDetect.getEncode(buffer.copyOf(length)))
+                    } else {
+                        book.fileCharset()
+                    }
+                    val head = String(buffer, 0, length, charset)
+                    BookAuthorScan.fromLines(head.lineSequence().take(400).toList(), book.name)
+                        ?.let { book.author = it }
+                }
+            }.onFailure {
+                it.printOnDebug()
+            }
         }
 
         @Synchronized
