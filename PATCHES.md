@@ -3793,7 +3793,7 @@ linesFromHtml 4）。全量 debug **754 / 0 / 0**。
 
 ### 71. `B5-fix` 番茄一键同步后进书报 UNIQUE 2067 + 空目录
 
-- **commit**：`adf4862`
+- **commit**：`a28d7ef`
 
 - **文件**：`app/src/main/java/io/legado/app/help/BookshelfSync.kt`（sync() 内 3 处）
   + 书源生成器 `.workbuddy/tools/legado/build_source.py` + 交付 `书源交付/番茄小说-开源阅读书源.json`
