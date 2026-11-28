@@ -1,3 +1,18 @@
+> ## 📌 关于本分支（legado-H）
+>
+> 本仓库是 **legado-E 的衍生分支**，以下 README 正文为上游（阅读Sigma / Legado）原文。
+> 本分支在 legado-E 基础上新增了大量排版与书源能力，相对原版共 **114 次提交 / 205 个文件改动**。主要内容：
+>
+> - **精排引擎**：重建中文排版度量与断行底层（标点 bearing、禁则全表、中西间距、对齐/三态），配套大量真机与单测验证。
+> - **结构化 EPUB**：新增书籍 CSS 排版层（分块/落盘/守恒/多看类名映射），81 项单测。
+> - **阅读页精排**：盒子层（背景/边框/圆角）、float 绕排、行内图、脚注、图集、全屏出血、夜间反色等，并逐轮修复真机排版问题。
+> - **书源能力**：新增 `java.syncBookshelf` 书架同步 API、HTTP 请求日志、`singleFlight/lock/tick` 脚本锁。
+> - **段评**：本地书段评章节/段落匹配算法层；Web 端正文段评接口。
+>
+> 完整的功能线与逐文件改动清单维护在本地开发文档中（未随仓库发布）。
+
+---
+
 <div align="center">
 <img width="125" height="125" src="https://gitee.com/lyc486/legado/raw/main/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="legado"/>
 <br>
