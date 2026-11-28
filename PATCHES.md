@@ -3790,3 +3790,40 @@ linesFromHtml 4）。全量 debug **754 / 0 / 0**。
   引擎回调反而多一套生命周期要管。
 - 若未来需要「不取正文也能感知换章」（如听书/纯跳转场景），再启用 SourceCallBack 方案。
 - 书源侧新开关 `push_off`（只关推送，保留拉取/书架卡），与 `sync_off`（整体关闭）并存。
+
+### 71. `B5-fix` 番茄一键同步后进书报 UNIQUE 2067 + 空目录
+
+- **commit**：`adf4862`
+
+- **文件**：`app/src/main/java/io/legado/app/help/BookshelfSync.kt`（sync() 内 3 处）
+  + 书源生成器 `.workbuddy/tools/legado/build_source.py` + 交付 `书源交付/番茄小说-开源阅读书源.json`
+- **现象**：番茄一键同步书架提示成功，但点书进阅读器报「初始化数据失败
+  `UNIQUE constraint failed: books.name, books.author`（2067）」，目录空白，书架卡片作者/书源信息残缺。
+- **根因（三段连锁，全部出自 B5 裸 insert）**：
+  1. 番茄 silent 同步路径按设计「0 搜索请求」（`_test_sync_shelf.js:296` 契约），只用 multidetail
+     自带 author；缺作者的书以 `author=""` 入架。
+  2. B5 insert 时**没设 `tocUrl`** ⇒ `ReadBookViewModel.initBook` 见空走 `loadBookInfo`，
+     `BookInfo.analyzeBookInfo` 因 `book.author.isEmpty()` 把作者回填成详情页真实作者。
+  3. 若库里已有同 `name+真实作者` 的书（之前正常入架），`loadChapterListAwait` 里的
+     `appDb.bookDao.update(book)` 撞 `unique(name,author)` ⇒ 2067，目录加载中断。
+- **修复**：
+  - 新书入架**必设 `tocUrl = bookUrl`**（番茄目录规则用 bookUrl 提取 book_id，等价且不再触发详情页补全）。
+  - 查重三级：`getBook(bookUrl)` → `(name,author)` → **`getBookByOrigin(name, source.getKey())` 兜底**；
+    缺作者时不再重复入架。
+  - 二次同步自愈：已入架书若 `tocUrl` 空则补 `bookUrl`；若云端这次带了作者而本地空则回填；
+    两处都 `runCatching`（防另一本同名书占着唯一键）。
+- **书源侧同步补作者（用户要求「缺的同步时就去获取，改书源」）**：
+  - `fq_exportShelf` 内 `if (!silent && !it0.author)` → `if (!it0.author)`：silent 也收集缺作者书。
+  - 批量接口 `fqBatchAuthors`（multi-detail/v1 签名 GET，1 请求 ≤200 本约 1.5~2s）对两条路径都开；
+    **逐本搜索 + all_items 两个慢兜底仍只留剪贴板路径**（`if (!silent)` 门禁），
+    所以 silent 保住「0 搜索」速度契约——141 本只多 1 个签名 GET 就带全量作者。
+  - 设备凭证 `fqDeviceFor()` 复用正文脚本 source 变量 / fqDevS 30 天缓存，真机可取，无需额外登录。
+  - 作者仍写 `fqAuth_<book_id>` 90 天缓存，二次同步零请求。
+- **🔴 关键约束**：
+  - silent 只走批量接口，**不加逐本搜索**（否则 141 本拖成几十次搜索）；漏网留空由引擎侧进书时补。
+  - `ShelfBookItem` 逐字段 `@SerializedName` 保持不变（R8 防丢键）。
+- **验证**：`assembleAppDebug` 编译（JDK17）；`node _test_sync_shelf.js` **55 pass / 0 fail**
+  （新增场景 13：silent + 设备凭证 → 1 次批量请求补作者、0 搜索、0 all_items、书乙书丙作者来自批量接口；
+  原场景 12 silent 无凭证仍 0 搜索）。真机复测：番茄一键同步后进书不报 2067、目录非空、
+  作者/书源信息正常（同步即带作者，不等二次）；二次同步零重复。
+- **书源联动**：`build_source.py` 已重新生成书源 JSON（480306 bytes），装机需导入新书源。

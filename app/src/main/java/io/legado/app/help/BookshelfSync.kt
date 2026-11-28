@@ -79,10 +79,28 @@ object BookshelfSync {
             if (!hostAllowed(source, bookUrl)) continue   // host 校验：拦书源域名外的书
             if (!seenUrls.add(bookUrl)) continue          // 输入内查重
 
+            // 🔴 三级查重：bookUrl 精确 > (name,author) > (name,origin) 兜底。
+            // 书源一键同步常缺 author（番茄 silent 路径跳过了补全），此时 (name,"")
+            // 查不到已正常入架的同名书 → 重复入架 → 两本同 name 的书进书补全作者后
+            // 撞 unique(name,author)（2067）。origin 兜底能命中同书源已入架的书。
             val old = appDb.bookDao.getBook(bookUrl)
-                ?: item.author?.let { appDb.bookDao.getBook(name, it) }
+                ?: item.author?.takeIf { it.isNotBlank() }
+                    ?.let { appDb.bookDao.getBook(name, it) }
+                ?: appDb.bookDao.getBookByOrigin(name, source.getKey())
             if (old != null) {
                 exists++
+                // 🔴 自愈旧数据：B5 早期版本入架的书 tocUrl 为空，进书会触发
+                // loadBookInfo 改写 name/author 进而撞唯一索引。二次同步时补齐。
+                val needSelfHeal = old.tocUrl.isEmpty() && !old.isLocal
+                if (needSelfHeal) old.tocUrl = old.bookUrl
+                // 云端这次带了作者、本地却是空 ⇒ 顺手补上（首次 silent 同步可能缺作者）。
+                // 仍 runCatching：极端情况下另一本同名书占着 (name, author) 唯一键。
+                val cloudAuthor = item.author?.trim().orEmpty()
+                val needAuthor = old.author.isEmpty() && cloudAuthor.isNotEmpty()
+                if (needAuthor) old.author = cloudAuthor
+                if (needSelfHeal || needAuthor) {
+                    runCatching { appDb.bookDao.update(old) }
+                }
                 // 已入架：只做进度差分，不动分组、不改基本信息
                 diffProgress(old, item, behind, ahead)
                 continue
@@ -93,6 +111,11 @@ object BookshelfSync {
             book.name = name
             book.author = item.author?.trim() ?: ""
             book.bookUrl = bookUrl
+            // 🔴 tocUrl 必填：留空会让 ReadBookViewModel.initBook 走 loadBookInfo，
+            // 详情页解析因 author 空而回填真实作者 → update 撞 unique(name,author)
+            // （2067）+ 目录加载中断。番茄目录规则用 bookUrl 提取 book_id，
+            // tocUrl 与 bookUrl 同值即可，不再触发详情页补全。
+            book.tocUrl = bookUrl
             book.coverUrl = item.coverUrl
             book.intro = item.intro
             book.kind = item.kind
